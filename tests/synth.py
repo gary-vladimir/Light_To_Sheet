@@ -1,0 +1,393 @@
+"""
+Synthetic Synthesia-style videos with known ground truth.
+
+``render_video`` draws falling blocks over a keyboard from a list of notes and
+encodes the result with FFmpeg, so the engine can be scored against exactly
+what was drawn. The style knobs cover the variation seen in real videos:
+keyboard size and position, block widths, colours, compression, labels,
+sparkles and title cards.
+"""
+
+from __future__ import annotations
+
+import random
+import subprocess
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+_WHITE_PC = (0, 2, 4, 5, 7, 9, 11)
+# Black-key centre offset from the boundary right of the white key below it.
+_BLACK_OFFSET = {1: -0.08, 3: 0.08, 6: -0.14, 8: 0.0, 10: 0.14}
+
+
+@dataclass
+class TruthNote:
+    midi: int
+    start: float
+    end: float
+    hand: str = "R"
+
+
+@dataclass
+class Style:
+    width: int = 640
+    height: int = 360
+    fps: float = 30.0
+    low: int = 21                    # lowest key drawn (must be a white key)
+    high: int = 108                  # highest key drawn (must be a white key)
+    keyboard_top: float = 0.80       # fraction of frame height
+    keyboard_height: float = 0.20
+    x_margin: float = 0.0            # fraction of width left empty on each side
+    fall_seconds: float = 3.0        # time for a note to cross the lane
+    background: tuple[int, int, int] = (48, 48, 48)      # RGB
+    guide_lines: bool = True
+    colors: dict = field(default_factory=lambda: {"L": (110, 160, 235), "R": (250, 150, 40)})
+    black_shade: float = 0.6         # black-key blocks are drawn this much darker
+    black_block: float = 0.62        # black-key block width in white-key widths
+    white_inset: float = 0.06        # gap each side of a white block, in white widths
+    seam_px: float = 1.5             # gap left at the top of every block (frame px)
+    corner: float = 0.25             # corner radius in white widths
+    labels: bool = False
+    sparkles: bool = False
+    title_card: bool = False
+    crf: int = 26
+    lead_in: float = 1.0
+    tail: float = 1.0
+
+
+def _is_black(midi: int) -> bool:
+    return midi % 12 in _BLACK_OFFSET
+
+
+def _white_index(midi: int) -> int:
+    """Number of white keys below ``midi`` (absolute)."""
+    octave, pc = divmod(midi, 12)
+    return octave * 7 + sum(1 for w in _WHITE_PC if w < pc)
+
+
+class _Geometry:
+    def __init__(self, style: Style, scale: int) -> None:
+        self.scale = scale
+        self.W = style.width * scale
+        self.H = style.height * scale
+        n_white = _white_index(style.high) - _white_index(style.low) + 1
+        margin = style.x_margin * self.W
+        self.white_w = (self.W - 2 * margin) / n_white
+        self.x0 = margin
+        self.low_white = _white_index(style.low)
+        self.kb_top = int(round(style.keyboard_top * self.H))
+        self.kb_bottom = int(round((style.keyboard_top + style.keyboard_height) * self.H))
+        self.n_white = n_white
+        self.style = style
+
+    def white_left(self, midi: int) -> float:
+        return self.x0 + (_white_index(midi) - self.low_white) * self.white_w
+
+    def black_center(self, midi: int) -> float:
+        boundary = self.white_left(midi + 1)
+        return boundary + _BLACK_OFFSET[midi % 12] * self.white_w
+
+    def block_span(self, midi: int) -> tuple[float, float]:
+        s = self.style
+        if _is_black(midi):
+            c = self.black_center(midi)
+            half = s.black_block * self.white_w / 2
+            return c - half, c + half
+        left = self.white_left(midi)
+        inset = s.white_inset * self.white_w
+        return left + inset, left + self.white_w - inset
+
+
+def _draw_keyboard(img: np.ndarray, geo: _Geometry, lit: dict[int, tuple[int, int, int]]) -> None:
+    s = geo.style
+    top, bottom = geo.kb_top, geo.kb_bottom
+    img[top:bottom] = (10, 10, 10)
+    gap = max(1, geo.scale)
+    for midi in range(s.low, s.high + 1):
+        if _is_black(midi):
+            continue
+        x = geo.white_left(midi)
+        color = lit.get(midi, (236, 236, 228))
+        cv2.rectangle(img, (int(round(x)) + gap // 2, top), (int(round(x + geo.white_w)) - gap, bottom - 1),
+                      color, -1)
+    black_h = int(0.62 * (bottom - top))
+    half = 0.3 * geo.white_w
+    for midi in range(s.low, s.high + 1):
+        if not _is_black(midi):
+            continue
+        c = geo.black_center(midi)
+        color = lit.get(midi, (18, 18, 18))
+        cv2.rectangle(img, (int(round(c - half)), top), (int(round(c + half)), top + black_h), color, -1)
+
+
+def _rounded_rect(img, x0, y0, x1, y1, radius, color) -> None:
+    x0, y0, x1, y1 = int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1))
+    if x1 <= x0 or y1 <= y0:
+        return
+    r = int(max(0, min(radius, (x1 - x0) / 2, (y1 - y0) / 2)))
+    if r <= 0:
+        cv2.rectangle(img, (x0, y0), (x1, y1), color, -1)
+        return
+    cv2.rectangle(img, (x0 + r, y0), (x1 - r, y1), color, -1)
+    cv2.rectangle(img, (x0, y0 + r), (x1, y1 - r), color, -1)
+    for cx, cy in ((x0 + r, y0 + r), (x1 - r, y0 + r), (x0 + r, y1 - r), (x1 - r, y1 - r)):
+        cv2.circle(img, (cx, cy), r, color, -1)
+
+
+def render_video(path: str, notes: list[TruthNote], style: Style | None = None, seed: int = 0) -> list[TruthNote]:
+    """Render ``notes`` to ``path``. Returns the notes shifted by the lead-in."""
+    style = style or Style()
+    rng = random.Random(seed)
+    scale = 2                                   # supersample for soft, realistic edges
+    geo = _Geometry(style, scale)
+    speed = geo.kb_top / style.fall_seconds     # supersampled px per second
+
+    shifted = [TruthNote(n.midi, n.start + style.lead_in, n.end + style.lead_in, n.hand) for n in notes]
+    total = max(n.end for n in shifted) + style.tail
+    n_frames = int(round(total * style.fps))
+
+    base = np.zeros((geo.H, geo.W, 3), dtype=np.uint8)
+    base[:] = style.background
+    if style.guide_lines:
+        for midi in range(style.low, style.high + 1):
+            if midi % 12 == 0 and not _is_black(midi):
+                x = int(round(geo.white_left(midi)))
+                cv2.line(base, (x, 0), (x, geo.kb_top), tuple(min(255, c + 14) for c in style.background), 1)
+
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", f"{style.width}x{style.height}", "-r", f"{style.fps}", "-i", "-",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", str(style.crf),
+        "-pix_fmt", "yuv420p", path,
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    ordered = sorted(shifted, key=lambda n: _is_black(n.midi))   # black blocks on top
+    for f in range(n_frames):
+        t = f / style.fps
+        img = base.copy()
+        lit: dict[int, tuple[int, int, int]] = {}
+        for n in ordered:
+            y_bottom = geo.kb_top - (n.start - t) * speed
+            y_top = geo.kb_top - (n.end - t) * speed + style.seam_px * scale
+            if y_bottom < 0 or y_top > geo.kb_top:
+                continue
+            color = style.colors[n.hand]
+            if _is_black(n.midi):
+                color = tuple(int(c * style.black_shade) for c in color)
+            x0, x1 = geo.block_span(n.midi)
+            _rounded_rect(img, x0, y_top, x1, y_bottom, style.corner * geo.white_w, color)
+            if style.labels and y_bottom - y_top > 14 * scale:
+                cv2.putText(img, "CDEFGAB"[n.midi % 7], (int(x0 + 2 * scale), int(y_bottom - 4 * scale)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.3 * scale, (20, 20, 20), scale)
+            if n.start <= t < n.end:
+                lit[n.midi] = color
+        if style.sparkles:
+            for midi in lit:
+                x0, x1 = geo.block_span(midi)
+                for _ in range(6):
+                    px = int(rng.uniform(x0 - geo.white_w, x1 + geo.white_w))
+                    py = int(geo.kb_top - rng.uniform(0, 0.12 * geo.kb_top))
+                    cv2.circle(img, (px, py), scale, (255, 255, 230), -1)
+        if style.title_card and t < style.lead_in * 0.8:
+            cv2.putText(img, "PIANO", (int(geo.W * 0.25), int(geo.kb_top * 0.5)),
+                        cv2.FONT_HERSHEY_DUPLEX, 3.0 * scale, (240, 240, 240), 4 * scale)
+        _draw_keyboard(img, geo, lit)
+        frame = cv2.resize(img, (style.width, style.height), interpolation=cv2.INTER_AREA)
+        proc.stdin.write(frame.tobytes())
+    proc.stdin.close()
+    if proc.wait() != 0:
+        raise RuntimeError("ffmpeg failed while encoding the synthetic video")
+    return shifted
+
+
+# ---------------------------------------------------------------------------
+# Songs
+# ---------------------------------------------------------------------------
+
+def demo_song(seconds: float = 12.0, bpm: float = 100.0, seed: int = 1,
+              low: int = 36, high: int = 96) -> list[TruthNote]:
+    """A pop-style two-hand arrangement: left-hand chords, right-hand melody.
+
+    Deliberately includes the cases that are hard to read off a video:
+    repeated notes with no gap, adjacent white+black keys sounding together,
+    neighbouring black keys, and wide chords.
+    """
+    rng = random.Random(seed)
+    beat = 60.0 / bpm
+    notes: list[TruthNote] = []
+    scale = [0, 2, 4, 5, 7, 9, 11]
+    roots = [0, 9, 5, 7]                         # I vi IV V in C
+    t = 0.0
+    bar = 0
+    melody = 72
+    while t < seconds:
+        root = 48 + roots[bar % 4]
+        # Left hand: root + fifth held, octave repeated on the beat.
+        notes.append(TruthNote(root - 12, t, t + 4 * beat, "L"))
+        for b in range(4):
+            notes.append(TruthNote(root, t + b * beat, t + (b + 1) * beat, "L"))       # repeated, no gap
+            notes.append(TruthNote(root + 7, t + b * beat + beat / 2, t + (b + 1) * beat, "L"))
+        # Right hand: eighths and sixteenths on the scale, with chromatic neighbours.
+        pos = t
+        while pos < t + 4 * beat - 1e-6:
+            dur = rng.choice([beat / 2, beat / 2, beat / 4, beat])
+            dur = min(dur, t + 4 * beat - pos)
+            step = rng.choice([-2, -1, -1, 0, 1, 1, 2])
+            idx = scale.index(melody % 12) if melody % 12 in scale else 0
+            idx += step
+            melody = 12 * (melody // 12 + idx // 7) + scale[idx % 7]
+            melody = max(60, min(88, melody))
+            notes.append(TruthNote(melody, pos, pos + dur, "R"))
+            if rng.random() < 0.2:               # chromatic neighbour sounding together
+                notes.append(TruthNote(melody + 1, pos, pos + dur, "R"))
+            if rng.random() < 0.15:              # a third above
+                notes.append(TruthNote(melody + 4, pos, pos + dur, "R"))
+            pos += dur
+        t += 4 * beat
+        bar += 1
+    notes = [n for n in notes if low <= n.midi <= high]
+    return _dedupe(notes)
+
+
+def stress_song(low: int = 48, high: int = 84) -> list[TruthNote]:
+    """Every adjacent-key combination, one after another."""
+    notes: list[TruthNote] = []
+    t = 0.0
+    for base in range(low, high - 2):
+        notes.append(TruthNote(base, t, t + 0.3, "R"))
+        notes.append(TruthNote(base + 1, t, t + 0.3, "R"))         # semitone pair
+        t += 0.4
+        notes.append(TruthNote(base, t, t + 0.3, "L"))
+        notes.append(TruthNote(base + 2, t, t + 0.3, "L"))         # whole-tone pair
+        t += 0.4
+    return notes
+
+
+def _dedupe(notes: list[TruthNote]) -> list[TruthNote]:
+    """Drop notes that would overlap another note on the same key."""
+    notes = sorted(notes, key=lambda n: (n.midi, n.start))
+    out: list[TruthNote] = []
+    last_end: dict[int, float] = {}
+    for n in notes:
+        if n.start < last_end.get(n.midi, -1.0) - 1e-9:
+            continue
+        out.append(n)
+        last_end[n.midi] = n.end
+    return sorted(out, key=lambda n: (n.start, n.midi))
+
+
+# ---------------------------------------------------------------------------
+# Scoring
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Score:
+    truth: int
+    detected: int
+    matched: int
+    onset_error: float       # mean |error| in seconds over matched notes
+    offset_error: float
+    hand_accuracy: float
+    missed: list
+    extra: list
+
+    @property
+    def recall(self) -> float:
+        return self.matched / self.truth if self.truth else 1.0
+
+    @property
+    def precision(self) -> float:
+        return self.matched / self.detected if self.detected else 1.0
+
+    def __str__(self) -> str:
+        return (f"recall {self.recall:.3f} precision {self.precision:.3f} "
+                f"({self.matched}/{self.truth} truth, {self.detected} detected) "
+                f"onset ±{self.onset_error * 1000:.0f}ms offset ±{self.offset_error * 1000:.0f}ms "
+                f"hands {self.hand_accuracy:.2f}")
+
+
+def score(truth: list[TruthNote], detected: list, tolerance: float = 0.06) -> Score:
+    """Match detected notes to ground truth by pitch and onset time."""
+    remaining = list(detected)
+    matched = 0
+    onset_err = offset_err = 0.0
+    hands_ok = 0
+    missed = []
+    for t in sorted(truth, key=lambda n: n.start):
+        best, best_err = None, tolerance
+        for d in remaining:
+            if d.midi != t.midi:
+                continue
+            err = abs(d.start - t.start)
+            if err <= best_err:
+                best, best_err = d, err
+        if best is None:
+            missed.append(t)
+            continue
+        remaining.remove(best)
+        matched += 1
+        onset_err += best_err
+        offset_err += abs(best.end - t.end)
+        hands_ok += int(getattr(best, "hand", t.hand) == t.hand)
+    return Score(
+        truth=len(truth), detected=len(detected), matched=matched,
+        onset_error=onset_err / matched if matched else 0.0,
+        offset_error=offset_err / matched if matched else 0.0,
+        hand_accuracy=hands_ok / matched if matched else 0.0,
+        missed=missed, extra=remaining,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Note lists for testing the musical half without rendering a video
+# ---------------------------------------------------------------------------
+
+def waltz(bpm: float, bars: int = 16) -> list[TruthNote]:
+    """Oom-pah-pah in 3/4 with a melody on top."""
+    beat = 60.0 / bpm
+    rng = random.Random(3)
+    out: list[TruthNote] = []
+    for b in range(bars):
+        t = b * 3 * beat
+        root = 48 + [0, 5, 7, 0][b % 4]
+        out.append(TruthNote(root - 12, t, t + 3 * beat, "L"))
+        for k in (1, 2):
+            out.append(TruthNote(root + 4, t + k * beat, t + (k + 1) * beat, "L"))
+            out.append(TruthNote(root + 7, t + k * beat, t + (k + 1) * beat, "L"))
+        m = 72 + rng.choice([0, 2, 4, 5, 7])
+        out.append(TruthNote(m, t, t + 2 * beat, "R"))
+        out.append(TruthNote(m + 2, t + 2 * beat, t + 2.5 * beat, "R"))
+        out.append(TruthNote(m + 4, t + 2.5 * beat, t + 3 * beat, "R"))
+    return out
+
+
+def six_eight(dotted_bpm: float, bars: int = 16) -> list[TruthNote]:
+    """Rolling eighths in 6/8; ``dotted_bpm`` counts dotted quarters."""
+    beat = 60.0 / dotted_bpm
+    eighth = beat / 3
+    rng = random.Random(4)
+    out: list[TruthNote] = []
+    for b in range(bars):
+        t = b * 2 * beat
+        root = 45 + [0, 5, 7, 3][b % 4]
+        for k, interval in enumerate([0, 7, 12, 16, 12, 7]):
+            out.append(TruthNote(root + interval, t + k * eighth, t + (k + 1) * eighth, "L"))
+        m = 69 + rng.choice([0, 3, 5, 7])
+        out.append(TruthNote(m, t, t + beat, "R"))
+        out.append(TruthNote(m + 2, t + beat, t + beat + 2 * eighth, "R"))
+        out.append(TruthNote(m + 3, t + beat + 2 * eighth, t + 2 * beat, "R"))
+    return out
+
+
+def as_notes(truth: list[TruthNote], jitter: float = 0.008, offset: float = 1.0, seed: int = 0):
+    """Ground truth as engine ``Note`` objects, with detection-like timing jitter."""
+    from src.notes import Note
+
+    rng = random.Random(seed)
+    return [
+        Note(midi=t.midi, start=t.start + offset + rng.gauss(0, jitter),
+             end=t.end + offset + rng.gauss(0, jitter), hand=t.hand)
+        for t in truth
+    ]

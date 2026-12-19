@@ -27,6 +27,7 @@ import hmac
 import shutil
 import tempfile
 import time
+from urllib.parse import quote
 
 import yt_dlp
 from flask import Flask, jsonify, request, send_file
@@ -125,31 +126,41 @@ def download():
     tmp_dir = tempfile.mkdtemp(prefix="lts_proxy_")
     output_path = os.path.join(tmp_dir, "video.mp4")
 
+    # The engine only looks at the picture, so skip the audio; 720p is plenty
+    # and H.264 decodes fastest. Falls back step by step to whatever exists.
+    # (Keep in step with YTDLP_FORMAT in src/video_downloader.py.)
     ydl_opts = {
-        "format": "best[ext=mp4]",
+        "format": "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]/b",
         "outtmpl": output_path,
         "quiet": True,
         "no_warnings": True,
+        "noplaylist": True,
     }
 
     try:
         print(f"[proxy] Downloading: {url}")
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
+            info = ydl.extract_info(url, download=True)
 
         if not os.path.exists(output_path):
             return jsonify({"error": "Download produced no file"}), 500
 
         size_mb = os.path.getsize(output_path) / 1024 / 1024
-        print(f"[proxy] Done: {size_mb:.1f} MB")
+        title = (info or {}).get("title", "") or ""
+        print(f"[proxy] Done: {size_mb:.1f} MB · title={title!r}")
 
-        # Stream the file back, then clean up
-        return send_file(
+        # Stream the file back with the video title as a custom header so the
+        # main app can associate the saved job with its YouTube title.
+        resp = send_file(
             output_path,
             mimetype="video/mp4",
             as_attachment=True,
             download_name="video.mp4",
         )
+        if title:
+            # percent-encode so non-ASCII titles don't break the header
+            resp.headers["X-Video-Title"] = quote(title, safe="")
+        return resp
     except Exception as e:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         print(f"[proxy] Failed: {e}")

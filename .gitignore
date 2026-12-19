@@ -7,11 +7,8 @@ env/
 __pycache__/
 .python-version
 
-# Output files
-output.txt
-piano.csv
-sheet_music.txt
-preview_frames/
+# Test and tool caches
+.pytest_cache/
 
 # Downloaded videos
 downloaded_videos/

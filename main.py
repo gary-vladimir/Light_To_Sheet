@@ -1,153 +1,144 @@
 #!/usr/bin/env python3
 """
-Light to Sheet - Piano Note Detection from Video
+Light to Sheet — command line.
 
-Analyzes Synthesia-style piano videos to detect key presses by extracting
-brightness patterns across 88 vertical slices (one per piano key, A0 to C8).
+    python main.py video.mp4
+    python main.py "https://youtu.be/…" -o out/ --from 0:12 --to 2:40
+    python main.py video.mp4 --time 3/4 --bpm 104 --transpose -12
 
-Run as: python main.py
+Writes sheet.musicxml, song.mid, transcription.json and two pictures of what
+the decoder saw (roll.jpg, keyboard.jpg) into the output folder.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
+import re
+import shutil
+import sys
 import tempfile
 
-import inquirer
-
-from src.utils import cleanup_previous_runs, get_downloaded_videos
-from src.video_downloader import download_youtube_video
-from src.video_processor import preprocess_video, process_video
+from src.pipeline import TIME_SIGNATURES, Settings, TranscriptionError, transcribe
+from src.video import parse_timecode
 
 
-def get_video_source() -> str | None:
-    """Prompt user for video source (YouTube URL or local file).
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="main.py",
+        description="Turn a Synthesia-style piano video into sheet music and MIDI.",
+    )
+    p.add_argument("source", help="a video file, or a YouTube URL")
+    p.add_argument("-o", "--out", help="output folder (default: a folder named after the video)")
+    p.add_argument("--title", help="title printed on the score (default: the file or video name)")
+    p.add_argument("--from", dest="start", metavar="TIME", help="start here, e.g. 0:12")
+    p.add_argument("--to", dest="end", metavar="TIME", help="stop here, e.g. 2:40")
 
-    Returns:
-        Path to video file, or None if selection failed.
-    """
-    print("Choose input source:")
-    print("1. YouTube URL")
-    print("2. Local video file")
-    choice = input("Enter choice (1 or 2): ").strip()
+    music = p.add_argument_group("notation (each one overrides what would be detected)")
+    music.add_argument("--bpm", type=float, help="tempo of the beat")
+    music.add_argument("--time", choices=sorted(TIME_SIGNATURES), help="time signature")
+    music.add_argument("--shift", type=int, default=0, metavar="BEATS", help="move the bar lines by this many beats")
+    music.add_argument("--key", type=int, metavar="FIFTHS",
+                       help="key signature as sharps (+) or flats (-), e.g. 3 for A major, -2 for B flat major")
+    music.add_argument("--transpose", type=int, default=0, metavar="SEMITONES",
+                       help="shift every note, e.g. -12 if the octave was guessed too high")
+    music.add_argument("--split", type=int, metavar="MIDI",
+                       help="put notes below this MIDI note (60 = middle C) in the left hand")
 
-    if choice == "1":
-        return _get_youtube_video()
-    elif choice == "2":
-        return _get_local_video()
-    else:
-        print("Invalid choice")
-        return None
-
-
-def _get_youtube_video() -> str | None:
-    """Download a video from YouTube.
-
-    Returns:
-        Path to downloaded video, or None on failure.
-    """
-    url = input("Enter YouTube video URL: ").strip()
-    if not url:
-        print("Error: No URL provided")
-        return None
-
-    download_dir = os.path.join(tempfile.gettempdir(), "lts_cli_download")
-    os.makedirs(download_dir, exist_ok=True)
-    return download_youtube_video(url, download_dir)
+    p.add_argument("--no-images", action="store_true", help="skip roll.jpg and keyboard.jpg")
+    p.add_argument("-q", "--quiet", action="store_true", help="only print errors")
+    return p
 
 
-def _get_local_video() -> str | None:
-    """Select a local video file via interactive menu or manual path.
+def _safe_name(text: str) -> str:
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text).strip(" .")[:100] or "transcription"
 
-    Returns:
-        Path to selected video, or None on failure.
-    """
-    available_videos = get_downloaded_videos()
 
-    if not available_videos:
-        print("No videos found in downloaded_videos/ folder")
-        return _get_manual_file_path()
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
 
-    print(f"\nFound {len(available_videos)} video(s) in downloaded_videos/")
-    choices = available_videos + ["Browse for another file..."]
+    def say(message: str) -> None:
+        if not args.quiet:
+            print(message, file=sys.stderr, flush=True)
 
-    questions = [
-        inquirer.List(
-            "video",
-            message="Select a video file (use arrow keys)",
-            choices=choices,
-            carousel=True,
-        )
-    ]
+    last_stage = None
 
+    def progress(stage: str, fraction: float, message: str) -> None:
+        nonlocal last_stage
+        if args.quiet:
+            return
+        if stage == "roll" and 0 < fraction < 1:
+            print(f"\r  {message} {fraction * 100:3.0f}%", end="", file=sys.stderr, flush=True)
+            last_stage = "roll-running"
+            return
+        if last_stage == "roll-running":
+            print(file=sys.stderr)
+        if stage != last_stage or fraction >= 1:
+            print(f"  {message}", file=sys.stderr, flush=True)
+        last_stage = stage
+
+    workdir = None
     try:
-        answers = inquirer.prompt(questions)
-        if not answers:
-            print("Selection cancelled")
-            return None
+        settings = Settings.from_dict({
+            "bpm": args.bpm, "time_signature": args.time, "downbeat_shift": args.shift,
+            "key_fifths": args.key, "transpose": args.transpose, "split_point": args.split,
+        })
+        start, end = parse_timecode(args.start), parse_timecode(args.end)
 
-        selected = answers["video"]
-        if selected == "Browse for another file...":
-            return _get_manual_file_path()
+        source = {"source_type": "upload", "source_filename": os.path.basename(args.source)}
+        title = args.title
+        if re.match(r"^https?://", args.source):
+            from src.video_downloader import DownloadFailedError, NotPianoError, download_youtube_video
 
-        video_source = os.path.join("downloaded_videos", selected)
-        print(f"Selected: {video_source}")
-        return video_source
+            workdir = tempfile.mkdtemp(prefix="light_to_sheet_")
+            say("Fetching the video from YouTube")
+            try:
+                path, yt_title, video_id = download_youtube_video(args.source, workdir)
+            except NotPianoError:
+                print("error: that doesn't look like a piano video.", file=sys.stderr)
+                return 2
+            except DownloadFailedError as e:
+                print(f"error: couldn't download the video ({e}).", file=sys.stderr)
+                return 2
+            title = title or yt_title
+            source = {"source_type": "youtube", "source_url": args.source, "video_id": video_id}
+        else:
+            path = args.source
+            if not os.path.isfile(path):
+                print(f"error: no such file: {path}", file=sys.stderr)
+                return 2
+            title = title or os.path.splitext(os.path.basename(path))[0]
 
+        title = title or "Untitled"
+        say(f"Transcribing “{title}”")
+        result = transcribe(path, title=title, settings=settings, trim_start=start, trim_end=end,
+                            source=source, progress=progress, images=not args.no_images)
+
+        out = args.out or _safe_name(title)
+        written = result.save(out)
+        doc = result.document
+        music, summary = doc["music"], doc["summary"]
+        say("")
+        say(f"{summary['notes']} notes ({summary['left_hand']} left hand, {summary['right_hand']} right hand), "
+            f"{summary['lowest']} to {summary['highest']}")
+        say(f"{music['time_signature_name']} at {music['bpm']:.0f} BPM in {music['key']['name']}, "
+            f"{music['measures']} bars")
+        for warning in doc["warnings"]:
+            say(f"note: {warning}")
+        say("")
+        for name in written:
+            print(os.path.join(out, name))
+        return 0
+    except (TranscriptionError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
-        print("\nSelection cancelled")
-        return None
-
-
-def _get_manual_file_path() -> str | None:
-    """Get file path from manual user input.
-
-    Returns:
-        Validated absolute file path, or None if invalid.
-    """
-    file_path = input("Enter video file path (relative or absolute): ").strip()
-    if not file_path:
-        print("Error: No file path provided")
-        return None
-
-    if not os.path.isabs(file_path):
-        file_path = os.path.abspath(file_path)
-
-    if not os.path.exists(file_path):
-        print(f"Error: File not found: {file_path}")
-        return None
-
-    print(f"Using local file: {file_path}")
-    return file_path
-
-
-def main() -> None:
-    """Main program entry point."""
-    print("Light to Sheet - Video Brightness Analysis Tool")
-    print("=" * 50)
-
-    cleanup_previous_runs()
-    print()
-
-    video_source = get_video_source()
-    if not video_source:
-        return
-
-    save_input = input("Save preview frames? (y/n, default: y): ").strip().lower()
-    save_previews = save_input != "n"
-
-    try:
-        temp_processed = os.path.join(tempfile.gettempdir(), "video_processed.mp4")
-        preprocess_video(video_source, temp_processed)
-        process_video(temp_processed, output_dir=".", save_previews=save_previews, realtime=True)
-    except Exception as e:
-        print(f"Error: {e}")
-        return
+        print("\ninterrupted", file=sys.stderr)
+        return 130
     finally:
-        temp_path = os.path.join(tempfile.gettempdir(), "video_processed.mp4")
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        if workdir:
+            shutil.rmtree(workdir, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

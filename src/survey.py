@@ -1,0 +1,258 @@
+"""
+First look at a video: background, keyboard and scroll speed.
+
+A handful of short bursts of frames are pulled from across the video. From
+them we derive everything the main decoding pass needs up front:
+
+- **Background plate** — the per-pixel median over time. Falling notes move,
+  so the median erases them and leaves the static scene (keyboard included).
+  Unlike calibrating on the first two seconds, this survives intros, title
+  cards and fades.
+- **Keyboard layout** — see :mod:`src.keyboard`.
+- **Scroll speed** — how many pixels per second the notes fall, measured by
+  correlating each burst's frames against each other along the vertical axis.
+- **Scan line** — the row where notes are read, placed mid-way down the lane
+  so it clears both watermarks at the top and impact sparkles at the bottom.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+import numpy as np
+
+from .keyboard import KeyboardLayout, KeyboardNotFound, detect_keyboard
+from .video import VideoInfo, grab_burst
+
+BURST_SECONDS = 0.5
+BURST_COUNT = 16
+SEEK_RUN_UP = 6.0          # seconds of decode run-up for files that seek badly
+_NOISE_FLOOR = 36.0        # summed |BGR| difference below this is treated as background
+
+
+class NoFallingNotes(RuntimeError):
+    """A keyboard was found, but nothing was seen falling towards it."""
+
+
+@dataclass
+class Survey:
+    plate: np.ndarray            # (H, W, 3) uint8 background
+    layout: KeyboardLayout
+    speed: float                 # analysis px per second (positive = falling)
+    speed_confidence: float      # 0..1 mean normalised correlation at the chosen speed
+    zone_top: int                # first row where falling notes are visible
+    scan_y: int                  # row where notes are read
+    size: tuple[int, int]        # analysis (width, height)
+    #: Seconds of decode run-up this file needs after a seek (0 for most).
+    seek_run_up: float = 0.0
+
+    @property
+    def lead_time(self) -> float:
+        """Seconds a note takes to travel from the scan line to the keyboard."""
+        return (self.layout.y_top - self.scan_y) / self.speed
+
+
+def _activity(frames: np.ndarray, plate: np.ndarray) -> np.ndarray:
+    """Summed absolute BGR difference from the plate, noise-gated. float32 (n, h, w)."""
+    diff = np.abs(frames.astype(np.int16) - plate.astype(np.int16)).sum(axis=-1).astype(np.float32)
+    diff[diff < _NOISE_FLOOR] = 0.0
+    return diff
+
+
+def _is_frozen(burst: np.ndarray) -> bool:
+    """True when (nearly) every frame of the burst is a copy of the previous one."""
+    sample = burst[:, ::4, ::4].astype(np.int16)
+    change = np.abs(np.diff(sample, axis=0)).mean(axis=(1, 2, 3))
+    return bool(np.median(change) < 0.02)
+
+
+def _has_content(frame: np.ndarray, plate: np.ndarray) -> bool:
+    """True when the frame shows something the background plate does not."""
+    diff = np.abs(frame[::4, ::4].astype(np.int16) - plate[::4, ::4].astype(np.int16)).sum(axis=-1)
+    return bool((diff > 3 * _NOISE_FLOOR).mean() > 0.002)
+
+
+def _burst_speed_curve(act: np.ndarray, max_shift: float, grid: np.ndarray) -> tuple[np.ndarray, float]:
+    """Score every candidate per-frame shift for one burst.
+
+    ``act`` is ``(n, h, w)``. Only the *edges* of blocks carry motion
+    information — a long held note looks the same at every vertical shift —
+    so the correlation is run on the vertical gradient. For each lag ``k``
+    between frames we compute the normalised cross-correlation; a candidate
+    speed ``s`` is scored by how well the correlations at shifts ``s*k`` line
+    up across all lags. Returns ``(curve over grid, edge energy)``.
+    """
+    n, h, _ = act.shape
+    # Light vertical blur first, so a sub-pixel shift between frames does not
+    # destroy the match between two sharp edges.
+    soft = act.copy()
+    soft[:, 1:-1] = 0.25 * act[:, :-2] + 0.5 * act[:, 1:-1] + 0.25 * act[:, 2:]
+    edges = np.zeros_like(act)
+    edges[:, 1:-1] = soft[:, 2:] - soft[:, :-2]
+    power = (edges ** 2).sum(axis=(1, 2))
+    energy = float(np.sqrt(power).mean())
+    size = 1 << int(np.ceil(np.log2(2 * h)))
+    spectra = np.fft.rfft(edges, n=size, axis=1)
+    total = np.zeros_like(grid)
+    counts = np.zeros_like(grid)
+    shifts = np.arange(-size // 2, size // 2)
+    for k in range(1, n):
+        cross = (np.conj(spectra[:-k]) * spectra[k:]).sum(axis=(0, 2))
+        corr = np.fft.irfft(cross, n=size)
+        norm = float(np.sqrt(power[:-k] * power[k:]).sum())
+        if norm <= 0:
+            continue
+        corr = np.fft.fftshift(corr) / norm
+        wanted = grid * k
+        usable = np.abs(wanted) <= max_shift
+        total[usable] += np.interp(wanted[usable], shifts, corr)
+        counts[usable] += 1
+    curve = np.where(counts >= 3, total / np.maximum(counts, 1), -1.0)
+    return curve, energy
+
+
+def survey_video(
+    info: VideoInfo,
+    start: float = 0.0,
+    duration: float | None = None,
+) -> Survey:
+    """Sample the video and work out plate, keyboard, speed and scan line."""
+    size = info.analysis_size()
+    width, height = size
+    span = duration if duration is not None else max(info.duration - start, 0.0)
+    if span <= 0.5:
+        raise NoFallingNotes("The selected part of the video is too short to analyse.")
+
+    # Sample at a whole fraction of the native frame rate (about 24 fps), so
+    # every sampled frame is a real frame and the motion between them is even.
+    survey_fps = info.fps / max(1, int(round(info.fps / 24.0)))
+    burst_frames = int(round(BURST_SECONDS * survey_fps)) + 1
+    usable = max(span - BURST_SECONDS, 0.0)
+    count = BURST_COUNT if usable > 4.0 else max(3, int(usable) + 2)
+    times = [start + usable * (i + 0.5) / count for i in range(count)]
+
+    def grab_all(run_up: float) -> list[np.ndarray]:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            found = list(pool.map(
+                lambda t: grab_burst(info.path, t, burst_frames, size, survey_fps, run_up), times))
+        return [b for b in found if len(b) >= 2]
+
+    def build_plate(found: list[np.ndarray]) -> np.ndarray:
+        # First and last frame of every burst (decorrelated in time).
+        samples = np.concatenate([b[[0, -1]] for b in found], axis=0)
+        return np.median(samples, axis=0).astype(np.uint8)
+
+    bursts = grab_all(0.0)
+    if not bursts:
+        raise NoFallingNotes("No frames could be read from this video.")
+    plate = build_plate(bursts)
+
+    # A burst whose frames are all identical although notes are on screen
+    # means the decoder had not recovered from the seek. If that happens more
+    # than occasionally, sample again with a decode run-up.
+    seek_run_up = 0.0
+    frozen = [_is_frozen(b) for b in bursts]
+    stuck = sum(f and _has_content(b[0], plate) for f, b in zip(frozen, bursts))
+    if stuck > max(1, len(bursts) // 6):
+        seek_run_up = SEEK_RUN_UP
+        retry = grab_all(seek_run_up)
+        if retry:
+            bursts = retry
+            plate = build_plate(bursts)
+            frozen = [_is_frozen(b) for b in bursts]
+
+    layout = detect_keyboard(plate)
+
+    # Notes fall in the area above the keys, across the keyboard's width.
+    zone_bottom = layout.y_top - max(2, height // 60)
+    x0 = max(0, int(np.floor(layout.x_left)))
+    x1 = min(width, int(np.ceil(layout.x_right)))
+    if zone_bottom < max(24, height // 12) or x1 - x0 < 16:
+        raise NoFallingNotes(
+            "The keyboard sits at the very top of the frame, so there is no "
+            "room above it for falling notes."
+        )
+
+    # --- scroll speed -------------------------------------------------------
+    # Fastest plausible scroll: a note crossing the whole lane in 0.5 s.
+    max_per_frame = zone_bottom / 0.5 / survey_fps
+    grid = np.arange(-max_per_frame, max_per_frame + 0.05, 0.05)
+    total = np.zeros_like(grid)
+    row_energy = np.zeros(zone_bottom, dtype=np.float64)
+    used = 0
+    energies: list[float] = []
+    curves: list[np.ndarray] = []
+    for burst, is_frozen in zip(bursts, frozen):
+        act = _activity(burst[:, :zone_bottom, x0:x1], plate[:zone_bottom, x0:x1])
+        row_energy += act.mean(axis=(0, 2))
+        # Collapse 4 px horizontally: cheaper, and immune to sub-pixel jitter.
+        w4 = (act.shape[2] // 4) * 4
+        act = act[:, :, :w4].reshape(act.shape[0], act.shape[1], -1, 4).mean(axis=3)
+        if len(burst) < 4 or is_frozen:
+            continue
+        curve, energy = _burst_speed_curve(act, max_shift=0.8 * zone_bottom, grid=grid)
+        curves.append(curve)
+        energies.append(energy)
+
+    if energies:
+        floor = 0.15 * max(energies)
+        for curve, energy in zip(curves, energies):
+            if energy > floor and energy > 0:
+                total += curve
+                used += 1
+    if used == 0:
+        raise NoFallingNotes(
+            "A keyboard was found, but no notes were seen falling towards it."
+        )
+    total /= used
+
+    # Ignore near-zero speeds (static overlays correlate perfectly with themselves).
+    searchable = np.abs(grid) >= 0.4
+    best = int(np.argmax(np.where(searchable, total, -np.inf)))
+    confidence = float(total[best])
+    per_frame = float(grid[best])
+    if 0 < best < len(grid) - 1:
+        a, b, c = total[best - 1], total[best], total[best + 1]
+        denom = a - 2 * b + c
+        if denom < 0:
+            per_frame += 0.05 * 0.5 * (a - c) / denom
+    speed = per_frame * survey_fps
+
+    if confidence < 0.2:
+        raise NoFallingNotes(
+            "A keyboard was found, but the notes above it don't move in a way "
+            "that can be tracked."
+        )
+    if speed <= 0:
+        raise NoFallingNotes(
+            "The notes in this video move away from the keyboard. Only videos "
+            "where notes fall down onto the keys are supported."
+        )
+
+    # --- where do notes actually appear? -----------------------------------
+    row_energy /= max(len(bursts), 1)
+    lower = row_energy[zone_bottom // 2:]
+    typical = float(np.median(lower)) if len(lower) else 0.0
+    zone_top = 0
+    if typical > 0:
+        visible = np.flatnonzero(row_energy >= 0.25 * typical)
+        if len(visible):
+            zone_top = int(visible[0])
+    zone_top = min(zone_top, zone_bottom - 16)
+
+    scan_y = int(round(zone_bottom - 0.42 * (zone_bottom - zone_top)))
+
+    return Survey(
+        plate=plate,
+        layout=layout,
+        speed=speed,
+        speed_confidence=confidence,
+        zone_top=max(zone_top, 0),
+        scan_y=scan_y,
+        size=size,
+        seek_run_up=seek_run_up,
+    )
+
+
+__all__ = ["Survey", "survey_video", "NoFallingNotes", "KeyboardNotFound"]

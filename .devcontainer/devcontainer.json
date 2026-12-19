@@ -10,6 +10,6 @@
     }
   },
   "forwardPorts": [5000],
-  "postCreateCommand": "pip install --no-cache-dir -r requirements.txt",
-  "postStartCommand": "echo 'Run: python app.py  (web) or python main.py (CLI)'"
+  "postCreateCommand": "pip install --no-cache-dir -r requirements-dev.txt",
+  "postStartCommand": "echo 'Web app: DEBUG=1 python app.py   |   CLI: python main.py video.mp4   |   Tests: pytest'"
 }

@@ -1,13 +1,9 @@
 """
-Light to Sheet - Piano Note Detection from Video
+Light to Sheet — the engine behind video2notes.
 
-A modular application that analyzes Synthesia-style piano videos to detect
-key presses by extracting brightness patterns across 88 vertical slices.
-
-Public API (imported lazily to avoid heavy dependency loading at import time)::
-
-    from src.video_downloader import download_youtube_video
-    from src.video_processor import preprocess_video, process_video
+Reads a Synthesia-style piano video and writes it down: notes, hands, tempo,
+key, a score (MusicXML) and a performance (MIDI). See ``pipeline`` for the
+whole journey and the README for how each step works.
 """
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"

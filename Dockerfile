@@ -1,9 +1,8 @@
 FROM python:3.11-slim
 
-# System dependencies: FFmpeg for video processing, OpenCV runtime libs
+# FFmpeg does all video decoding; libglib is needed by OpenCV's wheels.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
-    libgl1 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -25,13 +24,18 @@ COPY static/ static/
 EXPOSE 8080
 
 # Gunicorn configuration:
-# - workers=1: single instance handles one video at a time
-# - threads=2: serve downloads/previews while processing
-# - timeout=900: 15 minutes for long video processing
+# - workers=1: one process, so uploads, progress streams and the in-memory
+#   rate limiter all live in the same place
+# - threads=8: a transcription holds one request open while it streams
+#   progress; the rest keep the library, downloads and uploads responsive
+# - timeout=900: 15 minutes, matching Cloud Run's request timeout
 # - exec: run as PID 1 for proper signal handling on Cloud Run
+#
+# DEBUG must NOT be set here: it switches sign-in off.
 CMD exec gunicorn \
     --bind 0.0.0.0:${PORT:-8080} \
+    --worker-class gthread \
     --workers 1 \
-    --threads 2 \
+    --threads 8 \
     --timeout 900 \
     app:app
