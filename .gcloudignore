@@ -19,6 +19,8 @@ gunicorn.*
 .idea
 main.py
 tests/
+tools/
+.github/
 docs/
 requirements-dev.txt
 .pytest_cache

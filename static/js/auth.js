@@ -42,6 +42,12 @@ export async function startAuth(onChange) {
       }
     },
     signOut: () => lib.signOut(auth),
-    getToken: async () => (user ? user.getIdToken() : null),
+    // auth.currentUser is set the moment a sign-in completes, before the
+    // change listener above has been told, so the very next request already
+    // carries a token.
+    getToken: async () => {
+      const current = auth.currentUser || user;
+      return current ? current.getIdToken() : null;
+    },
   };
 }

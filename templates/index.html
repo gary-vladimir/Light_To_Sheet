@@ -77,8 +77,9 @@
       <p class="message-body" id="start-error-body"></p>
     </div>
 
-    <p class="fineprint" id="fineprint">
-      Works with any video that shows notes falling onto a piano keyboard.
+    <p class="fineprint">
+      <span id="fineprint">Works with any video that shows notes falling onto a piano keyboard.</span>
+      No video to hand? <button type="button" class="link-btn" id="try-sample">Try it with a sample</button>
     </p>
 
     <section class="library" id="library" hidden aria-labelledby="library-title">
@@ -129,15 +130,28 @@
 
     <div class="benches" id="benches" data-view="roll">
       <section class="pane roll-pane" id="roll-pane" aria-label="Piano roll">
-        <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub."></canvas>
+        <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub, select a note to correct it."></canvas>
         <div class="roll-tools">
           <label class="check"><input type="checkbox" id="xray"> Show the video underneath</label>
           <button type="button" class="link-btn" id="how-read">How it was read</button>
+        </div>
+        <p class="roll-fixes" id="fixes">
+          <span id="fixes-text">Select a note to correct it</span>
+          <button type="button" class="link-btn" id="fixes-undo" hidden>Undo</button>
+          <button type="button" class="link-btn" id="fixes-clear" hidden>Undo all</button>
+        </p>
+        <div class="note-menu" id="note-menu" role="dialog" aria-labelledby="note-menu-title" hidden>
+          <p class="note-menu-title" id="note-menu-title"></p>
+          <button type="button" id="note-hand"></button>
+          <button type="button" id="note-remove"></button>
         </div>
       </section>
 
       <section class="pane sheet-pane" id="sheet-pane" aria-label="Sheet music">
         <form class="notation" id="notation" autocomplete="off">
+          <!-- On a phone the settings fold away so the score has room. -->
+          <button type="button" class="toggle notation-more" id="notation-more"
+                  aria-expanded="false" aria-controls="notation">Notation settings</button>
           <label class="field">
             <span>Tempo</span>
             <span class="stepper">
@@ -176,7 +190,24 @@
             <span>Hands</span>
             <select id="set-split"></select>
           </label>
+          <button type="button" class="toggle" id="fix-mode" aria-pressed="false"
+                  title="Move single notes to the other staff, or remove them">Correct notes</button>
           <button type="button" class="link-btn" id="reset-notation" hidden>Back to detected</button>
+          <div class="fix-bar" id="fix-bar" hidden>
+            <span>Click a note in the score to</span>
+            <span class="choice" role="group" aria-label="What clicking a note does">
+              <button type="button" id="fix-hand" aria-pressed="true">move it to the other hand</button>
+              <button type="button" id="fix-remove" aria-pressed="false">remove it</button>
+            </span>
+            <span class="fix-count" id="fix-count"></span>
+            <button type="button" class="link-btn" id="fix-undo" hidden>Undo</button>
+            <button type="button" class="link-btn" id="fix-clear" hidden>Undo all</button>
+            <button type="button" class="link-btn" id="fix-done">Done</button>
+          </div>
+          <p class="maybe" id="maybe" hidden>
+            <span>A close call. This also fits:</span>
+            <span id="maybe-options"></span>
+          </p>
         </form>
 
         <div class="paper-wrap" id="paper-wrap">
@@ -184,6 +215,7 @@
             <div id="osmd"></div>
             <div class="bar-cursor" id="bar-cursor" hidden></div>
             <div class="playhead" id="playhead" hidden></div>
+            <div class="note-ring" id="note-ring" hidden></div>
           </div>
           <p class="paper-status" id="paper-status">Engraving…</p>
         </div>
@@ -196,6 +228,14 @@
       </button>
       <span class="clock"><span id="t-now">0:00</span><span class="clock-total"> / <span id="t-end">0:00</span></span></span>
       <canvas class="overview" id="overview" aria-label="Song overview. Click to jump."></canvas>
+      <div class="loop">
+        <button type="button" class="toggle" id="loop" aria-pressed="false" title="Repeat a few bars (L)">Loop</button>
+        <span class="loop-range" id="loop-range" hidden>
+          <label>bars <input id="loop-from" type="number" min="1" step="1" inputmode="numeric" aria-label="First bar of the loop"></label>
+          <label>to <input id="loop-to" type="number" min="1" step="1" inputmode="numeric" aria-label="Last bar of the loop"></label>
+        </span>
+      </div>
+      <button type="button" class="toggle" id="metronome" aria-pressed="false" title="Tick on every beat (M)">Metronome</button>
       <label class="field inline">
         <span>Speed</span>
         <select id="speed">
@@ -212,6 +252,13 @@
       </label>
     </footer>
   </main>
+
+  <!-- The name of the note under the pointer, in the roll or the score. -->
+  <div class="note-tip" id="note-tip" role="tooltip" hidden>
+    <strong id="note-tip-name"></strong>
+    <span id="note-tip-more"></span>
+    <span class="note-tip-hint" id="note-tip-hint" hidden></span>
+  </div>
 
   <dialog class="sheet-dialog" id="keyboard-dialog">
     <h2>How this video was read</h2>

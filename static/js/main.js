@@ -2,7 +2,7 @@
 // and the studio where a finished transcription is played and read.
 
 import * as api from "./api.js";
-import { $, ago, bytes, clock, duration, midiName } from "./util.js";
+import { $, ago, bytes, clamp, clock, duration, midiName } from "./util.js";
 import { startStage } from "./stage.js";
 import { Player } from "./player.js";
 import { Overview, RollView } from "./roll.js";
@@ -20,16 +20,24 @@ const state = {
   job: null,         // the job open in the studio
   abort: null,       // AbortController of the running transcription
   dirty: true,
+  history: [],       // corrections as they were before each change, for Undo
+  loop: { on: false, from: 1, to: 4 },     // bars to repeat, counted from 1
 };
 
 const stage = startStage($("beams"), $("kb"));
 const player = new Player();
-const roll = new RollView($("roll"), player);
+const roll = new RollView($("roll"), player,
+  (note, point) => pickNote(note, point),
+  (note, event) => hoverInRoll(note, event));
 const overview = new Overview($("overview"), player);
 const sheet = new SheetView({
   host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
-  playhead: $("playhead"), barCursor: $("bar-cursor"),
-}, (time) => player.seek(time));
+  playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"),
+}, {
+  seek: (time) => player.seek(time),
+  pick: (head) => pickInScore(head),
+  hover: (head) => hoverInScore(head),
+});
 
 // ============================================================
 // Scenes
@@ -43,6 +51,9 @@ function setScene(name) {
     overview.resize();
   } else {
     player.pause();
+    closeNoteMenu();
+    setFixing(false);
+    hideTip();
     stage.start();
   }
   if (name !== "idle") hideMessage();
@@ -142,15 +153,38 @@ form.addEventListener("submit", async (e) => {
       "For videos from anywhere else, download the file and choose it here.");
     return;
   }
-  if (state.auth && !state.user) {
-    try {
-      if (!(await state.auth.signIn())) return;
-    } catch (err) {
-      showMessage("Sign-in didn't work.", err.message);
-      return;
-    }
-  }
+  if (!(await ensureSignedIn())) return;
   run(url);
+});
+
+/** Ask for a sign-in if one is needed. Resolves to whether we may go on. */
+async function ensureSignedIn() {
+  if (!state.auth || state.user) return true;
+  try {
+    return Boolean(await state.auth.signIn());
+  } catch (err) {
+    showMessage("Sign-in didn't work.", err.message);
+    return false;
+  }
+}
+
+// A short video that ships with the app, for seeing what it does (and for
+// checking a fresh deployment end to end).
+$("try-sample").addEventListener("click", async () => {
+  hideMessage();
+  if (!(await ensureSignedIn())) return;
+  const button = $("try-sample");
+  button.disabled = true;
+  try {
+    const response = await fetch("/static/sample/ode-to-joy.mp4");
+    if (!response.ok) throw new Error(String(response.status));
+    chooseFile(new File([await response.blob()], "Ode to Joy (sample).mp4", { type: "video/mp4" }));
+    run("");
+  } catch {
+    showMessage("The sample couldn't be loaded.", "Check your connection and try again.");
+  } finally {
+    button.disabled = false;
+  }
 });
 
 // ============================================================
@@ -237,7 +271,11 @@ async function refreshLibrary() {
   const list = $("library-list");
   list.textContent = "";
   $("library").hidden = !data.jobs.length;
-  $("library-note").textContent = data.persistent ? "" : "Kept on this computer only";
+  // Without cloud storage the songs live on the server's own disk: this
+  // computer when running locally, a short-lived instance when deployed.
+  $("library-note").textContent = data.persistent ? ""
+    : state.config.auth ? "Kept for a short while only. Download what you want to keep."
+    : "Kept on this computer only";
   for (const job of data.jobs) {
     const li = document.createElement("li");
     const open = document.createElement("button");
@@ -338,6 +376,10 @@ function safeName(title) {
 
 function openJob(job) {
   state.job = job;
+  state.history = [];
+  state.loop.on = false;
+  fixing.pending.clear();
+  clearTimeout(fixing.timer);
   const doc = job.transcription;
   history.replaceState(null, "", `#${job.job_id}`);
   titleEl.textContent = job.title || "Untitled";
@@ -422,11 +464,18 @@ async function showSong(doc, { keepPosition }) {
   const changed = settings.bpm || settings.time_signature || settings.downbeat_shift || settings.key_fifths != null
     || settings.transpose || settings.split_point;
   $("reset-notation").hidden = !changed;
+  showAlternatives(doc);
+  showFixes(doc);
+  closeNoteMenu();
+  hideTip();
+  notesById = new Map((doc.notes || []).filter((n) => n.id != null).map((n) => [n.id, n]));
 
   const firstBar = music.measure_times && music.measure_times.length ? music.measure_times[0] : summary.first_note;
   const start = Math.max(0, Math.min(firstBar, summary.first_note) - 0.4);
   player.load(doc.notes, start, summary.last_note + 0.8);
+  player.setBeats(music.beats || [], music.beats_per_bar);
   if (keepPosition) player.seek(position);
+  applyLoop();
   $("t-end").textContent = clock(player.duration);
   roll.setSong(doc);
   overview.setSong();
@@ -434,12 +483,325 @@ async function showSong(doc, { keepPosition }) {
 
   try {
     const xml = await (await api.getFile(job.job_id, "sheet.musicxml")).text();
-    if (state.job === job) await sheet.show(xml, music);
+    if (state.job === job) await sheet.show(xml, music, { keepPlace: keepPosition });
   } catch {
     sheet.clear();
   }
+  markScore();
   state.dirty = true;
 }
+
+// ---- close calls ----------------------------------------------------
+// When two readings of the bars fit almost equally well (a freely played
+// piece), the runner-up is one click away instead of a guessing game.
+function showAlternatives(doc) {
+  const settings = doc.settings || {}, music = doc.music;
+  const options = $("maybe-options");
+  options.textContent = "";
+  const open = !settings.bpm && !settings.time_signature;
+  const alternatives = (open && music.alternatives) || [];
+  for (const alt of alternatives) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "link-btn";
+    const sameTempo = Math.abs(alt.bpm / music.bpm - 1) < 0.06;
+    button.textContent = sameTempo ? alt.time_signature : `${alt.time_signature} at ${Math.round(alt.bpm)} BPM`;
+    button.addEventListener("click", () => applySettings({ time_signature: alt.time_signature, bpm: alt.bpm }));
+    options.appendChild(button);
+  }
+  $("maybe").hidden = !alternatives.length;
+}
+
+// ---- corrections ----------------------------------------------------
+// Select a note in the roll to move it to the other hand or take it out.
+// Corrections are kept with the song and applied before the music is worked
+// out, so the score, the MIDI file and playback all follow.
+const noteMenu = $("note-menu");
+let picked = null;
+
+function currentEdits() {
+  const edits = (state.job && state.job.transcription && state.job.transcription.edits) || {};
+  return { deleted: [...(edits.deleted || [])], hands: { ...(edits.hands || {}) } };
+}
+
+function showFixes(doc) {
+  const edits = doc.edits || {};
+  const count = (edits.deleted || []).length + Object.keys(edits.hands || {}).length;
+  const touch = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+  const counted = `${count} correction${count === 1 ? "" : "s"}`;
+  $("fixes-text").textContent = count ? counted : `${touch ? "Tap" : "Click"} a note to correct it`;
+  $("fixes").classList.toggle("active", count > 0);
+  $("fix-count").textContent = count ? counted : "";
+  for (const id of ["fixes-undo", "fix-undo"]) $(id).hidden = !state.history.length;
+  for (const id of ["fixes-clear", "fix-clear"]) $(id).hidden = !count;
+}
+
+/** Put a note in a hand, in a set of corrections (dropping the entry if the engine agrees). */
+function setHand(edits, note, hand) {
+  const engine = note.auto_hand || note.hand;        // what the engine chose by itself
+  if (hand === engine) delete edits.hands[note.id];
+  else edits.hands[note.id] = hand;
+}
+
+// ---- the name of the note under the pointer ---------------------------
+let notesById = new Map();
+const tip = $("note-tip");
+
+function hideTip() { tip.hidden = true; }
+
+function showTip(note, clientX, clientY, hint = "") {
+  if (!note) { hideTip(); return; }
+  // "F♯4" as the score spells it; the letter is what a reader is looking for.
+  const spelled = /^([A-G][♯♭𝄪𝄫]?)(-?\d+)$/u.exec(note.name || midiName(note.midi));
+  $("note-tip-name").textContent = spelled ? spelled[1] : note.name;
+  const octave = spelled ? `octave ${spelled[2]}` : "";
+  const where = note.removed ? "removed" : `${note.hand === "L" ? "left" : "right"} hand`;
+  $("note-tip-more").textContent = [octave, where].filter(Boolean).join(", ");
+  $("note-tip-hint").textContent = hint;
+  $("note-tip-hint").hidden = !hint;
+  tip.hidden = false;
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  const top = clientY - h - 12;
+  tip.style.left = `${clamp(clientX - w / 2, 6, Math.max(6, window.innerWidth - w - 6))}px`;
+  tip.style.top = `${top < 6 ? clientY + 20 : top}px`;
+}
+
+function hoverInRoll(note, event) {
+  if (!note || !noteMenu.hidden) { hideTip(); return; }
+  showTip(note, event.clientX, event.clientY);
+}
+
+function hoverInScore(head) {
+  const note = head && notesById.get(head.id);
+  if (!note) { hideTip(); return; }
+  const box = $("paper").getBoundingClientRect();
+  let shown = note, hint = "";
+  if (fixing.on) {
+    const pending = fixing.pending.get(head.id);
+    if (pending) {
+      shown = pending === "removed" ? { ...note, removed: true } : { ...note, hand: pending };
+      hint = "Click again to leave it as it was";
+    } else if (fixing.tool === "remove") {
+      hint = "Click to remove it";
+    } else {
+      hint = `Click to move it to the ${note.hand === "L" ? "right" : "left"} hand`;
+    }
+  }
+  showTip(shown, box.left + head.x + head.w / 2, box.top + head.y, hint);
+}
+$("paper-wrap").addEventListener("scroll", hideTip, { passive: true });
+
+// ---- correcting notes in the score ------------------------------------
+// With "Correct notes" on, a click on a notehead moves that note to the other
+// staff (or removes it). The head changes colour at once; the score itself
+// is engraved again a moment later, so several notes can be fixed in a row
+// and the page is redrawn once for all of them.
+const fixing = { on: false, tool: "hand", pending: new Map(), timer: 0, busy: false };
+const SETTLE_MS = 900;
+
+function markScore() {
+  const marks = new Map();
+  if (fixing.on) {
+    // Notes already moved by hand keep their colour while correcting.
+    for (const [id, hand] of Object.entries(currentEdits().hands)) marks.set(Number(id), hand);
+  }
+  for (const [id, to] of fixing.pending) marks.set(id, to);
+  sheet.setMarks(marks);
+}
+
+function setFixing(on) {
+  if (fixing.on === on) return;
+  fixing.on = on;
+  $("fix-mode").setAttribute("aria-pressed", String(on));
+  $("fix-bar").hidden = !on;
+  $("paper").classList.toggle("fixing", on);
+  if (!on) settleFixes();
+  markScore();
+  hideTip();
+}
+
+function setFixTool(tool) {
+  fixing.tool = tool;
+  $("fix-hand").setAttribute("aria-pressed", String(tool === "hand"));
+  $("fix-remove").setAttribute("aria-pressed", String(tool === "remove"));
+}
+
+function pickInScore(head) {
+  if (!fixing.on) return false;                    // not correcting: the click jumps there
+  const note = notesById.get(head.id);
+  if (!note || fixing.busy) return true;
+  if (fixing.pending.has(head.id)) fixing.pending.delete(head.id);
+  else fixing.pending.set(head.id, fixing.tool === "remove" ? "removed" : note.hand === "L" ? "R" : "L");
+  markScore();
+  hoverInScore(head);
+  clearTimeout(fixing.timer);
+  fixing.timer = setTimeout(settleFixes, SETTLE_MS);
+  return true;
+}
+
+/** Send the clicks made so far and engrave the score again. */
+async function settleFixes() {
+  clearTimeout(fixing.timer);
+  if (!fixing.pending.size || fixing.busy) return;
+  const edits = currentEdits();
+  for (const [id, to] of fixing.pending) {
+    const note = notesById.get(id);
+    if (!note) continue;
+    if (to === "removed") {
+      if (!edits.deleted.includes(id)) edits.deleted.push(id);
+      delete edits.hands[id];
+    } else {
+      setHand(edits, note, to);
+    }
+  }
+  fixing.busy = true;
+  try {
+    await applyEdits(edits);
+  } finally {
+    fixing.pending.clear();
+    fixing.busy = false;
+    markScore();
+  }
+}
+
+$("fix-mode").addEventListener("click", () => setFixing(!fixing.on));
+$("fix-done").addEventListener("click", () => setFixing(false));
+$("fix-hand").addEventListener("click", () => setFixTool("hand"));
+$("fix-remove").addEventListener("click", () => setFixTool("remove"));
+
+function pickNote(note, point) {
+  if (!note || note.id == null || !point) { closeNoteMenu(); return; }
+  hideTip();
+  picked = note;
+  roll.select(note.id);
+  $("note-menu-title").textContent = note.removed
+    ? `${midiName(note.midi)}, removed`
+    : `${midiName(note.midi)}, ${note.hand === "L" ? "left" : "right"} hand`;
+  $("note-hand").hidden = Boolean(note.removed);
+  $("note-hand").textContent = note.hand === "L" ? "Move to the right hand" : "Move to the left hand";
+  $("note-remove").textContent = note.removed ? "Put this note back" : "Remove this note";
+  noteMenu.hidden = false;
+
+  // Under the pointer if there is room, above it otherwise.
+  const pane = $("roll-pane");
+  const w = noteMenu.offsetWidth, h = noteMenu.offsetHeight;
+  let top = point.y + 14;
+  if (top + h > pane.clientHeight - 8) top = Math.max(8, point.y - h - 14);
+  noteMenu.style.left = `${clamp(point.x - w / 2, 8, Math.max(8, pane.clientWidth - w - 8))}px`;
+  noteMenu.style.top = `${top}px`;
+  (note.removed ? $("note-remove") : $("note-hand")).focus({ preventScroll: true });
+}
+
+function closeNoteMenu() {
+  if (noteMenu.hidden) return;
+  noteMenu.hidden = true;
+  picked = null;
+  roll.select(null);
+}
+
+async function applyEdits(edits, remember = true) {
+  const job = state.job;
+  if (!job || !job.transcription) return;
+  const before = currentEdits();
+  noteMenu.classList.add("busy");
+  try {
+    const updated = await api.updateJob(job.job_id, { edits });
+    if (state.job !== job) return;
+    if (remember) state.history.push(before);
+    state.job = updated;
+    await showSong(updated.transcription, { keepPosition: true });
+  } catch (err) {
+    alert(explain(err)[0]);
+  } finally {
+    noteMenu.classList.remove("busy");
+    closeNoteMenu();
+  }
+}
+
+$("note-hand").addEventListener("click", () => {
+  if (!picked) return;
+  const edits = currentEdits();
+  setHand(edits, picked, picked.hand === "L" ? "R" : "L");
+  applyEdits(edits);
+});
+$("note-remove").addEventListener("click", () => {
+  if (!picked) return;
+  const edits = currentEdits();
+  if (picked.removed) {
+    edits.deleted = edits.deleted.filter((id) => id !== picked.id);
+  } else {
+    edits.deleted.push(picked.id);
+    delete edits.hands[picked.id];
+  }
+  applyEdits(edits);
+});
+function undoFix() {
+  if (state.history.length) applyEdits(state.history.pop(), false);
+}
+for (const id of ["fixes-undo", "fix-undo"]) $(id).addEventListener("click", undoFix);
+for (const id of ["fixes-clear", "fix-clear"]) {
+  $(id).addEventListener("click", () => applyEdits({ deleted: [], hands: {} }));
+}
+document.addEventListener("pointerdown", (e) => {
+  if (!noteMenu.hidden && !noteMenu.contains(e.target) && e.target !== $("roll")) closeNoteMenu();
+});
+
+// ---- loop and metronome ---------------------------------------------
+function barTimes() {
+  const doc = state.job && state.job.transcription;
+  return (doc && doc.music.measure_times) || [];
+}
+
+/** Make the player repeat the chosen bars (or stop repeating). */
+function applyLoop() {
+  const times = barTimes();
+  const { loop } = state;
+  const on = loop.on && times.length > 0;
+  $("loop").setAttribute("aria-pressed", String(on));
+  $("loop-range").hidden = !on;
+  if (!on) { player.setLoop(null); return; }
+  loop.from = clamp(Math.round(loop.from) || 1, 1, times.length);
+  loop.to = clamp(Math.round(loop.to) || loop.from, loop.from, times.length);
+  for (const [id, value] of [["loop-from", loop.from], ["loop-to", loop.to]]) {
+    $(id).max = String(times.length);
+    $(id).value = String(value);
+  }
+  const start = Math.max(times[loop.from - 1], player.start);
+  const end = loop.to < times.length ? times[loop.to] : player.end;
+  player.setLoop([start, end]);
+}
+
+function toggleLoop() {
+  const { loop } = state;
+  loop.on = !loop.on;
+  if (loop.on) {
+    // Four bars, starting with the one being played.
+    const times = barTimes();
+    let bar = 1;
+    for (let i = 0; i < times.length; i++) if (times[i] <= player.time + 0.01) bar = i + 1;
+    loop.from = bar;
+    loop.to = bar + 3;
+  }
+  applyLoop();
+}
+$("loop").addEventListener("click", toggleLoop);
+$("loop-from").addEventListener("change", () => {
+  state.loop.from = Number($("loop-from").value);
+  state.loop.to = Math.max(state.loop.to, state.loop.from);
+  applyLoop();
+});
+$("loop-to").addEventListener("change", () => {
+  state.loop.to = Number($("loop-to").value);
+  state.loop.from = Math.min(state.loop.from, state.loop.to) || 1;
+  applyLoop();
+});
+
+function toggleMetronome() {
+  const on = !player.metronome;
+  player.setMetronome(on);
+  $("metronome").setAttribute("aria-pressed", String(on));
+}
+$("metronome").addEventListener("click", toggleMetronome);
 
 // ---- notation settings ----------------------------------------------
 async function applySettings(patch, reset = false) {
@@ -462,6 +824,10 @@ async function applySettings(patch, reset = false) {
 }
 
 $("notation").addEventListener("submit", (e) => e.preventDefault());
+$("notation-more").addEventListener("click", () => {
+  const open = $("notation").classList.toggle("open");
+  $("notation-more").setAttribute("aria-expanded", String(open));
+});
 $("set-bpm").addEventListener("change", () => {
   const bpm = Number($("set-bpm").value);
   if (bpm >= 20 && bpm <= 400) applySettings({ bpm });
@@ -532,9 +898,10 @@ function syncPlayButton() {
   $("play").setAttribute("aria-label", player.playing ? "Pause" : "Play");
 }
 $("play").addEventListener("click", () => player.toggle());
-for (const type of ["state", "seek", "ended", "hands"]) {
+for (const type of ["state", "seek", "ended", "hands", "loop"]) {
   player.addEventListener(type, () => { state.dirty = true; syncPlayButton(); });
 }
+player.addEventListener("state", hideTip);            // the notes move on under the pointer
 $("speed").addEventListener("change", () => player.setRate(Number($("speed").value)));
 $("volume").addEventListener("input", () => player.setVolume(Number($("volume").value)));
 for (const hand of ["L", "R"]) {
@@ -548,9 +915,15 @@ $("xray").addEventListener("change", () => roll.setXray($("xray").checked));
 
 document.addEventListener("keydown", (e) => {
   if (app.dataset.scene !== "studio") return;
+  if (e.key === "Escape" && !noteMenu.hidden) { closeNoteMenu(); $("roll").focus(); return; }
+  if (e.key === "Escape" && fixing.on) { setFixing(false); return; }
   const el = e.target;
   if (el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName)) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoFix(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === " ") { e.preventDefault(); player.toggle(); }
+  else if (e.key.toLowerCase() === "l") toggleLoop();
+  else if (e.key.toLowerCase() === "m") toggleMetronome();
   else if (e.key === "ArrowLeft") { e.preventDefault(); player.seek(player.time - 2); }
   else if (e.key === "ArrowRight") { e.preventDefault(); player.seek(player.time + 2); }
   else if (e.key === "Home") { e.preventDefault(); player.seek(player.start); }

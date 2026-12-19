@@ -39,7 +39,7 @@ from .score import Score, build_score
 from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoError, VideoInfo, probe
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 5
 MAX_DURATION_SECONDS = 30 * 60
 
 #: Files written for every transcription, in the order the UI lists them.
@@ -114,6 +114,62 @@ class Settings:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+@dataclass
+class Edits:
+    """Corrections made by hand to what the engine detected.
+
+    A detector is never perfect: a logo can pass for a note, and a one-colour
+    video gives no hint which hand plays what. Corrections are keyed by a
+    note's position in the detected list, which never changes for a
+    transcription, so they survive every re-notation.
+    """
+    deleted: frozenset = frozenset()                 # notes that are not notes
+    hands: dict = field(default_factory=dict)        # note -> "L" or "R"
+
+    MAX_EDITS = 20_000
+
+    @classmethod
+    def from_dict(cls, data: dict | None, n_notes: int) -> "Edits":
+        if data in (None, ""):
+            return cls()
+        if not isinstance(data, dict):
+            raise ValueError("Invalid corrections")
+
+        def index(value) -> int:
+            try:
+                i = int(value)
+            except (TypeError, ValueError):
+                raise ValueError("Invalid corrections")
+            if not 0 <= i < n_notes:
+                raise ValueError("A correction points at a note that doesn't exist")
+            return i
+
+        raw_deleted = data.get("deleted") or []
+        raw_hands = data.get("hands") or {}
+        if not isinstance(raw_deleted, (list, tuple)) or not isinstance(raw_hands, dict):
+            raise ValueError("Invalid corrections")
+        if len(raw_deleted) + len(raw_hands) > cls.MAX_EDITS:
+            raise ValueError("Too many corrections")
+        deleted = frozenset(index(v) for v in raw_deleted)
+        hands = {}
+        for key, hand in raw_hands.items():
+            if hand not in ("L", "R"):
+                raise ValueError("A hand must be L or R")
+            i = index(key)
+            if i not in deleted:
+                hands[i] = hand
+        return cls(deleted=deleted, hands=hands)
+
+    def to_dict(self) -> dict:
+        return {
+            "deleted": sorted(self.deleted),
+            "hands": {str(i): hand for i, hand in sorted(self.hands.items())},
+        }
+
+    def __len__(self) -> int:
+        return len(self.deleted) + len(self.hands)
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +278,20 @@ class Interpretation:
     meter: Meter
     key: Key
     score: Score
+    #: For notes whose hand was set by hand: the hand the engine had chosen.
+    auto_hands: dict = field(default_factory=dict)
+
+    def notes_list(self) -> list[dict]:
+        """The notes as the document stores them, each with its written name."""
+        accidental = {1: "♯", -1: "♭", 0: "", 2: "𝄪", -2: "𝄫"}
+        out = []
+        for n in self.notes:
+            step, alter, octave = self.key.spell(n.midi)
+            entry = {**n.to_dict(), "name": f"{step}{accidental[alter]}{octave}"}
+            if n.id in self.auto_hands:
+                entry["auto_hand"] = self.auto_hands[n.id]
+            out.append(entry)
+        return out
 
     def music_dict(self) -> dict:
         numerator, denominator = self.meter.time_signature
@@ -234,18 +304,32 @@ class Interpretation:
             "key": self.key.to_dict(),
             "hands_method": self.hands_method,
             "tempo_confidence": self.meter.confidence,
+            "alternatives": self.meter.alternatives,
             "measures": len(self.score.measures),
             "measure_times": self.score.measure_times,
+            # Which note each notehead of the engraved score stands for
+            # (see Score.noteheads), so the page can be pointed at and corrected.
+            "noteheads": self.score.noteheads(),
             "beats": [round(float(b), 4) for b in self.meter.beats[self.meter.downbeat:]],
         }
 
 
-def interpret(raw_notes: list[Note], settings: Settings | None = None, title: str = "Untitled") -> Interpretation:
+def interpret(raw_notes: list[Note], settings: Settings | None = None, title: str = "Untitled",
+              edits: Edits | None = None) -> Interpretation:
     """Turn detected notes into music. Cheap; safe to call again and again."""
     settings = settings or Settings()
-    notes = [replace(n) for n in raw_notes]
+    edits = edits or Edits()
+    # Removed notes go first, so they can't mislead the hand split or the beat.
+    notes = [replace(n, id=i) for i, n in enumerate(raw_notes) if i not in edits.deleted]
+    if not notes:
+        raise ValueError("Every note has been removed. Put at least one back.")
 
     tracks, method = assign_hands(notes, split_point=settings.split_point)
+    auto_hands = {}
+    for n in notes:
+        if n.id in edits.hands:
+            auto_hands[n.id] = n.hand
+            n.hand = edits.hands[n.id]
 
     if settings.transpose:
         for n in notes:
@@ -267,7 +351,7 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
 
     score = build_score(notes, meter, key, title=title)
     return Interpretation(notes=notes, tracks=tracks, hands_method=method,
-                          meter=meter, key=key, score=score)
+                          meter=meter, key=key, score=score, auto_hands=auto_hands)
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +419,8 @@ def _warnings(decoded: Decoded, music: Interpretation) -> list[str]:
     if music.hands_method == "pitch":
         out.append(
             "All notes are drawn in one colour, so the hands were split by pitch. "
-            "Set a split point if the staves look wrong."
+            "Where a note is on the wrong staff, switch on Correct notes and click it; "
+            "or set a split point to move many at once."
         )
     if music.meter.confidence < 0.2:
         out.append(
@@ -414,8 +499,9 @@ def transcribe(
         # Notes exactly as seen in the video; ``reinterpret`` starts from these.
         "detected": [n.to_dict() for n in decoded.notes],
         "settings": settings.to_dict(),
+        "edits": Edits().to_dict(),
         "tracks": [t.to_dict() for t in music.tracks],
-        "notes": [n.to_dict() for n in music.notes],
+        "notes": music.notes_list(),
         "music": music.music_dict(),
         "summary": _summary(music.notes),
         "warnings": _warnings(decoded, music),
@@ -446,19 +532,30 @@ def notes_from_document(document: dict) -> list[Note]:
     ]
 
 
-def reinterpret(document: dict, settings: Settings, title: str | None = None) -> Transcription:
-    """Re-run the music half on a saved transcription with new settings."""
+def reinterpret(document: dict, settings: Settings | None = None, title: str | None = None,
+                edits: Edits | None = None) -> Transcription:
+    """Re-run the music half on a saved transcription.
+
+    ``settings`` and ``edits`` default to the ones saved in the document, so
+    calling this with neither simply brings an older file up to date.
+    """
     raw = notes_from_document(document)
     if not raw:
         raise TranscriptionError("This transcription has no notes to work with.", "validation")
+    if settings is None:
+        settings = Settings.from_dict(document.get("settings"))
+    if edits is None:
+        edits = Edits.from_dict(document.get("edits"), len(raw))
     title = title or document.get("title") or "Untitled"
-    music = interpret(raw, settings, title)
+    music = interpret(raw, settings, title, edits)
 
     updated = dict(document)
+    updated["version"] = FORMAT_VERSION
     updated["title"] = title
     updated["settings"] = settings.to_dict()
+    updated["edits"] = edits.to_dict()
     updated["tracks"] = [t.to_dict() for t in music.tracks]
-    updated["notes"] = [n.to_dict() for n in music.notes]
+    updated["notes"] = music.notes_list()
     updated["music"] = music.music_dict()
     updated["summary"] = _summary(music.notes)
     return Transcription(
@@ -467,3 +564,11 @@ def reinterpret(document: dict, settings: Settings, title: str | None = None) ->
         musicxml=score_to_musicxml(music.score),
         midi=notes_to_midi(music.notes, music.meter, music.key, title),
     )
+
+
+def is_outdated(document: dict) -> bool:
+    """Whether a saved transcription predates this version of the music half."""
+    try:
+        return int(document.get("version", 0)) < FORMAT_VERSION and bool(document.get("detected"))
+    except (TypeError, ValueError):
+        return False

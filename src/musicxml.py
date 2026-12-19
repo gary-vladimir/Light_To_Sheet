@@ -52,9 +52,10 @@ def _note_xml(seg: Segment, staff: int, score: Score, state: dict) -> list[str]:
         pitch += f"<octave>{octave}</octave></pitch>"
         out.append(pitch)
         out.append(f"<duration>{seg.ticks}</duration>")
+        tie_out = midi in seg.tied_out              # in a chord, only some notes may carry on
         if seg.tie_in:
             out.append('<tie type="stop"/>')
-        if seg.tie_out:
+        if tie_out:
             out.append('<tie type="start"/>')
         out.append(f"<voice>{voice}</voice>")
         out.append(f"<type>{seg.kind}</type>")
@@ -78,7 +79,7 @@ def _note_xml(seg: Segment, staff: int, score: Score, state: dict) -> list[str]:
         notations = []
         if seg.tie_in:
             notations.append('<tied type="stop"/>')
-        if seg.tie_out:
+        if tie_out:
             notations.append('<tied type="start"/>')
         if seg.tuplet and index == 0:
             notations.append(f'<tuplet type="{seg.tuplet}"'
@@ -87,6 +88,20 @@ def _note_xml(seg: Segment, staff: int, score: Score, state: dict) -> list[str]:
             out.append("<notations>" + "".join(notations) + "</notations>")
         out.append("</note>")
     return out
+
+
+def _octave_xml(staff: int, shift: int, stop: bool = False) -> str:
+    """An 8va (shift +1) or 8vb (shift -1) line starting or stopping on a staff.
+
+    MusicXML names the direction the *notes* are moved on the page: "down"
+    for 8va (printed an octave lower than they sound). Pitches in the file
+    stay as they sound.
+    """
+    kind = "stop" if stop else ("down" if shift > 0 else "up")
+    placement = "above" if shift > 0 else "below"
+    return (f'<direction placement="{placement}"><direction-type>'
+            f'<octave-shift type="{kind}" size="8" number="{staff}"/>'
+            f"</direction-type><staff>{staff}</staff></direction>")
 
 
 def _clef_xml(staff: int, sign: str) -> str:
@@ -143,11 +158,19 @@ def score_to_musicxml(score: Score) -> str:
             if changed:
                 lines.append("<attributes>" + "".join(_clef_xml(staff, measure.clefs[staff])
                                                       for staff in changed) + "</attributes>")
+        before = previous.octaves if previous is not None else {TREBLE: 0, BASS: 0}
+        following = score.measures[measure.number].octaves if measure.number < len(score.measures) \
+            else {TREBLE: 0, BASS: 0}
         previous = measure
         for staff in (TREBLE, BASS):
             state: dict = {}
+            shift = measure.octaves[staff]
+            if shift and before[staff] != shift:
+                lines.append(_octave_xml(staff, shift))                 # the line begins with this bar
             for seg in measure.staves[staff]:
                 lines += _note_xml(seg, staff, score, state)
+            if shift and following[staff] != shift:
+                lines.append(_octave_xml(staff, shift, stop=True))      # ... and ends with it
             if staff == TREBLE:
                 lines.append(f"<backup><duration>{score.measure_ticks}</duration></backup>")
         if measure.number == len(score.measures):

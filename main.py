@@ -123,6 +123,9 @@ def main(argv: list[str] | None = None) -> int:
             f"{summary['lowest']} to {summary['highest']}")
         say(f"{music['time_signature_name']} at {music['bpm']:.0f} BPM in {music['key']['name']}, "
             f"{music['measures']} bars")
+        for alt in music.get("alternatives") or []:
+            say(f"also fits: {alt['time_signature']} at {alt['bpm']:.0f} BPM "
+                f"(--time {alt['time_signature']} --bpm {alt['bpm']:.0f})")
         for warning in doc["warnings"]:
             say(f"note: {warning}")
         say("")

@@ -263,10 +263,14 @@ class CloudStore:
 
     def write(self, uid: str, job_id: str, files: dict[str, bytes]) -> bool:
         ref = self._doc(uid, job_id)
-        if not ref.get().exists:
+        snap = ref.get()
+        if not snap.exists:
             return False
         sizes = self._upload(uid, job_id, files)
-        ref.update({f"files.{name}": info for name, info in sizes.items()})
+        # The whole map is written back. Updating "files.<name>" would not do:
+        # Firestore reads the dot in "sheet.musicxml" as a path separator.
+        current = (snap.to_dict() or {}).get("files") or {}
+        ref.update({"files": {**current, **sizes}})
         return True
 
     def update(self, uid: str, job_id: str, fields: dict) -> bool:

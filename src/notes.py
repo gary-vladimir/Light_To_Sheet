@@ -48,13 +48,14 @@ class Note:
     hand: str = "R"       # "L" or "R"
     track: int = 0        # colour group (0-based)
     velocity: int = 80
+    id: int = -1          # position among the detected notes; -1 until numbered
 
     @property
     def duration(self) -> float:
         return self.end - self.start
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "midi": self.midi,
             "start": round(self.start, 4),
             "end": round(self.end, 4),
@@ -62,6 +63,9 @@ class Note:
             "track": self.track,
             "color": "#%02x%02x%02x" % self.color,
         }
+        if self.id >= 0:
+            out["id"] = self.id
+        return out
 
 
 @dataclass

@@ -75,8 +75,22 @@ class Key:
                 "confidence": round(self.confidence, 3)}
 
 
+# Pitch classes (above the tonic) that belong to a key. Minor keys also own
+# their raised sixth and seventh, which melodies borrow all the time.
+_MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
+_MINOR_SCALE = (0, 2, 3, 5, 7, 8, 9, 10, 11)
+_FOREIGN_NOTE_COST = 1.0
+
+
 def detect_key(notes: list[Note]) -> Key:
-    """Estimate the key from how long each pitch class sounds."""
+    """Estimate the key from how long each pitch class sounds.
+
+    Two things are weighed: how well the distribution matches the profile of
+    a key (Krumhansl and Schmuckler's method), and how much of the music
+    falls outside that key's scale. The second settles close calls between
+    neighbouring keys — a piece in D with plenty of A and E in it profiles
+    much like A major, but its G naturals do not belong there.
+    """
     if not notes:
         return Key(0, False, 0.0)
     weight = np.zeros(12)
@@ -84,12 +98,14 @@ def detect_key(notes: list[Note]) -> Key:
         weight[n.midi % 12] += min(max(n.duration, 0.05), 2.0)
     if weight.sum() <= 0:
         return Key(0, False, 0.0)
+    share = weight / weight.sum()
 
     scores = []
     for tonic in range(12):
-        for minor, profile in ((False, _MAJOR), (True, _MINOR)):
+        for minor, profile, scale in ((False, _MAJOR, _MAJOR_SCALE), (True, _MINOR, _MINOR_SCALE)):
             r = float(np.corrcoef(weight, np.roll(profile, tonic))[0, 1])
-            scores.append((r, tonic, minor))
+            foreign = 1.0 - float(sum(share[(tonic + step) % 12] for step in scale))
+            scores.append((r - _FOREIGN_NOTE_COST * foreign, tonic, minor))
     scores.sort(reverse=True)
     best, tonic, minor = scores[0]
     runner_up = scores[1][0]

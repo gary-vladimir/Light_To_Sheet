@@ -22,11 +22,26 @@ hand. That makes it exact where audio transcription guesses.
 | `keyboard.jpg` | The video's background with the detected keys and scan lines drawn in. |
 
 In the web app the result opens in a studio: the piano roll and the score side
-by side with one playhead through both, a built-in piano sound, per-hand mute,
-and half-speed practice. **Show the video underneath** draws the detected notes
-over the strip from the video so you can check the transcription against its
-source. Tempo, time signature, key, bar-line position, octave and hand split
-are all editable, and the score re-engraves instantly.
+by side with one playhead through both and a built-in piano sound.
+
+- **Practise.** Slow it down, mute a hand, loop a few bars, switch on a
+  metronome that ticks on the detected beats.
+- **Check.** *Show the video underneath* draws the detected notes over the
+  strip from the video, so the transcription can be compared with its source.
+- **Read.** Point at any note, in the score or the piano roll, and its name
+  appears ("F♯, octave 4, right hand").
+- **Correct.** Switch on *Correct notes* and click a notehead in the score:
+  the note moves to the other staff (or is removed), and the score is
+  engraved again around it — rests, stems, beams, ties and ledger lines
+  included. Several clicks in a row are applied together. The same can be
+  done from the piano roll. Tempo, time signature, key, bar-line position,
+  octave and hand split are editable too. Where two readings of the bars fit
+  almost equally well (a freely played piece), the other one is offered as a
+  single click. The score, the MIDI file and playback follow every change.
+- **Print.** *Print or save PDF* lays the score out on A4 pages.
+
+No video to hand? **Try it with a sample** on the start page runs a short
+bundled video through the whole pipeline.
 
 ## Quick start
 
@@ -69,7 +84,12 @@ pytest
 The suite renders its own Synthesia-style videos from known notes (see
 `tests/synth.py`), runs the engine on them, and checks what comes back against
 the truth — different keyboard sizes and positions, block styles, colours,
-sparkles and title cards.
+sparkles and title cards. The musical half is tested on a dozen piano textures
+with known bars (Alberti bass, stride, waltzes, 6/8, pickups, a drifting
+tempo), and the web API on sign-in, privacy between users, corrections,
+cancelling, and both library backends (the cloud one against in-memory
+stand-ins for Firestore and Cloud Storage). GitHub Actions runs it on every
+push (`.github/workflows/tests.yml`).
 
 ## How it works
 
@@ -130,15 +150,34 @@ their blocks; each note keeps the colour it was drawn in.
   used for black keys stays with its hand). One-colour videos are split by
   reach instead.
 - **Beat and metre.** An onset curve is beat-tracked with a dynamic program
-  that follows a drifting pulse, so live performances work as well as
-  machine-perfect ones. The metre is the hypothesis — beats in two or three,
-  bars of 2, 3 or 4 — that best explains where the weight falls and where the
-  bass notes sit.
-- **Key** is estimated from pitch-class weights (Krumhansl–Schmuckler), and
-  each black-key note is spelled as that key would spell it.
-- **Score.** Onsets and releases snap to sixteenths (or triplets where a beat
-  clearly divides in three), each hand becomes one line of chords, and chords
-  are cut at bar lines and beats into note values that exist, tied and beamed.
+  that follows a drifting pulse, so live performances are followed rather than
+  ruled over. Then every plausible reading is tried — how long the beat is,
+  whether it divides in two or three, how many beats make a bar, where the bar
+  lines fall — and judged as a musician would: are its strong positions where
+  the music is heavy (both hands together, long notes, the left hand's bass
+  note), does each of its bars hold one chord, and can the rhythm be written
+  down in it. "Many notes at once" is deliberately *not* an accent: an
+  accompaniment's off-beat chords have more notes than the bass note they
+  answer. Readings that come within a whisker of the winner are kept and
+  offered in the studio.
+- **Key** is estimated from pitch-class weights (Krumhansl–Schmuckler), marked
+  down for notes that fall outside the key's scale, and each black-key note is
+  spelled as that key would spell it.
+- **Corrections** made by hand (a note removed, a note moved to the other
+  hand) are stored with the song and applied before any of the above, so they
+  survive every change of settings.
+- **Score.** Onsets snap to sixteenths (or triplets where a beat clearly
+  divides in three); the release of a long note only to the eighth, which is
+  all a reader needs and keeps the page free of sixteenth rests. Each hand
+  becomes one line of chords, cut at bar lines and beats into note values
+  that exist, tied and beamed. Notes struck together but let go a beat or
+  more apart are written that way: the chord, tied on to what keeps
+  sounding. A staff changes clef when its hand moves into the other
+  register for a while, and passages far above the staff are printed an
+  octave lower under an 8va line.
+- **Every notehead is traceable.** The score records which detected note
+  each printed head stands for, which is what lets the page be pointed at
+  and corrected note by note.
 
 `src/musicxml.py` and `src/midi.py` write the files; `src/pipeline.py` ties it
 all together.
@@ -152,10 +191,10 @@ All endpoints except `/` and `/api/config` need `Authorization: Bearer <Firebase
 |---|---|
 | `GET /api/config` | Whether sign-in is required, upload limits. |
 | `POST /api/uploads` → `PUT /api/uploads/<id>?offset=N` | Upload a file in 8 MB pieces (Cloud Run rejects bodies over 32 MB). A wrong offset answers 409 with how much the server has, so uploads resume. |
-| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?}`. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. |
+| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?}`. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Closing the connection stops the work. |
 | `GET /api/jobs` | Your songs, newest first. |
 | `GET /api/jobs/<id>` | One song with its full transcription. |
-| `PATCH /api/jobs/<id>` | `{title?, settings?}` — rename and/or re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split. |
+| `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, and/or correct notes: `edits` is `{deleted: [note ids], hands: {note id: "L" \| "R"}}`. |
 | `DELETE /api/jobs/<id>` | Delete a song. |
 | `GET /api/jobs/<id>/files/<name>` | One of the files above (`?download=1` to save it under the song's name). |
 
@@ -184,7 +223,9 @@ src/
   storage.py            Library (cloud or local)
   video_downloader.py   YouTube (proxy in production, yt-dlp locally)
 static/, templates/     Frontend: plain ES modules, no build step
+static/sample/          The sample video behind "Try it with a sample"
 tests/                  Synthetic videos with ground truth, and the tests that use them
+tools/make_sample.py    Renders the sample video
 ```
 
 ## Limits worth knowing
@@ -194,10 +235,16 @@ tests/                  Synthetic videos with ground truth, and the tests that u
   bottom are not supported.
 - Notation is an interpretation. On a live, rubato performance the bar lines
   and note values are approximate (the app says so) — the MIDI stays exact.
-  Tempo can come out at half or double (60 vs 120 BPM is a matter of taste),
-  and a slow 6/8 may be read as 3/4; both are one click to change.
-- Each hand is written as one voice, so a held note under moving ones is
-  shortened to where the hand moves on.
+- Bars are found reliably when there is an accompaniment to go by: on
+  generated test pieces, all of the stride, waltz, ballad and 6/8 textures and
+  about five in six Alberti-bass ones come out right. Block chords in both
+  hands and unaccompanied melodies give much less to hold on to, and the bar
+  lines can land half a bar off — the **Bar lines** buttons move them.
+- Tempo can come out at half or double (60 vs 120 BPM is a matter of taste):
+  that is what the ½× and 2× buttons are for.
+- Each hand is written as one voice, so a note held under later, moving ones
+  is shortened to where the hand moves on (notes that *start* together keep
+  their own lengths).
 - If a video shows only part of a keyboard, the octave is a best guess; the
   **Octave** control fixes it.
 - Videos compressed to mush (far below YouTube's 360p) lose notes. 720p is

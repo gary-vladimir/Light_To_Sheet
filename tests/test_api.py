@@ -121,3 +121,208 @@ def test_a_video_without_a_keyboard_ends_in_a_clear_error(client, tmp_path):
     assert events[-1]["event"] == "error"
     assert events[-1]["error_type"] == "no_keyboard"
     assert client.get("/api/jobs").get_json()["jobs"] == []
+
+
+# ---------------------------------------------------------------------------
+# Corrections, upgrades, cancelling
+# ---------------------------------------------------------------------------
+
+def _saved_song(uid="local-dev", version=None):
+    """Put a small song straight into the library; returns its job id."""
+    import uuid
+
+    from src import storage
+    from src.pipeline import reinterpret
+    from tests.synth import as_notes, demo_song
+
+    notes = as_notes(demo_song(seconds=16, bpm=100))
+    document = {"title": "Demo", "detected": [n.to_dict() for n in notes], "settings": {}}
+    result = reinterpret(document)
+    document = result.document
+    if version is not None:                      # as an earlier release would have left it
+        document = {**document, "version": version, "notes": [
+            {k: v for k, v in n.items() if k != "id"} for n in document["notes"]]}
+        document.pop("edits", None)
+    job_id = str(uuid.uuid4())
+    storage.get_store().save(uid, job_id, {"title": "Demo"}, {
+        "transcription.json": json.dumps(document).encode(),
+        "sheet.musicxml": b"<stale/>" if version is not None else result.musicxml.encode(),
+        "song.mid": result.midi,
+    })
+    return job_id
+
+
+def test_notes_can_be_corrected(client):
+    job_id = _saved_song()
+    before = client.get(f"/api/jobs/{job_id}").get_json()["transcription"]
+    notes = before["notes"]
+    assert [n["id"] for n in notes] == list(range(len(notes)))
+    victim, moved = notes[3], notes[5]
+    other_hand = "L" if moved["hand"] == "R" else "R"
+
+    after = client.patch(f"/api/jobs/{job_id}", json={"edits": {
+        "deleted": [victim["id"]], "hands": {str(moved["id"]): other_hand},
+    }}).get_json()["transcription"]
+    by_id = {n["id"]: n for n in after["notes"]}
+    assert victim["id"] not in by_id and len(by_id) == len(notes) - 1
+    assert by_id[moved["id"]]["hand"] == other_hand
+    assert after["edits"] == {"deleted": [victim["id"]], "hands": {str(moved["id"]): other_hand}}
+    assert after["summary"]["notes"] == len(notes) - 1
+    assert len(after["detected"]) == len(notes)              # the original reading is kept
+
+    # Corrections survive a change of settings, and can be taken back.
+    again = client.patch(f"/api/jobs/{job_id}", json={"settings": {"transpose": 12}}).get_json()["transcription"]
+    assert again["edits"] == after["edits"] and len(again["notes"]) == len(notes) - 1
+    undone = client.patch(f"/api/jobs/{job_id}", json={"edits": {}}).get_json()["transcription"]
+    assert len(undone["notes"]) == len(notes) and undone["settings"]["transpose"] == 12
+
+    listed = client.get("/api/jobs").get_json()["jobs"][0]
+    assert listed["summary"]["notes"] == len(notes)
+
+
+@pytest.mark.parametrize("edits", [
+    {"deleted": [10 ** 6]}, {"deleted": ["x"]}, {"hands": {"0": "both"}}, {"hands": [1]}, "nope",
+])
+def test_corrections_that_make_no_sense_are_refused(client, edits):
+    job_id = _saved_song()
+    assert client.patch(f"/api/jobs/{job_id}", json={"edits": edits}).status_code == 400
+
+
+def test_every_note_cannot_be_removed(client):
+    job_id = _saved_song()
+    count = len(client.get(f"/api/jobs/{job_id}").get_json()["transcription"]["notes"])
+    response = client.patch(f"/api/jobs/{job_id}", json={"edits": {"deleted": list(range(count))}})
+    assert response.status_code == 400
+    assert len(client.get(f"/api/jobs/{job_id}").get_json()["transcription"]["notes"]) == count
+
+
+def test_songs_from_an_earlier_release_are_brought_up_to_date(client):
+    from src.pipeline import FORMAT_VERSION
+
+    job_id = _saved_song(version=2)
+    document = client.get(f"/api/jobs/{job_id}").get_json()["transcription"]
+    assert document["version"] == FORMAT_VERSION
+    assert all("id" in n for n in document["notes"])
+    assert "alternatives" in document["music"]
+    # The score on disk was rewritten along with the document.
+    xml = client.get(f"/api/jobs/{job_id}/files/sheet.musicxml").get_data(as_text=True)
+    assert "<score-partwise" in xml
+
+
+def test_work_stops_when_nobody_is_listening(client, monkeypatch):
+    import threading
+    import time
+
+    import app as web
+
+    seen = []
+
+    def endless(path, progress=None, **_):
+        try:
+            for i in range(1000):
+                progress("roll", i / 1000, "Reading the falling notes")
+                time.sleep(0.005)
+            seen.append("ran to the end")
+        except BaseException as e:
+            seen.append(type(e).__name__)
+            raise
+
+    monkeypatch.setattr(web, "transcribe", endless)
+    data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(data)}).get_json()
+    client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=data)
+
+    response = client.post("/api/process", json={"upload_id": upload["upload_id"]}, buffered=False)
+    assert json.loads(next(iter(response.response)))["event"] == "started"
+    response.close()                                           # the browser goes away
+    for thread in threading.enumerate():
+        if thread.name.startswith("job-"):
+            thread.join(10)
+    assert seen == ["_Abandoned"]
+    assert client.get("/api/jobs").get_json()["jobs"] == []
+    assert not os.path.exists(os.path.join(web.WORK_DIR, upload["upload_id"]))
+
+
+# ---------------------------------------------------------------------------
+# Sign-in (production mode), with Firebase's token check stood in for
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def signed_in(client, monkeypatch):
+    """The app as deployed: sign-in required. Tokens "ana" and "ben" are valid."""
+    import app as web
+
+    def verify(token):
+        if token not in ("ana", "ben"):
+            raise ValueError("bad token")
+        return {"uid": f"uid-{token}", "email": f"{token}@example.com"}
+
+    monkeypatch.setattr(web, "AUTH_ENABLED", True)
+    monkeypatch.setattr(web, "DEBUG", False)
+    monkeypatch.setattr(web.firebase_auth, "verify_id_token", verify)
+    monkeypatch.setattr(web, "_last_request", {})
+    return client
+
+
+def _as(name):
+    return {"Authorization": f"Bearer {name}"}
+
+
+def test_everything_but_the_page_needs_a_sign_in(signed_in):
+    client = signed_in
+    assert client.get("/").status_code == 200
+    assert client.get("/api/config").get_json()["auth"] is True
+    job = "00000000-0000-0000-0000-000000000000"
+    calls = [
+        ("get", "/api/jobs"), ("get", f"/api/jobs/{job}"), ("patch", f"/api/jobs/{job}"),
+        ("delete", f"/api/jobs/{job}"), ("get", f"/api/jobs/{job}/files/song.mid"),
+        ("post", "/api/uploads"), ("put", f"/api/uploads/{job}?offset=0"), ("post", "/api/process"),
+    ]
+    for method, url in calls:
+        for headers in ({}, _as("mallory"), {"Authorization": "ana"}):
+            response = getattr(client, method)(url, headers=headers)
+            assert response.status_code == 401, (method, url, headers)
+            assert response.get_json()["error_type"] == "auth"
+    assert client.get("/api/jobs", headers=_as("ana")).status_code == 200
+
+
+def test_one_person_cannot_reach_anothers_songs(signed_in):
+    client = signed_in
+    job_id = _saved_song(uid="uid-ana")
+    assert [j["job_id"] for j in client.get("/api/jobs", headers=_as("ana")).get_json()["jobs"]] == [job_id]
+    assert client.get("/api/jobs", headers=_as("ben")).get_json()["jobs"] == []
+    for method, url, body in [
+        ("get", f"/api/jobs/{job_id}", None),
+        ("patch", f"/api/jobs/{job_id}", {"title": "Ben's now"}),
+        ("delete", f"/api/jobs/{job_id}", None),
+        ("get", f"/api/jobs/{job_id}/files/song.mid", None),
+    ]:
+        assert getattr(client, method)(url, headers=_as("ben"), json=body).status_code == 404, (method, url)
+    assert client.get(f"/api/jobs/{job_id}", headers=_as("ana")).get_json()["title"] == "Demo"
+
+
+def test_one_person_cannot_add_to_anothers_upload(signed_in):
+    client = signed_in
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 4}, headers=_as("ana")).get_json()
+    url = f"/api/uploads/{upload['upload_id']}?offset=0"
+    assert client.put(url, data=b"abcd", headers=_as("ben")).status_code == 400
+    assert client.post("/api/process", json={"upload_id": upload["upload_id"]}, headers=_as("ben")).status_code == 400
+    assert client.put(url, data=b"abcd", headers=_as("ana")).get_json()["complete"] is True
+
+
+def test_videos_cannot_be_sent_back_to_back(signed_in, monkeypatch):
+    import app as web
+
+    monkeypatch.setattr(web, "transcribe", lambda *a, **k: (_ for _ in ()).throw(web.TranscriptionError("x")))
+    data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+    def send(name):
+        upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(data)}, headers=_as(name)).get_json()
+        client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=data, headers=_as(name))
+        return client.post("/api/process", json={"upload_id": upload["upload_id"]}, headers=_as(name))
+
+    client = signed_in
+    assert send("ana").status_code == 200
+    again = send("ana")
+    assert again.status_code == 429 and again.get_json()["error_type"] == "rate_limited"
+    assert send("ben").status_code == 200                       # the limit is per person

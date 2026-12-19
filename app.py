@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import queue
-import re
 import shutil
 import tempfile
 import threading
@@ -28,7 +27,8 @@ from firebase_admin import auth as firebase_auth
 from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
 from src import storage
-from src.pipeline import MAX_DURATION_SECONDS, Settings, TranscriptionError, reinterpret, transcribe
+from src.pipeline import (MAX_DURATION_SECONDS, Edits, Settings, Transcription, TranscriptionError,
+                          is_outdated, reinterpret, transcribe)
 from src.video import parse_timecode
 from src.video_downloader import DownloadFailedError, NotPianoError, download_youtube_video
 
@@ -246,7 +246,8 @@ def _looks_like_video(path: str) -> bool:
 # Processing
 # ---------------------------------------------------------------------------
 
-_YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+class _Abandoned(Exception):
+    """Raised inside a job whose client is no longer listening."""
 
 
 def _job_payload(job: dict, document: dict | None) -> dict:
@@ -325,6 +326,9 @@ def api_process(user):
             "error": f"Give it {int(wait) + 1} more seconds before sending another video.",
         }), 429
     _last_request[uid] = now
+    if len(_last_request) > 5000:               # don't remember everyone forever
+        for key in [k for k, t in _last_request.items() if now - t > RATE_LIMIT_SECONDS]:
+            del _last_request[key]
 
     _clean_work_dir()
     job_id = str(uuid.uuid4())
@@ -357,11 +361,17 @@ def api_process(user):
         raise ValueError("That file doesn't look like a video. MP4, MOV, WebM, MKV and AVI work.")
 
     events: queue.Queue = queue.Queue()
+    # Set when nobody is listening any more: the person pressed Cancel, closed
+    # the tab or lost their connection. The worker stops at its next step
+    # instead of decoding a video for no one.
+    abandoned = threading.Event()
 
     def emit(event: str, **fields) -> None:
         events.put({"event": event, **fields})
 
     def on_progress(stage: str, fraction: float, message: str) -> None:
+        if abandoned.is_set():
+            raise _Abandoned()
         emit("progress", stage=stage, fraction=round(float(fraction), 3), message=message)
 
     def work_fn() -> None:
@@ -406,6 +416,8 @@ def api_process(user):
             emit("done", job=_job_payload(job, result.document))
             log.info("Job %s: %d notes in %.1fs", job_id, result.document["summary"]["notes"],
                      result.document["engine"].get("seconds", 0))
+        except _Abandoned:
+            log.info("Job %s: stopped, the client went away", job_id)
         except NotPianoError:
             emit("error", error_type="not_piano", error="This doesn't look like a piano video.",
                  detail="The title, description and channel don't mention piano or Synthesia.")
@@ -430,16 +442,21 @@ def api_process(user):
 
     @stream_with_context
     def stream():
-        yield json.dumps({"event": "started", "job_id": job_id}) + "\n"
-        while True:
-            try:
-                event = events.get(timeout=10)
-            except queue.Empty:
-                yield '{"event":"ping"}\n'      # keeps proxies from closing an idle stream
-                continue
-            if event is None:
-                return
-            yield json.dumps(event, ensure_ascii=False) + "\n"
+        try:
+            yield json.dumps({"event": "started", "job_id": job_id}) + "\n"
+            while True:
+                try:
+                    event = events.get(timeout=10)
+                except queue.Empty:
+                    yield '{"event":"ping"}\n'      # keeps proxies from closing an idle stream
+                    continue
+                if event is None:
+                    return
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        finally:
+            # Reached when the stream ends for any reason, including the
+            # client hanging up (the server then closes this generator).
+            abandoned.set()
 
     return Response(stream(), mimetype="application/x-ndjson", headers={
         "Cache-Control": "no-cache, no-transform",
@@ -461,14 +478,35 @@ def api_jobs(user):
     })
 
 
+def _save_notation(store, uid: str, job_id: str, result: Transcription) -> dict:
+    """Store a re-notated transcription; returns its document."""
+    store.write(uid, job_id, {
+        "transcription.json": json.dumps(result.document, ensure_ascii=False,
+                                         separators=(",", ":")).encode("utf-8"),
+        "sheet.musicxml": result.musicxml.encode("utf-8"),
+        "song.mid": result.midi,
+    })
+    store.update(uid, job_id, {"summary": _summary_for_card(result.document)})
+    return result.document
+
+
 def _load_document(store, uid: str, job_id: str) -> dict | None:
     raw = store.read(uid, job_id, "transcription.json")
     if raw is None:
         return None
     try:
-        return json.loads(raw)
+        document = json.loads(raw)
     except json.JSONDecodeError:
         return None
+    if is_outdated(document):
+        # Written by an earlier version of the music half. The detected notes
+        # are all it needs, so bring the score, MIDI and document up to date
+        # together rather than showing a new document against an old score.
+        try:
+            document = _save_notation(store, uid, job_id, reinterpret(document))
+        except Exception:
+            log.exception("Job %s could not be brought up to date", job_id)
+    return document
 
 
 @app.route("/api/jobs/<job_id>", methods=["GET"])
@@ -485,9 +523,10 @@ def api_job(user, job_id: str):
 @app.route("/api/jobs/<job_id>", methods=["PATCH"])
 @api
 def api_job_update(user, job_id: str):
-    """Rename a job and/or re-notate it with different settings.
+    """Rename a job, re-notate it with different settings, or correct its notes.
 
-    Body: ``{"title": "...", "settings": {...}}`` — both optional.
+    Body: ``{"title": "...", "settings": {...}, "edits": {...}}`` — all
+    optional. ``settings`` and ``edits`` each replace what was there before.
     """
     job_id = valid_id(job_id)
     uid = user["uid"]
@@ -506,33 +545,20 @@ def api_job_update(user, job_id: str):
             raise ValueError(f"The title is too long (max {MAX_TITLE_LEN} characters).")
 
     document = _load_document(store, uid, job_id)
-    if "settings" in body:
-        if document is None:
-            raise ValueError("This song was made with an older version and can't be re-notated. "
-                             "Run the video again to get sheet music.")
-        settings = Settings.from_dict(body["settings"])
+    renotate = "settings" in body or "edits" in body
+    if renotate and document is None:
+        raise ValueError("This song was made with an older version and can't be re-notated. "
+                         "Run the video again to get sheet music.")
+    if document is not None and (renotate or title is not None):
+        # A new title alone also goes through here: it is printed on the score.
+        settings = Settings.from_dict(body["settings"]) if "settings" in body else None
+        edits = (Edits.from_dict(body["edits"], len(document.get("detected") or []))
+                 if "edits" in body else None)
         try:
-            result = reinterpret(document, settings, title or job.get("title"))
+            result = reinterpret(document, settings, title or job.get("title"), edits)
         except TranscriptionError as e:
             raise ValueError(str(e))
-        document = result.document
-        store.write(uid, job_id, {
-            "transcription.json": json.dumps(document, ensure_ascii=False,
-                                             separators=(",", ":")).encode("utf-8"),
-            "sheet.musicxml": result.musicxml.encode("utf-8"),
-            "song.mid": result.midi,
-        })
-        store.update(uid, job_id, {"summary": _summary_for_card(document)})
-    elif title is not None and document is not None:
-        # Keep the title inside the files in step with the library.
-        result = reinterpret(document, Settings.from_dict(document.get("settings")), title)
-        document = result.document
-        store.write(uid, job_id, {
-            "transcription.json": json.dumps(document, ensure_ascii=False,
-                                             separators=(",", ":")).encode("utf-8"),
-            "sheet.musicxml": result.musicxml.encode("utf-8"),
-            "song.mid": result.midi,
-        })
+        document = _save_notation(store, uid, job_id, result)
 
     if title is not None:
         store.update(uid, job_id, {"title": title})

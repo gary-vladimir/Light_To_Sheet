@@ -382,11 +382,15 @@ The proxy URL `proxy.video2notes.app` is permanent — it never changes when you
 
 1. Open [https://video2notes.app](https://video2notes.app) in a browser
 2. You should see the start screen with a **Sign in with Google** button in the corner
-3. Paste a YouTube URL of a Synthesia piano video and click **Transcribe**
-4. A Google Sign-In popup should appear; sign in
-5. The progress steps tick off: fetch, find the keyboard, read the notes, find the beat, save
-6. The studio opens with the piano roll and the sheet music; press play
-7. Go back with **New video** — the song is listed under **Your songs**
+3. Click **Try it with a sample**. A Google Sign-In popup should appear; sign in
+4. The progress steps tick off: upload, find the keyboard, read the notes, find the beat, save
+5. The studio opens with the piano roll and the sheet music of "Ode to Joy"
+   (110 notes, 4/4, D major); press play
+6. Go back with **New video** — the song is listed under **Your songs**.
+   Reload the page: it should still be there (that is Firestore + Cloud Storage working)
+7. Now paste a YouTube URL of a Synthesia piano video and click **Transcribe**.
+   This is the step that needs the download proxy (see below); if only this
+   step fails, the app itself is fine and the proxy or tunnel is not
 
 If everything works, congratulations — your app is live!
 
@@ -576,19 +580,22 @@ Plus your **$300 free credit** covers the first 90 days regardless.
 
 ## Scaling Up Later (If Your App Gets Popular)
 
-1. **Allow more instances:**
+1. **Give the one instance more room first.** It decodes two videos at a time
+   and queues the rest; `--cpu 4 --memory 4Gi` roughly doubles that and is the
+   cheapest step.
 
-   ```bash
-   gcloud run services update light-to-sheet \
-     --region us-central1 \
-     --max-instances 10
-   ```
+2. **More instances need one code change.** Finished songs already live in
+   Firestore and Cloud Storage, so they are visible from any instance. What
+   still ties the app to `--max-instances 1` is uploads: a file arrives in
+   8 MB pieces that are kept on the disk of the instance that received them,
+   and the request that starts the transcription must reach that same
+   instance. `--session-affinity` makes that likely but not certain. To scale
+   out properly, have the browser upload straight to Cloud Storage (a signed
+   resumable-upload URL) and let `/api/process` read the file from the bucket.
+   The per-user rate limit in `app.py` is also in memory and would move to
+   Firestore at the same time.
 
-2. **Add Google Cloud Storage** for output files (so downloads work across instances). This requires code changes to `app.py` — upload results to a GCS bucket instead of `/tmp/`.
-
-3. **Add rate limiting** per user with Firestore (Firebase's database) to prevent abuse.
-
-4. **Set a minimum instance** to avoid cold starts (costs money but eliminates the 10-30s delay):
+3. **Set a minimum instance** to avoid cold starts (costs money but eliminates the 10-30s delay):
 
    ```bash
    gcloud run services update light-to-sheet \

@@ -381,6 +381,116 @@ def six_eight(dotted_bpm: float, bars: int = 16) -> list[TruthNote]:
     return out
 
 
+# More textures, for the rhythm tests. In all of them the bass note or the
+# harmony marks the bar, never the number of notes struck at once.
+
+def _tune(rng: random.Random, start: float, beats: float, beat: float, lengths: list[float]) -> list[TruthNote]:
+    """A wandering right-hand line filling ``beats`` with notes of the given lengths."""
+    out: list[TruthNote] = []
+    pos, pitch = 0.0, 72
+    while pos < beats - 1e-9:
+        length = min(rng.choice(lengths), beats - pos)
+        pitch = max(62, min(86, pitch + rng.choice([-4, -3, -2, -1, 1, 2, 3, 4])))
+        out.append(TruthNote(pitch, start + pos * beat, start + (pos + length) * beat - 0.03, "R"))
+        pos += length
+    return out
+
+
+def alberti(bpm: float, bars: int = 16, seed: int = 5) -> list[TruthNote]:
+    """4/4: broken chords in left-hand eighths (low, high, middle, high) under a tune."""
+    beat, rng, out = 60.0 / bpm, random.Random(seed), []
+    for b in range(bars):
+        t, root = b * 4 * beat, [48, 43, 45, 41][b % 4]
+        for k in range(8):
+            pitch = root + [0, 7, 4, 7][k % 4]
+            out.append(TruthNote(pitch, t + k * beat / 2, t + (k + 1) * beat / 2 - 0.03, "L"))
+        out += _tune(rng, t, 4, beat, [1, 1, 2, 0.5, 0.5])
+    return out
+
+
+def stride(bpm: float, bars: int = 16, seed: int = 6) -> list[TruthNote]:
+    """4/4: bass note, chord, bass note, chord."""
+    beat, rng, out = 60.0 / bpm, random.Random(seed), []
+    for b in range(bars):
+        t, root = b * 4 * beat, [36, 41, 43, 36][b % 4]
+        for k, bass in ((0, root), (2, root + 7)):
+            out.append(TruthNote(bass, t + k * beat, t + (k + 1) * beat - 0.03, "L"))
+            out += [TruthNote(root + 12 + i, t + (k + 1) * beat, t + (k + 2) * beat - 0.03, "L") for i in (4, 7)]
+        out += _tune(rng, t, 4, beat, [0.5, 0.5, 1, 1, 1.5])
+    return out
+
+
+def light_waltz(bpm: float, bars: int = 16, seed: int = 8) -> list[TruthNote]:
+    """3/4: bass, chord, chord with nothing held."""
+    beat, rng, out = 60.0 / bpm, random.Random(seed), []
+    for b in range(bars):
+        t, root = b * 3 * beat, [36, 43, 41, 36][b % 4]
+        out.append(TruthNote(root, t, t + beat - 0.03, "L"))
+        for k in (1, 2):
+            out += [TruthNote(root + 12 + i, t + k * beat, t + (k + 1) * beat - 0.03, "L") for i in (4, 7)]
+        out += _tune(rng, t, 3, beat, [1, 1, 2, 0.5])
+    return out
+
+
+def arpeggio_waltz(bpm: float, bars: int = 16, seed: int = 9) -> list[TruthNote]:
+    """3/4: six left-hand eighths to the bar under a tune in quarters."""
+    beat, rng, out = 60.0 / bpm, random.Random(seed), []
+    for b in range(bars):
+        t, root = b * 3 * beat, [45, 41, 48, 43][b % 4]
+        for k, interval in enumerate([0, 7, 12, 7, 16, 7]):
+            out.append(TruthNote(root + interval, t + k * beat / 2, t + (k + 1) * beat / 2 - 0.03, "L"))
+        out += _tune(rng, t, 3, beat, [1, 1, 2, 3])
+    return out
+
+
+def ballad(bpm: float, bars: int = 16) -> list[TruthNote]:
+    """4/4: left-hand arpeggio in eighths, right-hand chords pushed off the beat."""
+    beat, out = 60.0 / bpm, []
+    for b in range(bars):
+        t, root = b * 4 * beat, [41, 43, 45, 36][b % 4]
+        for k, interval in enumerate([0, 7, 12, 7, 0, 7, 12, 7]):
+            out.append(TruthNote(root + interval, t + k * beat / 2, t + (k + 1) * beat / 2 - 0.03, "L"))
+        for pos, length in ((0, 1.5), (1.5, 1.5), (3, 1)):
+            out += [TruthNote(root + 24 + i, t + pos * beat, t + (pos + length) * beat - 0.03, "R") for i in (0, 4, 7)]
+    return out
+
+
+def six_eight_chords(dotted_bpm: float, bars: int = 16, seed: int = 13) -> list[TruthNote]:
+    """6/8: bass note then two chords, twice a bar."""
+    beat, rng, out = 60.0 / dotted_bpm, random.Random(seed), []
+    eighth = beat / 3
+    for b in range(bars):
+        t, root = b * 2 * beat, [45, 50, 52, 45][b % 4]
+        for half, bass in ((0, root - 12), (1, root - 5)):
+            h = t + half * beat
+            out.append(TruthNote(bass, h, h + eighth - 0.03, "L"))
+            for k in (1, 2):
+                out += [TruthNote(root + i, h + k * eighth, h + (k + 1) * eighth - 0.03, "L") for i in (3, 7)]
+        out += _tune(rng, t, 2, beat, [1, 1, 2 / 3, 1 / 3, 2])
+    return out
+
+
+def with_upbeat(song: list[TruthNote], beat: float) -> list[TruthNote]:
+    """The same song starting with a one-beat pickup note."""
+    shifted = [TruthNote(n.midi, n.start + beat, n.end + beat, n.hand) for n in song]
+    return [TruthNote(67, 0.0, beat - 0.03, "R")] + shifted
+
+
+def two_against_three(bars: int = 24) -> list[TruthNote]:
+    """Six eighths to the bar: the left hand groups them in threes, the right in twos.
+
+    Honestly ambiguous between 6/8 and 3/4, which is the point.
+    """
+    eighth, out = 0.25, []
+    for b in range(bars):
+        t, root = b * 6 * eighth, 45 + [0, 5, 7, 3][b % 4]
+        for k, interval in enumerate([0, 7, 12, 0, 7, 12]):
+            out.append(TruthNote(root + interval, t + k * eighth, t + (k + 1) * eighth - 0.03, "L"))
+        for k in range(3):
+            out.append(TruthNote(72 + [0, 4, 7][(b + k) % 3], t + 2 * k * eighth, t + 2 * (k + 1) * eighth - 0.03, "R"))
+    return out
+
+
 def as_notes(truth: list[TruthNote], jitter: float = 0.008, offset: float = 1.0, seed: int = 0):
     """Ground truth as engine ``Note`` objects, with detection-like timing jitter."""
     from src.notes import Note

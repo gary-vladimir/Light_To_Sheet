@@ -1,6 +1,7 @@
 // The piano roll: notes falling onto a keyboard, drawn on a canvas.
 // With "show the video underneath" on, the strip stitched from the video is
 // drawn behind the notes, so every detection can be checked against its source.
+// A note can be picked (click or tap) to correct it; dragging scrubs.
 
 import { clamp, isBlack, midiName } from "./util.js";
 
@@ -15,11 +16,19 @@ function whiteIndex(midi) {
 }
 
 export class RollView {
-  constructor(canvas, player) {
+  /**
+   * onPick(note | null, {x, y}) is called when a note, or nothing, is clicked;
+   * onHover(note | null, event) as the mouse moves over the notes.
+   */
+  constructor(canvas, player, onPick = () => {}, onHover = () => {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.player = player;
+    this.onPick = onPick;
+    this.onHover = onHover;
     this.notes = [];
+    this.removed = [];                 // notes taken out by hand; drawn only over the video
+    this.selected = null;              // id of the note being corrected
     this.bars = [];
     this.window = 3.4;                 // seconds visible above the keys
     this.xray = false;
@@ -39,6 +48,12 @@ export class RollView {
     const kb = doc.keyboard || {};
     this.transpose = (doc.settings && doc.settings.transpose) || 0;
     this.notes = doc.notes || [];
+    const detected = doc.detected || [];
+    this.removed = ((doc.edits && doc.edits.deleted) || []).filter((id) => detected[id]).map((id) => ({
+      id, midi: detected[id].midi + this.transpose, start: detected[id].start, end: detected[id].end,
+      hand: "R", removed: true,
+    }));
+    this.selected = null;
     this.bars = (doc.music && doc.music.measure_times) || [];
     this.imageMeta = doc.roll || null;
     this.videoLow = kb.midi_low ?? 21;
@@ -69,6 +84,27 @@ export class RollView {
 
   setImage(image) { this.image = image; this.draw(); }
   setXray(on) { this.xray = on; this.draw(); }
+  select(id) { this.selected = id; this.draw(); }
+
+  /** The note drawn at a point of the canvas (CSS pixels), or null. */
+  noteAt(x, y) {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const laneH = h - clamp(h * 0.17, 54, 128);
+    if (y > laneH) return null;
+    const t = this.player.time, pps = laneH / this.window;
+    const yOf = (time) => laneH - (time - t) * pps;
+    let best = null, bestWidth = Infinity;
+    const candidates = this.xray ? [...this.notes, ...this.removed] : this.notes;
+    for (const n of candidates) {
+      if (n.end < t - 0.05 || n.start > t + this.window) continue;
+      const [left, bw] = this._blockX(n.midi, w);
+      const top = Math.min(yOf(n.end), yOf(n.start) - 6);        // short notes stay hittable
+      if (x < left - 2 || x > left + bw + 2 || y < top - 3 || y > yOf(n.start) + 3) continue;
+      // Black-key blocks sit on top of their neighbours, as they are drawn narrower.
+      if (bw < bestWidth) { best = n; bestWidth = bw; }
+    }
+    return best;
+  }
 
   resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -187,6 +223,36 @@ export class RollView {
         ctx.shadowBlur = 0;
       }
     }
+    ctx.globalAlpha = 1;
+    if (this.xray) {
+      // Notes taken out by hand, so they can be found and put back.
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(255,255,255,0.6)";
+      for (const n of this.removed) {
+        if (n.end < t - 0.05 || n.start > t + this.window) continue;
+        const [x, bw] = this._blockX(n.midi, w);
+        const yTop = yOf(n.end);
+        ctx.beginPath();
+        ctx.roundRect(x, yTop, bw, Math.max(yOf(n.start) - yTop - 1, 2), 3);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    if (this.selected != null) {
+      const n = this.notes.find((note) => note.id === this.selected)
+        || this.removed.find((note) => note.id === this.selected);
+      if (n) {
+        const [x, bw] = this._blockX(n.midi, w);
+        const yTop = yOf(n.end);
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.roundRect(x - 2.5, yTop - 2.5, bw + 5, Math.max(yOf(n.start) - yTop - 1, 2) + 5, 5);
+        ctx.stroke();
+      }
+    }
     ctx.restore();
     ctx.globalAlpha = 1;
 
@@ -221,33 +287,54 @@ export class RollView {
     }
   }
 
-  // ---- scrubbing ------------------------------------------------------
+  // ---- scrubbing and picking ------------------------------------------
   _bind() {
     const c = this.canvas;
-    let dragging = false, lastY = 0, wasPlaying = false;
+    let dragging = false, moved = false, wasPlaying = false;
+    let downX = 0, downY = 0, lastY = 0, downAt = 0;
     const pps = () => (c.clientHeight - clamp(c.clientHeight * 0.17, 54, 128)) / this.window;
 
     c.addEventListener("pointerdown", (e) => {
       dragging = true;
-      lastY = e.clientY;
+      moved = false;
+      downX = e.clientX; downY = lastY = e.clientY;
+      downAt = performance.now();
       wasPlaying = this.player.playing;
       if (wasPlaying) this.player.pause();
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
+      if (!dragging) {
+        if (e.pointerType === "mouse") {
+          const box = c.getBoundingClientRect();
+          this.onHover(this.noteAt(e.clientX - box.left, e.clientY - box.top), e);
+        }
+        return;
+      }
+      // A few pixels of wobble is still a click, not a scrub.
+      if (!moved && Math.hypot(e.clientX - downX, e.clientY - downY) < 5) return;
+      if (!moved) { moved = true; this.onPick(null, null); this.onHover(null, e); }
       this.player.seek(this.player.time + (e.clientY - lastY) / pps());
       lastY = e.clientY;
     });
-    const release = () => {
+    const release = (e) => {
       if (!dragging) return;
       dragging = false;
+      if (!moved && e.type === "pointerup" && performance.now() - downAt < 700) {
+        const box = c.getBoundingClientRect();
+        const point = { x: e.clientX - box.left, y: e.clientY - box.top };
+        const note = this.noteAt(point.x, point.y);
+        this.onPick(note, point);
+        if (note) return;                       // stay paused while it is being corrected
+      }
       if (wasPlaying) this.player.play();
     };
     c.addEventListener("pointerup", release);
     c.addEventListener("pointercancel", release);
+    c.addEventListener("pointerleave", (e) => this.onHover(null, e));
     c.addEventListener("wheel", (e) => {
       e.preventDefault();
+      this.onPick(null, null);
       this.player.seek(this.player.time - e.deltaY / pps() * 0.6);
     }, { passive: false });
   }
@@ -321,6 +408,20 @@ export class Overview {
       ctx.fillRect(i * step, mid + 0.5, step - 1, down);
     }
     ctx.globalAlpha = 1;
+    if (this.player.loop) {
+      // The passage being repeated: bracketed, the rest dimmed.
+      const { start, duration } = this.player;
+      const a = clamp((this.player.loop[0] - start) / duration, 0, 1) * w;
+      const b = clamp((this.player.loop[1] - start) / duration, 0, 1) * w;
+      ctx.fillStyle = "rgba(14,14,22,0.62)";
+      ctx.fillRect(0, 0, a, h);
+      ctx.fillRect(b, 0, w - b, h);
+      ctx.fillStyle = "rgba(244,244,248,0.55)";
+      ctx.fillRect(Math.round(a), 0, 1, h);
+      ctx.fillRect(Math.round(b) - 1, 0, 1, h);
+      ctx.fillRect(Math.round(a), 0, Math.max(b - a, 1), 1);
+      ctx.fillRect(Math.round(a), h - 1, Math.max(b - a, 1), 1);
+    }
     ctx.fillStyle = "#f4f4f8";
     ctx.fillRect(Math.round(clamp(f, 0, 1) * (w - 2)), 0, 2, h);
   }

@@ -1,5 +1,6 @@
 // Playback: a clock that follows the audio hardware, and a small synthesised
-// piano so the transcription can be heard, not just seen.
+// piano so the transcription can be heard, not just seen. For practising it
+// can repeat a passage and tick on the detected beats.
 
 const LOOKAHEAD = 0.18;        // seconds of music scheduled ahead of the clock
 const MAX_VOICES = 64;
@@ -13,12 +14,17 @@ export class Player extends EventTarget {
     this.rate = 1;
     this.volume = 0.8;
     this.hands = { L: true, R: true };
+    this.loop = null;              // [start, end] in seconds, or null
+    this.beats = [];               // beat times; the first one is a downbeat
+    this.beatsPerBar = 4;
+    this.metronome = false;
     this.playing = false;
     this._time = 0;
     this._ctx = null;
     this._anchorCtx = 0;
     this._anchorSong = 0;
     this._next = 0;
+    this._nextBeat = 0;
     this._timer = 0;
     this._voices = new Set();
   }
@@ -30,7 +36,26 @@ export class Player extends EventTarget {
     this.start = start;
     this.end = end;
     this._time = start;
+    this.loop = null;
     this._emit("seek");
+  }
+
+  /** Beat times for the metronome; every beatsPerBar-th one is accented. */
+  setBeats(beats, beatsPerBar) {
+    this.beats = beats || [];
+    this.beatsPerBar = Math.max(1, beatsPerBar || 4);
+    this._nextBeat = this._firstBeatAt(this.time);
+  }
+
+  setMetronome(on) {
+    this.metronome = on;
+    this._nextBeat = this._firstBeatAt(this.time);
+  }
+
+  /** Repeat [start, end] (seconds) until told otherwise; null plays through. */
+  setLoop(range) {
+    this.loop = range && range[1] - range[0] > 0.2 ? [range[0], range[1]] : null;
+    this._emit("loop");
   }
 
   get time() {
@@ -61,9 +86,10 @@ export class Player extends EventTarget {
     const ctx = this._audio();
     if (ctx.state === "suspended") await ctx.resume();
     if (this._time >= this.end - 0.05) this._time = this.start;
+    if (this.loop && this._time >= this.loop[1] - 0.05) this._time = this.loop[0];
     this._anchorCtx = ctx.currentTime + 0.06;
     this._anchorSong = this._time;
-    this._next = this._firstAt(this._time);
+    this._rewind(this._time);
     this.playing = true;
     this._timer = setInterval(() => this._schedule(), 30);
     this._schedule();
@@ -87,7 +113,7 @@ export class Player extends EventTarget {
       this._silence();
       this._anchorCtx = this._ctx.currentTime + 0.03;
       this._anchorSong = t;
-      this._next = this._firstAt(t);
+      this._rewind(t);
     } else {
       this._time = t;
     }
@@ -100,7 +126,7 @@ export class Player extends EventTarget {
       this._anchorCtx = this._ctx.currentTime;
       this._anchorSong = now;
       this._silence();
-      this._next = this._firstAt(now);
+      this._rewind(now);
     }
     this.rate = rate;
   }
@@ -124,22 +150,62 @@ export class Player extends EventTarget {
     return lo;
   }
 
+  _firstBeatAt(t) {
+    let i = 0;
+    while (i < this.beats.length && this.beats[i] < t - 0.005) i++;
+    return i;
+  }
+
+  // Point the note and beat cursors at the first events from time t on.
+  _rewind(t) {
+    this._next = this._firstAt(t);
+    this._nextBeat = this._firstBeatAt(t);
+  }
+
   _schedule() {
     const now = this.time;
+    if (this.loop && now >= this.loop[1]) {
+      this.seek(this.loop[0]);
+      return this._schedule();
+    }
     if (now >= this.end) {
       this.pause();
       this._time = this.end;
       this._emit("ended");
       return;
     }
-    const horizon = now + LOOKAHEAD * this.rate;
+    let horizon = now + LOOKAHEAD * this.rate;
+    if (this.loop) horizon = Math.min(horizon, this.loop[1]);    // nothing from past the repeat
+    const whenOf = (t) => this._anchorCtx + (t - this._anchorSong) / this.rate;
     while (this._next < this.notes.length && this.notes[this._next].start < horizon) {
       const note = this.notes[this._next++];
       if (!this.hands[note.hand]) continue;
-      const when = this._anchorCtx + (note.start - this._anchorSong) / this.rate;
       const length = (note.end - note.start) / this.rate;
-      this._voice(note.midi, Math.max(when, this._ctx.currentTime), length);
+      this._voice(note.midi, Math.max(whenOf(note.start), this._ctx.currentTime), length);
     }
+    while (this._nextBeat < this.beats.length && this.beats[this._nextBeat] < horizon) {
+      const index = this._nextBeat++;
+      const beat = this.beats[index];
+      if (!this.metronome || beat < this.start || beat > this.end) continue;
+      const when = whenOf(beat);
+      if (when > this._ctx.currentTime - 0.02) this._tick(Math.max(when, this._ctx.currentTime), index % this.beatsPerBar === 0);
+    }
+  }
+
+  // The metronome: a short woody tick, higher on the first beat of the bar.
+  _tick(when, accent) {
+    const ctx = this._ctx;
+    const osc = ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(accent ? 1760 : 1175, when);
+    const amp = ctx.createGain();
+    amp.gain.setValueAtTime(0.0001, when);
+    amp.gain.exponentialRampToValueAtTime(accent ? 0.5 : 0.3, when + 0.002);
+    amp.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
+    osc.connect(amp).connect(this._master);
+    osc.start(when);
+    osc.stop(when + 0.07);
+    osc.onended = () => amp.disconnect();
   }
 
   // One struck string: bright attack that mellows, long decay, quick damp on release.
