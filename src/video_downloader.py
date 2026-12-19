@@ -17,7 +17,7 @@ See DOWNLOAD_PROXY_SETUP.md for production proxy setup.
 from __future__ import annotations
 
 import os
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 import requests
 import yt_dlp
@@ -37,17 +37,22 @@ class DownloadFailedError(RuntimeError):
 
 # --- Configuration ---
 
+# The engine only looks at the picture, so skip the audio; 720p is plenty and
+# H.264 decodes fastest. Falls back step by step to whatever exists.
+YTDLP_FORMAT = "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]/b"
+
 _PROXY_URL = os.environ.get("DOWNLOAD_PROXY_URL", "").rstrip("/")
 _PROXY_KEY = os.environ.get("PROXY_API_KEY", "")
 _PROXY_CONNECT_TIMEOUT = 30   # 30s to establish connection
 _PROXY_READ_TIMEOUT = 600     # 10 min for the full download stream
 
 
-def download_youtube_video(url: str, job_dir: str) -> str:
-    """Download a YouTube video and return the local file path.
+def download_youtube_video(url: str, job_dir: str) -> tuple[str, str, str]:
+    """Download a YouTube video and return ``(file_path, title, video_id)``.
 
     Uses the download proxy in production, yt-dlp directly in local dev.
     The video is downloaded into job_dir so it's cleaned up with the job.
+    Title is an empty string if it couldn't be determined.
     """
     video_id = _extract_video_id(url)
     if not video_id:
@@ -56,17 +61,21 @@ def download_youtube_video(url: str, job_dir: str) -> str:
     output_path = os.path.join(job_dir, "downloaded.mp4")
 
     if _PROXY_URL:
-        _download_via_proxy(url, output_path)
+        title = _download_via_proxy(url, output_path)
     else:
-        _download_via_ytdlp(url, output_path)
+        title = _download_via_ytdlp(url, output_path)
 
-    return output_path
+    return output_path, title, video_id
 
 
 # --- Strategy 1: Download Proxy (production) ---
 
-def _download_via_proxy(url: str, output_path: str) -> None:
-    """Call the home download proxy to fetch the video (with retry)."""
+def _download_via_proxy(url: str, output_path: str) -> str:
+    """Call the home download proxy to fetch the video (with retry).
+
+    Returns the video title if the proxy provided one via the X-Video-Title
+    response header, else empty string.
+    """
     import time as _time
 
     endpoint = f"{_PROXY_URL}/download"
@@ -133,33 +142,45 @@ def _download_via_proxy(url: str, output_path: str) -> None:
 
     print(f"[proxy] Downloaded {size / 1024 / 1024:.1f} MB → {output_path}")
 
+    encoded_title = resp.headers.get("X-Video-Title", "")
+    return unquote(encoded_title) if encoded_title else ""
+
 
 # --- Strategy 2: yt-dlp direct (local dev) ---
 
-def _download_via_ytdlp(url: str, output_path: str) -> None:
-    """Download directly with yt-dlp (works from residential IPs)."""
+def _download_via_ytdlp(url: str, output_path: str) -> str:
+    """Download directly with yt-dlp (works from residential IPs).
+
+    Returns the video title if yt-dlp provided one, else empty string.
+    """
     print(f"[yt-dlp] Downloading: {url}")
 
     ydl_opts = {
-        "format": "best[ext=mp4]",
+        "format": YTDLP_FORMAT,
         "outtmpl": output_path,
         "quiet": True,
         "no_warnings": True,
+        "noplaylist": True,
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except Exception as e:
+        raise DownloadFailedError(f"yt-dlp could not download the video: {e}") from e
 
     if not os.path.exists(output_path):
         raise DownloadFailedError("yt-dlp finished but no file was created")
 
-    print(f"[yt-dlp] Downloaded → {output_path}")
+    title = (info or {}).get("title", "") or ""
+    print(f"[yt-dlp] Downloaded → {output_path} · title={title!r}")
+    return title
 
 
 # --- Helpers ---
 
 _YOUTUBE_HOSTS = {
-    "youtube.com", "www.youtube.com", "m.youtube.com",
+    "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
     "youtu.be", "www.youtu.be",
 }
 
@@ -186,8 +207,9 @@ def _extract_video_id(url: str) -> str | None:
     qs = parse_qs(parsed.query)
     if "v" in qs:
         return qs["v"][0]
-    # /embed/ID format
-    if parsed.path.startswith("/embed/"):
-        return parsed.path.split("/embed/")[1].split("/")[0]
+    # /embed/ID, /shorts/ID and /live/ID formats
+    for prefix in ("/embed/", "/shorts/", "/live/"):
+        if parsed.path.startswith(prefix):
+            return parsed.path[len(prefix):].split("/")[0] or None
 
     return None

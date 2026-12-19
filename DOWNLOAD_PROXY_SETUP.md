@@ -16,7 +16,7 @@ User → Cloud Run (video2notes.app) → Cloudflare Tunnel → Your Mac → YouT
 ## Prerequisites
 
 - macOS with Python 3.10+
-- `yt-dlp`, `flask`, and `gunicorn` installed (`pip install yt-dlp flask gunicorn`)
+- `yt-dlp`, `flask`, and `waitress` installed (`pip install yt-dlp flask waitress`)
 - `cloudflared` CLI (installed below)
 - Deno installed (`brew install deno`) — required by yt-dlp for YouTube
 - A domain on Cloudflare (we use `video2notes.app`)
@@ -56,7 +56,7 @@ The proxy now uses **Gunicorn** (2 workers, 15-minute timeout) for stability. Yo
 [INFO] Booting worker with pid: ...
 ```
 
-If `gunicorn` is not installed, it falls back to the Flask dev server with a warning.
+If `waitress` is not installed, it falls back to the Flask dev server with a warning.
 
 **Test it** (in another terminal):
 ```bash
@@ -155,7 +155,7 @@ gcloud run services update light-to-sheet \
   --set-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-secret-from-step-1"
 ```
 
-**That's it!** The YouTube URL tab on your web app will now work.
+**That's it!** Pasting a YouTube link into your web app will now work.
 
 ---
 
@@ -187,8 +187,8 @@ cloudflared tunnel run piano-proxy
 That's it. The URL `proxy.video2notes.app` is permanent — no need to update
 Cloud Run when you restart.
 
-> **Tip:** The Upload Video tab always works, even when your Mac is off.
-> The YouTube URL tab only works when both the proxy and tunnel are running.
+> **Tip:** Uploading a video file always works, even when your Mac is off.
+> YouTube links only work when both the proxy and tunnel are running.
 
 ## Stopping the Proxy
 
@@ -226,7 +226,7 @@ Synthesia, keyboard, etc.).
 | `Connection refused` in Cloud Run logs | Proxy or tunnel isn't running on your Mac |
 | `502` error on valid piano video | Metadata extraction failed (not a filter rejection). Check proxy logs for the real error. Usually a yt-dlp or network issue |
 | YouTube URL works but is slow | Video downloads at your home internet speed, then uploads to Cloud Run |
-| Upload Video tab works, YouTube doesn't | Your Mac is offline or the tunnel isn't running |
+| Uploading a file works, YouTube links don't | Your Mac is offline or the tunnel isn't running |
 | `cloudflared tunnel run` fails | Check that `~/.cloudflared/config.yml` has the correct tunnel ID and credentials path |
 | DNS not resolving for proxy subdomain | Verify the CNAME was created: `dig proxy.video2notes.app CNAME +short` |
-| `gunicorn: command not found` | Install it: `pip install gunicorn`. The proxy will fall back to Flask dev server otherwise |
+| `waitress not installed` warning | Install it: `pip install waitress`. The proxy falls back to the Flask dev server otherwise |

@@ -1,10 +1,9 @@
 FROM python:3.11-slim
 
-# System dependencies: FFmpeg for video processing, OpenCV runtime libs, Deno for yt-dlp
+# FFmpeg for video decoding, libglib for OpenCV, Deno for yt-dlp
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ffmpeg \
-    libgl1 \
     libglib2.0-0 \
     unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -14,7 +13,7 @@ RUN curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh
 
 WORKDIR /workspace
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-dev.txt ./
+RUN pip install --no-cache-dir -r requirements-dev.txt
 
 EXPOSE 5000

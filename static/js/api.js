@@ -1,0 +1,163 @@
+// Everything that talks to the server.
+
+let tokenProvider = async () => null;
+
+/** Give the API a way to fetch the signed-in user's ID token. */
+export function setTokenProvider(fn) {
+  tokenProvider = fn;
+}
+
+export class ApiError extends Error {
+  constructor(status, body) {
+    super((body && body.error) || `The server answered with an error (${status}).`);
+    this.status = status;
+    this.type = (body && body.error_type) || "unknown";
+    this.detail = (body && body.detail) || "";
+  }
+}
+
+async function authHeaders(extra = {}) {
+  const headers = { ...extra };
+  const token = await tokenProvider();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+async function request(path, options = {}) {
+  const headers = await authHeaders(options.headers);
+  let response;
+  try {
+    response = await fetch(path, { ...options, headers });
+  } catch (err) {
+    if (err.name === "AbortError") throw err;
+    throw new ApiError(0, { error: "Couldn't reach the server. Check your connection and try again.", error_type: "network" });
+  }
+  return response;
+}
+
+async function json(path, options) {
+  const response = await request(path, options);
+  let body = null;
+  try { body = await response.json(); } catch { /* not JSON */ }
+  if (!response.ok) throw new ApiError(response.status, body);
+  return body;
+}
+
+export const getConfig = () => json("/api/config");
+export const listJobs = () => json("/api/jobs");
+export const getJob = (id) => json(`/api/jobs/${id}`);
+export const deleteJob = (id) => json(`/api/jobs/${id}`, { method: "DELETE" });
+export const updateJob = (id, body) => json(`/api/jobs/${id}`, {
+  method: "PATCH",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** A job file as a Blob (the server needs the auth header, so no plain links). */
+export async function getFile(jobId, name) {
+  const response = await request(`/api/jobs/${jobId}/files/${encodeURIComponent(name)}`,
+    { cache: name.endsWith(".jpg") ? "default" : "no-store" });
+  if (!response.ok) throw new ApiError(response.status, null);
+  return response.blob();
+}
+
+function putChunk(url, blob, headers, onProgress, signal) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded); };
+    xhr.onload = () => {
+      let body = null;
+      try { body = JSON.parse(xhr.responseText); } catch { /* ignore */ }
+      resolve({ status: xhr.status, body });
+    };
+    xhr.onerror = () => reject(new ApiError(0, { error: "The upload was interrupted.", error_type: "network" }));
+    xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+    if (signal) signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(blob);
+  });
+}
+
+/**
+ * Upload a file in pieces. Calls onProgress(fraction). Returns the upload id.
+ * A failed piece is retried; if the server has a different idea of how much
+ * it received, we resume from there.
+ */
+export async function uploadFile(file, onProgress, signal) {
+  const start = await json("/api/uploads", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: file.name, size: file.size }),
+    signal,
+  });
+  const chunkBytes = start.chunk_bytes || 8 * 1024 * 1024;
+  let offset = 0;
+  let failures = 0;
+  while (offset < file.size) {
+    const piece = file.slice(offset, offset + chunkBytes);
+    const headers = await authHeaders({ "Content-Type": "application/octet-stream" });
+    let result;
+    try {
+      result = await putChunk(`/api/uploads/${start.upload_id}?offset=${offset}`, piece, headers,
+        (sent) => onProgress((offset + sent) / file.size), signal);
+    } catch (err) {
+      if (err.name === "AbortError" || ++failures > 3) throw err;
+      await new Promise((r) => setTimeout(r, 800 * failures));
+      continue;
+    }
+    if (result.status === 200) {
+      offset = result.body.received;
+      failures = 0;
+    } else if (result.status === 409 && result.body && typeof result.body.received === "number") {
+      offset = result.body.received;                 // resume where the server is
+    } else {
+      throw new ApiError(result.status, result.body);
+    }
+    onProgress(offset / file.size);
+  }
+  return start.upload_id;
+}
+
+/**
+ * Start a transcription and follow its progress.
+ * onEvent is called with every event object; resolves with the finished job.
+ */
+export async function transcribe(body, onEvent, signal) {
+  const response = await request("/api/process", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) {
+    let err = null;
+    try { err = await response.json(); } catch { /* ignore */ }
+    throw new ApiError(response.status, err);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let job = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buffer += decoder.decode(value, { stream: true });
+    let newline;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (!line) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event.event === "error") throw new ApiError(200, event);
+      if (event.event === "done") job = event.job;
+      onEvent(event);
+    }
+    if (done) break;
+  }
+  if (!job) {
+    throw new ApiError(0, { error: "The connection dropped before the video was finished. Try again.", error_type: "network" });
+  }
+  return job;
+}

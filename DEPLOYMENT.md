@@ -100,7 +100,7 @@ const firebaseConfig = {
 
 ### 3d. Paste Config Into Your Code
 
-Open `templates/index.html` and find this block near the top (around line 17):
+Open `static/js/auth.js` and find this block at the top:
 
 ```javascript
 const firebaseConfig = {
@@ -159,7 +159,7 @@ When `gcloud auth login` runs, it will open your browser. Sign in with the same 
 
 ## Step 6: Enable Required APIs
 
-These APIs need to be turned on before deploying. Run all three commands:
+These APIs need to be turned on before deploying. Run all five commands:
 
 ```bash
 # Cloud Run API (hosts your app)
@@ -170,9 +170,36 @@ gcloud services enable artifactregistry.googleapis.com
 
 # Cloud Build API (builds your Docker image)
 gcloud services enable cloudbuild.googleapis.com
+
+# Firestore API (saves per-user job metadata)
+gcloud services enable firestore.googleapis.com
+
+# Cloud Storage API (saves each song's score, MIDI and pictures)
+gcloud services enable storage.googleapis.com
 ```
 
 Each command takes about 10-30 seconds. You'll see "Operation finished successfully" for each.
+
+---
+
+## Step 6b: Create the Firestore database + GCS bucket
+
+These are one-time resources used by the per-user library ("Your songs").
+Without them the app still works, but songs are kept on the instance's
+temporary disk and disappear whenever Cloud Run restarts it.
+
+```bash
+# Firestore database (Native mode, same region as Cloud Run)
+gcloud firestore databases create --location=us-central1
+
+# GCS bucket — name must be globally unique. Use your project ID as prefix:
+gsutil mb -l us-central1 -b on gs://light-to-sheet-jobs
+# If that name is taken: gs://<your-project-id>-jobs
+```
+
+> **Note:** `-b on` enables uniform bucket-level access (recommended). Files
+> are still private — the backend serves them through authenticated endpoints,
+> never directly.
 
 ---
 
@@ -184,19 +211,28 @@ Make sure you are in the project root directory (where `Dockerfile` is located):
 cd ~/Documents/Light_To_Sheet
 ```
 
-Grant Storage and Cloud Build access (replace the project number if yours is different):
+Grant Storage, Cloud Build, Firestore, and GCS object access to the compute service account:
 
 ```bash
-gcloud projects add-iam-policy-binding light-to-sheet \
-  --member='serviceAccount:<PROJECT_NUMBER>-compute@developer.gserviceaccount.com' \
-  --role='roles/storage.admin'
+# Look up your project number (used in the service-account email)
+PROJECT_NUM=$(gcloud projects describe light-to-sheet --format='value(projectNumber)')
+SA="${PROJECT_NUM}-compute@developer.gserviceaccount.com"
 
 gcloud projects add-iam-policy-binding light-to-sheet \
-  --member='serviceAccount:<PROJECT_NUMBER>-compute@developer.gserviceaccount.com' \
-  --role='roles/cloudbuild.builds.builder'
+  --member="serviceAccount:${SA}" --role='roles/storage.admin'
+
+gcloud projects add-iam-policy-binding light-to-sheet \
+  --member="serviceAccount:${SA}" --role='roles/cloudbuild.builds.builder'
+
+# Firestore read/write (per-user job metadata)
+gcloud projects add-iam-policy-binding light-to-sheet \
+  --member="serviceAccount:${SA}" --role='roles/datastore.user'
+
+# GCS read/write/delete on our bucket only
+gsutil iam ch "serviceAccount:${SA}:objectAdmin" gs://light-to-sheet-jobs
 ```
 
-Then deploy:
+Then deploy. **Note the `--set-env-vars GCS_BUCKET=...` — the library feature needs it:**
 
 ```bash
 gcloud run deploy light-to-sheet \
@@ -206,8 +242,13 @@ gcloud run deploy light-to-sheet \
   --memory 2Gi \
   --cpu 2 \
   --timeout 900 \
-  --allow-unauthenticated
+  --allow-unauthenticated \
+  --set-env-vars "GCS_BUCKET=light-to-sheet-jobs"
 ```
+
+> **Important:** `--set-env-vars` *replaces* the whole set. If you already set
+> `DOWNLOAD_PROXY_URL` and `PROXY_API_KEY` for the YouTube proxy, include them
+> in this command too, or use `--update-env-vars` instead to merge.
 
 **What each flag does:**
 
@@ -215,10 +256,10 @@ gcloud run deploy light-to-sheet \
 |------|---------|
 | `--source .` | Builds the Docker image from your Dockerfile |
 | `--region us-central1` | Deploys to Iowa, USA (good free tier coverage) |
-| `--max-instances 1` | Keeps all requests on one server (so file downloads work) |
-| `--memory 2Gi` | 2 GB RAM for video processing |
-| `--cpu 2` | 2 CPU cores for FFmpeg |
-| `--timeout 900` | Allows up to 15 minutes per request (long videos need this) |
+| `--max-instances 1` | Keeps all requests on one server. Uploads arrive in 8 MB pieces and must all reach the instance that will process them |
+| `--memory 2Gi` | 2 GB RAM. Uploads are held on the instance's in-memory disk while they are processed, so this bounds the upload size (500 MB) |
+| `--cpu 2` | 2 CPU cores for FFmpeg; two videos can be decoded at once |
+| `--timeout 900` | Allows up to 15 minutes per request. A transcription keeps its request open and streams progress; most finish in under a minute |
 | `--allow-unauthenticated` | Lets anyone visit the page (Firebase handles login, not Cloud Run) |
 
 **During deployment:**
@@ -315,17 +356,17 @@ dig video2notes.app A +short
 
 YouTube blocks video downloads from ALL cloud server IPs. The solution is a tiny proxy server running on your Mac (residential IP) exposed via a permanent Cloudflare Tunnel.
 
-> **Note:** The **Upload Video** tab works without this setup. This step is only needed if you want the **YouTube URL** tab to work.
+> **Note:** Uploading a video file works without this setup. This step is only needed if you want pasted YouTube links to work.
 
 For full setup instructions, see **[DOWNLOAD_PROXY_SETUP.md](DOWNLOAD_PROXY_SETUP.md)**.
 
 **Quick summary:**
 
 1. Generate an API key: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`
-2. Install gunicorn if not already: `pip install gunicorn`
+2. Install waitress if not already: `pip install waitress`
 3. Start the proxy: `PROXY_API_KEY=your-key python3 download_proxy.py`
 4. Start the permanent tunnel: `cloudflared tunnel run piano-proxy`
-4. Configure Cloud Run with the permanent proxy URL:
+5. Configure Cloud Run with the permanent proxy URL:
 
 ```bash
 gcloud run services update light-to-sheet \
@@ -340,13 +381,16 @@ The proxy URL `proxy.video2notes.app` is permanent — it never changes when you
 ## Step 11: Test Your Deployment
 
 1. Open [https://video2notes.app](https://video2notes.app) in a browser
-2. You should see the Light to Sheet app with "Sign in to Process" button
-3. Paste a YouTube URL of a Synthesia piano video
-4. Click "Sign in to Process"
-5. A Google Sign-In popup should appear
-6. Sign in with your Google account
-7. The video should start processing automatically
-8. After processing, you should see the sheet music, frame preview, and download buttons
+2. You should see the start screen with a **Sign in with Google** button in the corner
+3. Click **Try it with a sample**. A Google Sign-In popup should appear; sign in
+4. The progress steps tick off: upload, find the keyboard, read the notes, find the beat, save
+5. The studio opens with the piano roll and the sheet music of "Ode to Joy"
+   (110 notes, 4/4, D major); press play
+6. Go back with **New video** — the song is listed under **Your songs**.
+   Reload the page: it should still be there (that is Firestore + Cloud Storage working)
+7. Now paste a YouTube URL of a Synthesia piano video and click **Transcribe**.
+   This is the step that needs the download proxy (see below); if only this
+   step fails, the app itself is fine and the proxy or tunnel is not
 
 If everything works, congratulations — your app is live!
 
@@ -359,7 +403,7 @@ Use this when you've made code changes and want to update the live app. There ar
 ### 1. Stop the Download Proxy and Tunnel
 
 On your Mac, press `Ctrl+C` in both terminals:
-- The terminal running `python3 download_proxy.py` (kills Gunicorn workers)
+- The terminal running `python3 download_proxy.py` (kills the waitress server)
 - The terminal running `cloudflared tunnel run piano-proxy`
 
 ### 2. Deploy Updated Code to Cloud Run
@@ -378,7 +422,9 @@ gcloud run deploy light-to-sheet \
 
 Wait for `Service [light-to-sheet] revision [...] has been deployed`. Takes 3-5 minutes (Docker layer caching).
 
-> **Note:** This preserves your existing environment variables (PROXY_API_KEY, DOWNLOAD_PROXY_URL). You only need to set those again if you're changing them.
+> **Note:** A plain `gcloud run deploy --source .` preserves all existing env vars
+> (`PROXY_API_KEY`, `DOWNLOAD_PROXY_URL`, `GCS_BUCKET`). You only need to pass
+> `--set-env-vars` or `--update-env-vars` when changing one of them.
 
 ### 3. Restart the Download Proxy
 
@@ -434,7 +480,7 @@ cloudflared tunnel run piano-proxy
                     │   (Cloud Run)         │
  User ────────────► │                      │
                     │   Flask + Firebase    │
-                    │   Auth + OpenCV       │
+                    │   Auth + FFmpeg       │
                     └──────────┬───────────┘
                                │ YouTube URL?
                                ▼
@@ -470,17 +516,27 @@ cloudflared tunnel run piano-proxy
 - You need the download proxy running on your Mac — see Step 10 / [DOWNLOAD_PROXY_SETUP.md](DOWNLOAD_PROXY_SETUP.md)
 - Check that both the proxy (`download_proxy.py`) and tunnel (`cloudflared tunnel run piano-proxy`) are running
 - Check that the `DOWNLOAD_PROXY_URL` env var on Cloud Run is set to `https://proxy.video2notes.app`
-- The **Upload Video** tab always works regardless of proxy status
+- **Choose a video** (uploading the file) always works regardless of proxy status
 
 ### "Sign-in popup doesn't appear" or "auth/unauthorized-domain" error
 
 - Make sure you added both `video2notes.app` and your Cloud Run URL to Firebase Authorized Domains (Step 8)
 - Make sure the URLs don't include `https://` when adding them
 
-### "Processing failed" error
+### "Something went wrong while reading this video"
 
 - Check Cloud Run logs: `gcloud run services logs read light-to-sheet --region us-central1`
-- The video might be too long, or the YouTube URL might be invalid
+- Errors the user can fix ("couldn't find a keyboard", "too long", "not a video") are shown to them in full and are not logged as failures
+
+### Everyone can use the app without signing in
+
+- The `DEBUG` environment variable is set on the service. It switches sign-in off and is for local development only. Remove it:
+  `gcloud run services update light-to-sheet --region us-central1 --remove-env-vars DEBUG`
+
+### "Your songs" is empty after a redeploy
+
+- `GCS_BUCKET` is not set (or the service account lacks access), so songs were kept on the instance's temporary disk. See Step 6b and Step 7
+- Songs saved by the first version of the app (before sheet music) are still listed; they offer their original files and a note to transcribe the video again
 
 ### Deployment fails with "build error"
 
@@ -489,7 +545,7 @@ cloudflared tunnel run piano-proxy
 
 ### "Authentication required" 401 error
 
-- The Firebase config in `index.html` might be wrong — double-check the values from Step 3c
+- The Firebase config in `static/js/auth.js` might be wrong — double-check the values from Step 3c
 - Clear your browser cache and try again
 
 ### Custom domain shows "site can't be reached"
@@ -524,19 +580,22 @@ Plus your **$300 free credit** covers the first 90 days regardless.
 
 ## Scaling Up Later (If Your App Gets Popular)
 
-1. **Allow more instances:**
+1. **Give the one instance more room first.** It decodes two videos at a time
+   and queues the rest; `--cpu 4 --memory 4Gi` roughly doubles that and is the
+   cheapest step.
 
-   ```bash
-   gcloud run services update light-to-sheet \
-     --region us-central1 \
-     --max-instances 10
-   ```
+2. **More instances need one code change.** Finished songs already live in
+   Firestore and Cloud Storage, so they are visible from any instance. What
+   still ties the app to `--max-instances 1` is uploads: a file arrives in
+   8 MB pieces that are kept on the disk of the instance that received them,
+   and the request that starts the transcription must reach that same
+   instance. `--session-affinity` makes that likely but not certain. To scale
+   out properly, have the browser upload straight to Cloud Storage (a signed
+   resumable-upload URL) and let `/api/process` read the file from the bucket.
+   The per-user rate limit in `app.py` is also in memory and would move to
+   Firestore at the same time.
 
-2. **Add Google Cloud Storage** for output files (so downloads work across instances). This requires code changes to `app.py` — upload results to a GCS bucket instead of `/tmp/`.
-
-3. **Add rate limiting** per user with Firestore (Firebase's database) to prevent abuse.
-
-4. **Set a minimum instance** to avoid cold starts (costs money but eliminates the 10-30s delay):
+3. **Set a minimum instance** to avoid cold starts (costs money but eliminates the 10-30s delay):
 
    ```bash
    gcloud run services update light-to-sheet \
@@ -575,11 +634,14 @@ cloudflared tunnel info piano-proxy
 
 ## Local Development
 
-To run the app locally without Firebase credentials (auth will be bypassed):
+To run the app locally without any Google credentials:
 
 ```bash
 DEBUG=1 python app.py
 ```
+
+`DEBUG=1` switches sign-in off (everyone is one local user) and keeps songs
+on local disk. Never set it in production.
 
 To run locally WITH Firebase auth:
 
@@ -590,5 +652,5 @@ To run locally WITH Firebase auth:
 
    ```bash
    export GOOGLE_APPLICATION_CREDENTIALS="/path/to/your-service-account-key.json"
-   DEBUG=1 python app.py
+   python app.py
    ```

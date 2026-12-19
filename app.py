@@ -1,340 +1,617 @@
 """
-Light to Sheet — Web Application
+Light to Sheet — web application.
 
-A Flask app that wraps the piano note detection algorithm,
-letting users paste a YouTube URL or upload a video file and receive
-sheet music output without needing a terminal. Protected by Firebase Authentication.
+Paste a YouTube link or upload a Synthesia-style piano video and get sheet
+music, MIDI and a playable piano roll back. This module is the thin HTTP
+layer; all the work happens in ``src.pipeline``.
 
-Run locally:  DEBUG=1 python app.py
-Production:   gunicorn app:app
+Run locally:  DEBUG=1 python app.py        (no sign-in required)
+Production:   gunicorn app:app             (Firebase sign-in, see DEPLOYMENT.md)
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
-import re
+import queue
 import shutil
 import tempfile
+import threading
 import time
 import uuid
+from urllib.parse import quote
 
 import firebase_admin
 from firebase_admin import auth as firebase_auth
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
-from src.video_downloader import download_youtube_video, NotPianoError, DownloadFailedError
-from src.video_processor import preprocess_video, process_video
+from src import storage
+from src.pipeline import (MAX_DURATION_SECONDS, Edits, Settings, Transcription, TranscriptionError,
+                          is_outdated, reinterpret, transcribe)
+from src.video import parse_timecode
+from src.video_downloader import DownloadFailedError, NotPianoError, download_youtube_video
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("light_to_sheet")
 
 app = Flask(__name__)
 
-# Max upload size: 500 MB
-app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024
+DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
-# Initialize Firebase Admin SDK.
-# On Cloud Run: uses Application Default Credentials automatically.
-# Locally: set GOOGLE_APPLICATION_CREDENTIALS env var to a service account JSON.
-# If no credentials are available (local dev), auth is disabled with a warning.
-_firebase_initialized = False
-try:
-    firebase_admin.initialize_app()
-    _firebase_initialized = True
-except Exception:
-    logging.warning(
-        "Firebase credentials not found — auth is DISABLED. "
-        "Set GOOGLE_APPLICATION_CREDENTIALS for local Firebase auth testing."
-    )
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+# Uploads arrive in pieces: Cloud Run rejects request bodies over 32 MB, and
+# pieces give the browser honest progress and a way to resume.
+CHUNK_BYTES = 8 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
 
-JOBS_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet_jobs")
-ALLOWED_OUTPUT_FILES = {"output.txt", "piano.csv", "sheet_music.txt"}
-_RATE_LIMIT_SECONDS = 60
-_user_last_request: dict[str, float] = {}
+WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
+WORK_MAX_AGE_SECONDS = 3600
+RATE_LIMIT_SECONDS = 15
+MAX_TITLE_LEN = 200
 
-log = logging.getLogger(__name__)
+# Two videos at a time is what a 2-CPU instance decodes comfortably.
+_decoding = threading.BoundedSemaphore(2)
+_last_request: dict[str, float] = {}
+_uploads_lock = threading.Lock()
 
+# ---------------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------------
+# Production verifies Firebase ID tokens. With DEBUG=1 there is no sign-in at
+# all, so the app can be run and tested without any Google credentials.
 
-def verify_firebase_token(req) -> dict:
-    """Extract and verify the Firebase ID token from the Authorization header.
-
-    Returns the decoded token claims (contains 'uid', 'email', 'name', etc.).
-    Raises ValueError if missing or invalid.
-
-    When Firebase is not initialized (local dev without credentials),
-    auth is bypassed and a placeholder user dict is returned.
-    """
-    if not _firebase_initialized:
-        return {"uid": "local-dev", "email": "dev@localhost"}
-
-    auth_header = req.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise ValueError("Authentication required")
-
-    id_token = auth_header.split("Bearer ", 1)[1]
+AUTH_ENABLED = not DEBUG
+if AUTH_ENABLED:
     try:
-        return firebase_auth.verify_id_token(id_token)
+        firebase_admin.initialize_app()
+    except Exception:
+        log.exception("Firebase could not be initialised; every request will be rejected")
+else:
+    log.warning("DEBUG is on: sign-in is disabled and everyone shares one local library")
+
+
+class AuthError(Exception):
+    pass
+
+
+def current_user() -> dict:
+    """Decoded claims of the caller. Raises ``AuthError`` if not signed in."""
+    if not AUTH_ENABLED:
+        return {"uid": "local-dev", "email": "dev@localhost"}
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        raise AuthError("Please sign in first.")
+    try:
+        return firebase_auth.verify_id_token(header.split("Bearer ", 1)[1])
     except Exception as e:
-        raise ValueError(f"Invalid authentication token: {e}") from e
+        raise AuthError("Your sign-in has expired. Please sign in again.") from e
+
+
+def api(handler):
+    """Decorator: authenticate, and turn common failures into JSON errors."""
+    def wrapper(*args, **kwargs):
+        try:
+            user = current_user()
+        except AuthError as e:
+            return jsonify({"error_type": "auth", "error": str(e)}), 401
+        try:
+            return handler(user, *args, **kwargs)
+        except ValueError as e:
+            return jsonify({"error_type": "validation", "error": str(e)}), 400
+    wrapper.__name__ = handler.__name__
+    return wrapper
+
+
+def valid_id(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        raise ValueError("Invalid ID")
 
 
 @app.after_request
-def _set_security_headers(response):
+def _security_headers(response):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     return response
 
 
+@app.errorhandler(413)
+def _too_large(_):
+    return jsonify({"error_type": "validation", "error": "That request is too large."}), 413
+
+
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+
 @app.route("/")
 def index() -> str:
     return render_template("index.html")
 
 
-_JOB_MAX_AGE_SECONDS = 3600  # 1 hour
+@app.route("/api/config")
+def api_config():
+    """What the frontend needs to know before it does anything."""
+    return jsonify({
+        "auth": AUTH_ENABLED,
+        "max_upload_bytes": MAX_UPLOAD_BYTES,
+        "chunk_bytes": CHUNK_BYTES,
+        "max_minutes": MAX_DURATION_SECONDS // 60,
+        "library_persistent": storage.get_store().persistent,
+    })
 
 
-def _cleanup_old_jobs() -> None:
-    """Delete job directories older than 1 hour. Best-effort, never raises."""
-    if not os.path.isdir(JOBS_DIR):
-        return
-    cutoff = time.time() - _JOB_MAX_AGE_SECONDS
+# ---------------------------------------------------------------------------
+# Uploads (chunked)
+# ---------------------------------------------------------------------------
+
+def _clean_work_dir() -> None:
+    """Remove abandoned uploads and downloads. Best effort."""
+    cutoff = time.time() - WORK_MAX_AGE_SECONDS
     try:
-        for name in os.listdir(JOBS_DIR):
-            job_path = os.path.join(JOBS_DIR, name)
-            if os.path.isdir(job_path) and os.path.getmtime(job_path) < cutoff:
-                shutil.rmtree(job_path, ignore_errors=True)
+        for name in os.listdir(WORK_DIR):
+            path = os.path.join(WORK_DIR, name)
+            if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
     except OSError:
         pass
 
 
-@app.route("/api/process", methods=["POST"])
-def api_process():
-    """Accept a YouTube URL or uploaded video, process it, return results. Requires authentication."""
-    # Verify Firebase auth token
+def _upload_dir(upload_id: str) -> str:
+    return os.path.join(WORK_DIR, upload_id)
+
+
+def _read_upload_meta(upload_id: str, uid: str) -> dict:
     try:
-        user = verify_firebase_token(request)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 401
+        with open(os.path.join(_upload_dir(upload_id), "upload.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        raise ValueError("That upload no longer exists. Please try again.")
+    if meta.get("uid") != uid:
+        raise ValueError("That upload no longer exists. Please try again.")
+    return meta
 
-    uid = user["uid"]
-    now = time.time()
-    last = _user_last_request.get(uid, 0)
-    if now - last < _RATE_LIMIT_SECONDS:
-        wait = int(_RATE_LIMIT_SECONDS - (now - last)) + 1
-        return jsonify({
-            "error_type": "rate_limited",
-            "error": f"Please wait {wait} seconds before submitting another video.",
-        }), 429
-    _user_last_request[uid] = now
 
-    _cleanup_old_jobs()
-
-    log.info("Processing request from user %s", user.get("email", uid))
-
-    job_id = str(uuid.uuid4())
-    job_dir = os.path.join(JOBS_DIR, job_id)
-    os.makedirs(job_dir, exist_ok=True)
-
-    # Store owner for access control on download/preview endpoints
-    with open(os.path.join(job_dir, ".owner"), "w") as f:
-        f.write(user["uid"])
-
+@app.route("/api/uploads", methods=["POST"])
+@api
+def api_upload_start(user):
+    """Announce a file; returns an id to send its chunks to."""
+    body = request.get_json(silent=True) or {}
     try:
-        video_path = _get_input_video(request, job_dir)
-    except NotPianoError:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        return jsonify({
-            "error_type": "not_piano",
-            "error": "This video doesn't appear to be piano-related",
-            "detail": "We check the video's title, description, tags, and channel for piano-related content.",
-        }), 400
-    except DownloadFailedError as e:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        log.warning("Download failed: %s", e)
-        return jsonify({
-            "error_type": "download_failed",
-            "error": "Couldn't download this video",
-            "detail": "YouTube may block server-side downloads. Try the Upload Video tab instead.",
-        }), 400
-    except ValueError as e:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        return jsonify({"error_type": "validation", "error": str(e)}), 400
+        size = int(body.get("size", 0))
+    except (TypeError, ValueError):
+        raise ValueError("Invalid file size")
+    if size <= 0:
+        raise ValueError("The file is empty.")
+    if size > MAX_UPLOAD_BYTES:
+        raise ValueError(f"The file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
 
-    # Preprocess and process
-    trim_start = request.form.get("trim_start", "").strip() or None
-    trim_end = request.form.get("trim_end", "").strip() or None
-    processed_path = os.path.join(job_dir, "processed.mp4")
-    try:
-        preprocess_video(video_path, processed_path,
-                         trim_start=trim_start, trim_end=trim_end)
-        process_video(
-            processed_path,
-            output_dir=job_dir,
-            save_previews=True,
-            realtime=False,
-        )
-    except Exception as e:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        log.exception("Processing failed for job %s", job_id)
-        return jsonify({
-            "error_type": "processing_failed",
-            "error": "Something went wrong while processing the video",
-            "detail": "Try a different video or a shorter clip. If this keeps happening, the video format may not be supported.",
-        }), 500
-    finally:
-        # Clean up large video files (keep output files)
-        for vid_name in ("processed.mp4", "input.mp4", "downloaded.mp4"):
-            vid_path = os.path.join(job_dir, vid_name)
-            if os.path.exists(vid_path):
-                os.remove(vid_path)
-
-    # Read sheet music for inline display (truncate if huge to avoid crashing browser)
-    _SHEET_MUSIC_MAX_DISPLAY = 500_000  # ~500 KB
-    sheet_music_path = os.path.join(job_dir, "sheet_music.txt")
-    sheet_music = ""
-    sheet_music_truncated = False
-    if os.path.exists(sheet_music_path):
-        with open(sheet_music_path) as f:
-            sheet_music = f.read(_SHEET_MUSIC_MAX_DISPLAY + 1)
-        if len(sheet_music) > _SHEET_MUSIC_MAX_DISPLAY:
-            sheet_music = sheet_music[:_SHEET_MUSIC_MAX_DISPLAY]
-            sheet_music_truncated = True
-
-    # List saved preview frames (sorted by filename → chronological order)
-    preview_frames: list[str] = []
-    preview_dir = os.path.join(job_dir, "preview_frames")
-    if os.path.isdir(preview_dir):
-        preview_frames = sorted(
-            f for f in os.listdir(preview_dir) if f.endswith(".jpg")
-        )
-
-    return jsonify({
-        "job_id": job_id,
-        "sheet_music": sheet_music,
-        "sheet_music_truncated": sheet_music_truncated,
-        "files": [f for f in ALLOWED_OUTPUT_FILES if os.path.exists(os.path.join(job_dir, f))],
-        "preview_frames": preview_frames,
-    })
+    _clean_work_dir()
+    upload_id = str(uuid.uuid4())
+    os.makedirs(_upload_dir(upload_id), exist_ok=True)
+    meta = {"uid": user["uid"], "size": size, "filename": str(body.get("filename") or "video")[:255]}
+    with open(os.path.join(_upload_dir(upload_id), "upload.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+    return jsonify({"upload_id": upload_id, "chunk_bytes": CHUNK_BYTES})
 
 
-def _verify_job_owner(job_id: str, req) -> str | tuple:
-    """Validate job_id and check ownership. Returns job_dir or an error response."""
-    try:
-        uuid.UUID(job_id)
-    except ValueError:
-        return jsonify({"error": "Invalid job ID"}), 400
-
-    job_dir = os.path.join(JOBS_DIR, job_id)
-    owner_file = os.path.join(job_dir, ".owner")
-    if not os.path.isdir(job_dir):
-        return jsonify({"error": "File not found"}), 404
-
-    # Check ownership (skip if no .owner file — legacy jobs)
-    if os.path.exists(owner_file):
+@app.route("/api/uploads/<upload_id>", methods=["PUT"])
+@api
+def api_upload_chunk(user, upload_id: str):
+    """Append one chunk. ``?offset=`` must equal the bytes received so far."""
+    upload_id = valid_id(upload_id)
+    meta = _read_upload_meta(upload_id, user["uid"])
+    path = os.path.join(_upload_dir(upload_id), "video")
+    data = request.get_data(cache=False)
+    with _uploads_lock:
+        received = os.path.getsize(path) if os.path.exists(path) else 0
         try:
-            user = verify_firebase_token(req)
+            offset = int(request.args.get("offset", "-1"))
         except ValueError:
-            return jsonify({"error": "Authentication required"}), 401
-        with open(owner_file) as f:
-            if f.read().strip() != user["uid"]:
-                return jsonify({"error": "File not found"}), 404
-
-    return job_dir
-
-
-@app.route("/api/download/<job_id>/<filename>")
-def api_download(job_id: str, filename: str):
-    """Serve an output file for download."""
-    if filename not in ALLOWED_OUTPUT_FILES:
-        return jsonify({"error": "Invalid filename"}), 400
-
-    result = _verify_job_owner(job_id, request)
-    if isinstance(result, tuple):
-        return result
-    job_dir = result
-
-    file_path = os.path.join(job_dir, filename)
-    if not os.path.exists(file_path):
-        return jsonify({"error": "File not found"}), 404
-
-    return send_file(file_path, as_attachment=True, download_name=filename)
+            offset = -1
+        if offset != received:
+            # Tell the client where to resume from instead of failing.
+            return jsonify({"received": received}), 409
+        if received + len(data) > meta["size"]:
+            raise ValueError("More data was sent than announced.")
+        with open(path, "ab") as f:
+            f.write(data)
+        received += len(data)
+    return jsonify({"received": received, "complete": received == meta["size"]})
 
 
-@app.route("/api/preview/<job_id>/<filename>")
-def api_preview(job_id: str, filename: str):
-    """Serve a preview frame image."""
-    if not re.fullmatch(r"frame_\d{6}\.jpg", filename):
-        return jsonify({"error": "Invalid filename"}), 400
-
-    result = _verify_job_owner(job_id, request)
-    if isinstance(result, tuple):
-        return result
-    job_dir = result
-
-    file_path = os.path.join(job_dir, "preview_frames", filename)
-    if not os.path.exists(file_path):
-        return jsonify({"error": "File not found"}), 404
-
-    return send_file(file_path, mimetype="image/jpeg")
-
-
-# Magic bytes for common video formats
+# Magic bytes of the containers FFmpeg will be asked to open.
 _VIDEO_SIGNATURES = [
-    (4, b"ftyp"),       # MP4 / M4V / MOV (offset 4)
-    (0, b"\x1a\x45\xdf\xa3"),  # WebM / MKV (EBML header)
-    (0, b"RIFF"),       # AVI
-    (0, b"\x00\x00\x01\xba"),  # MPEG-PS
-    (0, b"\x00\x00\x01\xb3"),  # MPEG-1/2
-    (0, b"\x46\x4c\x56"),      # FLV
+    (4, b"ftyp"),                 # MP4 / M4V / MOV
+    (0, b"\x1a\x45\xdf\xa3"),     # WebM / MKV
+    (0, b"RIFF"),                 # AVI
+    (0, b"\x00\x00\x01\xba"),     # MPEG-PS
+    (0, b"\x00\x00\x01\xb3"),     # MPEG-1/2
+    (0, b"FLV"),                  # FLV
+    (0, b"\x47"),                 # MPEG-TS
 ]
 
 
-def _validate_video_file(path: str) -> None:
-    """Check that an uploaded file looks like a video (magic byte check).
-
-    Raises ValueError if the file doesn't match any known video signature.
-    """
+def _looks_like_video(path: str) -> bool:
     with open(path, "rb") as f:
         header = f.read(12)
-    if len(header) < 8:
-        raise ValueError("Uploaded file is too small to be a video.")
-    for offset, signature in _VIDEO_SIGNATURES:
-        if header[offset:offset + len(signature)] == signature:
-            return
-    raise ValueError(
-        "Uploaded file doesn't appear to be a video. "
-        "Supported formats: MP4, WebM, MKV, AVI, MOV."
-    )
+    return len(header) >= 8 and any(
+        header[offset:offset + len(sig)] == sig for offset, sig in _VIDEO_SIGNATURES)
 
 
-def _get_input_video(req, job_dir: str) -> str:
-    """Extract the video path from the request (YouTube URL or file upload).
+# ---------------------------------------------------------------------------
+# Processing
+# ---------------------------------------------------------------------------
 
-    Args:
-        req: Flask request object.
-        job_dir: Directory to save uploaded files.
+class _Abandoned(Exception):
+    """Raised inside a job whose client is no longer listening."""
 
-    Returns:
-        Path to the video file.
 
-    Raises:
-        ValueError: If no valid input is provided.
+def _job_payload(job: dict, document: dict | None) -> dict:
+    """What the frontend receives for one job."""
+    files = list((job.get("files") or {}).keys())
+    return {
+        "job_id": job["job_id"],
+        "title": job.get("title", ""),
+        "created_at": job.get("created_at"),
+        "source_type": job.get("source_type"),
+        "source_url": job.get("source_url"),
+        "source_filename": job.get("source_filename"),
+        "video_id": job.get("video_id"),
+        "files": files,
+        "legacy": "transcription.json" not in files,
+        "persistent": storage.get_store().persistent,
+        "transcription": document,
+    }
+
+
+def _card(job: dict) -> dict:
+    """The little a library row needs."""
+    return {
+        "job_id": job["job_id"],
+        "title": job.get("title", ""),
+        "created_at": job.get("created_at"),
+        "source_type": job.get("source_type"),
+        "source_url": job.get("source_url"),
+        "legacy": "transcription.json" not in (job.get("files") or {}),
+        "summary": job.get("summary") or {},
+    }
+
+
+def _summary_for_card(document: dict) -> dict:
+    music = document.get("music", {})
+    summary = document.get("summary", {})
+    first, last = summary.get("first_note"), summary.get("last_note")
+    return {
+        "notes": summary.get("notes"),
+        "seconds": round(last - first, 1) if first is not None and last is not None else None,
+        "bpm": music.get("bpm"),
+        "key": (music.get("key") or {}).get("name"),
+        "time_signature": music.get("time_signature_name"),
+    }
+
+
+@app.route("/api/process", methods=["POST"])
+@api
+def api_process(user):
+    """Transcribe a video. The response is a stream of JSON lines.
+
+    Each line is an event: ``progress`` while working, then exactly one of
+    ``done`` (with the finished job) or ``error``. Keeping the request open
+    for the duration is deliberate — on Cloud Run, CPU is only guaranteed
+    while a request is in flight.
     """
-    youtube_url = req.form.get("youtube_url", "").strip()
-    video_file = req.files.get("video_file")
+    uid = user["uid"]
+    form = request.get_json(silent=True) or request.form
 
+    youtube_url = str(form.get("youtube_url") or "").strip()
+    upload_id = str(form.get("upload_id") or "").strip()
+    direct_file = request.files.get("video_file")
+    if not (youtube_url or upload_id or (direct_file and direct_file.filename)):
+        raise ValueError("Paste a YouTube link or choose a video file.")
+
+    trim_start = parse_timecode(form.get("trim_start"))
+    trim_end = parse_timecode(form.get("trim_end"))
+    if trim_start is not None and trim_end is not None and trim_end <= trim_start:
+        raise ValueError("The trim end must be after the trim start.")
+
+    now = time.time()
+    wait = RATE_LIMIT_SECONDS - (now - _last_request.get(uid, 0))
+    if wait > 0 and not DEBUG:
+        return jsonify({
+            "error_type": "rate_limited",
+            "error": f"Give it {int(wait) + 1} more seconds before sending another video.",
+        }), 429
+    _last_request[uid] = now
+    if len(_last_request) > 5000:               # don't remember everyone forever
+        for key in [k for k, t in _last_request.items() if now - t > RATE_LIMIT_SECONDS]:
+            del _last_request[key]
+
+    _clean_work_dir()
+    job_id = str(uuid.uuid4())
+    work = os.path.join(WORK_DIR, f"job-{job_id}")
+    os.makedirs(work, exist_ok=True)
+
+    # Everything that touches the request object happens here, before the
+    # worker thread starts.
+    source = {"source_type": "upload", "source_url": None, "source_filename": None, "video_id": None}
+    video_path = None
+    title = ""
     if youtube_url:
-        return download_youtube_video(youtube_url, job_dir)
+        source.update(source_type="youtube", source_url=youtube_url)
+    elif upload_id:
+        upload_id = valid_id(upload_id)
+        meta = _read_upload_meta(upload_id, uid)
+        video_path = os.path.join(_upload_dir(upload_id), "video")
+        if not os.path.exists(video_path) or os.path.getsize(video_path) != meta["size"]:
+            raise ValueError("The upload did not finish. Please try again.")
+        source["source_filename"] = meta["filename"]
+        title = os.path.splitext(os.path.basename(meta["filename"]))[0]
+    else:
+        video_path = os.path.join(work, "video")
+        direct_file.save(video_path)
+        source["source_filename"] = direct_file.filename
+        title = os.path.splitext(os.path.basename(direct_file.filename))[0]
 
-    if video_file and video_file.filename:
-        input_path = os.path.join(job_dir, "input.mp4")
-        video_file.save(input_path)
-        _validate_video_file(input_path)
-        return input_path
+    if video_path and not _looks_like_video(video_path):
+        shutil.rmtree(work, ignore_errors=True)
+        raise ValueError("That file doesn't look like a video. MP4, MOV, WebM, MKV and AVI work.")
 
-    raise ValueError("Please provide a YouTube URL or upload a video file.")
+    events: queue.Queue = queue.Queue()
+    # Set when nobody is listening any more: the person pressed Cancel, closed
+    # the tab or lost their connection. The worker stops at its next step
+    # instead of decoding a video for no one.
+    abandoned = threading.Event()
+
+    def emit(event: str, **fields) -> None:
+        events.put({"event": event, **fields})
+
+    def on_progress(stage: str, fraction: float, message: str) -> None:
+        if abandoned.is_set():
+            raise _Abandoned()
+        emit("progress", stage=stage, fraction=round(float(fraction), 3), message=message)
+
+    def work_fn() -> None:
+        nonlocal video_path, title
+        try:
+            if youtube_url:
+                on_progress("download", 0.0, "Fetching the video from YouTube")
+                video_path, yt_title, video_id = download_youtube_video(youtube_url, work)
+                title = yt_title or title
+                source["video_id"] = video_id
+                on_progress("download", 1.0, "Video downloaded")
+
+            if not _decoding.acquire(timeout=600):
+                raise TranscriptionError("The server is busy. Please try again in a minute.", "busy")
+            try:
+                result = transcribe(
+                    video_path,
+                    title=(title or "").strip()[:MAX_TITLE_LEN] or f"Untitled · {job_id[:8]}",
+                    trim_start=trim_start, trim_end=trim_end,
+                    source={k: v for k, v in source.items() if v},
+                    progress=on_progress,
+                )
+            finally:
+                _decoding.release()
+
+            on_progress("save", 0.0, "Saving to your library")
+            files = {
+                "transcription.json": json.dumps(result.document, ensure_ascii=False,
+                                                 separators=(",", ":")).encode("utf-8"),
+                "sheet.musicxml": result.musicxml.encode("utf-8"),
+                "song.mid": result.midi,
+            }
+            if result.roll_jpeg:
+                files["roll.jpg"] = result.roll_jpeg
+            if result.keyboard_jpeg:
+                files["keyboard.jpg"] = result.keyboard_jpeg
+            meta = {
+                "title": result.title, "original_title": result.title, **source,
+                "summary": _summary_for_card(result.document),
+            }
+            job = storage.get_store().save(uid, job_id, meta, files)
+            emit("done", job=_job_payload(job, result.document))
+            log.info("Job %s: %d notes in %.1fs", job_id, result.document["summary"]["notes"],
+                     result.document["engine"].get("seconds", 0))
+        except _Abandoned:
+            log.info("Job %s: stopped, the client went away", job_id)
+        except NotPianoError:
+            emit("error", error_type="not_piano", error="This doesn't look like a piano video.",
+                 detail="The title, description and channel don't mention piano or Synthesia.")
+        except DownloadFailedError as e:
+            log.warning("Download failed for job %s: %s", job_id, e)
+            emit("error", error_type="download_failed", error="Couldn't fetch that video from YouTube.",
+                 detail="YouTube sometimes blocks downloads. Download the video yourself and upload the file.")
+        except TranscriptionError as e:
+            emit("error", error_type=e.kind, error=str(e))
+        except Exception:
+            log.exception("Job %s failed", job_id)
+            emit("error", error_type="processing_failed",
+                 error="Something went wrong while reading this video.",
+                 detail="Try a shorter section, or a different copy of the video.")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+            if upload_id:
+                shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
+            events.put(None)
+
+    threading.Thread(target=work_fn, name=f"job-{job_id[:8]}", daemon=True).start()
+
+    @stream_with_context
+    def stream():
+        try:
+            yield json.dumps({"event": "started", "job_id": job_id}) + "\n"
+            while True:
+                try:
+                    event = events.get(timeout=10)
+                except queue.Empty:
+                    yield '{"event":"ping"}\n'      # keeps proxies from closing an idle stream
+                    continue
+                if event is None:
+                    return
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        finally:
+            # Reached when the stream ends for any reason, including the
+            # client hanging up (the server then closes this generator).
+            abandoned.set()
+
+    return Response(stream(), mimetype="application/x-ndjson", headers={
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+    })
+
+
+# ---------------------------------------------------------------------------
+# Library
+# ---------------------------------------------------------------------------
+
+@app.route("/api/jobs", methods=["GET"])
+@api
+def api_jobs(user):
+    store = storage.get_store()
+    return jsonify({
+        "persistent": store.persistent,
+        "jobs": [_card(job) for job in store.list(user["uid"])],
+    })
+
+
+def _save_notation(store, uid: str, job_id: str, result: Transcription) -> dict:
+    """Store a re-notated transcription; returns its document."""
+    store.write(uid, job_id, {
+        "transcription.json": json.dumps(result.document, ensure_ascii=False,
+                                         separators=(",", ":")).encode("utf-8"),
+        "sheet.musicxml": result.musicxml.encode("utf-8"),
+        "song.mid": result.midi,
+    })
+    store.update(uid, job_id, {"summary": _summary_for_card(result.document)})
+    return result.document
+
+
+def _load_document(store, uid: str, job_id: str) -> dict | None:
+    raw = store.read(uid, job_id, "transcription.json")
+    if raw is None:
+        return None
+    try:
+        document = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if is_outdated(document):
+        # Written by an earlier version of the music half. The detected notes
+        # are all it needs, so bring the score, MIDI and document up to date
+        # together rather than showing a new document against an old score.
+        try:
+            document = _save_notation(store, uid, job_id, reinterpret(document))
+        except Exception:
+            log.exception("Job %s could not be brought up to date", job_id)
+    return document
+
+
+@app.route("/api/jobs/<job_id>", methods=["GET"])
+@api
+def api_job(user, job_id: str):
+    job_id = valid_id(job_id)
+    store = storage.get_store()
+    job = store.get(user["uid"], job_id)
+    if not job:
+        return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
+    return jsonify(_job_payload(job, _load_document(store, user["uid"], job_id)))
+
+
+@app.route("/api/jobs/<job_id>", methods=["PATCH"])
+@api
+def api_job_update(user, job_id: str):
+    """Rename a job, re-notate it with different settings, or correct its notes.
+
+    Body: ``{"title": "...", "settings": {...}, "edits": {...}}`` — all
+    optional. ``settings`` and ``edits`` each replace what was there before.
+    """
+    job_id = valid_id(job_id)
+    uid = user["uid"]
+    store = storage.get_store()
+    job = store.get(uid, job_id)
+    if not job:
+        return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
+
+    body = request.get_json(silent=True) or {}
+    title = body.get("title")
+    if title is not None:
+        title = str(title).strip()
+        if not title:
+            raise ValueError("The title can't be empty.")
+        if len(title) > MAX_TITLE_LEN:
+            raise ValueError(f"The title is too long (max {MAX_TITLE_LEN} characters).")
+
+    document = _load_document(store, uid, job_id)
+    renotate = "settings" in body or "edits" in body
+    if renotate and document is None:
+        raise ValueError("This song was made with an older version and can't be re-notated. "
+                         "Run the video again to get sheet music.")
+    if document is not None and (renotate or title is not None):
+        # A new title alone also goes through here: it is printed on the score.
+        settings = Settings.from_dict(body["settings"]) if "settings" in body else None
+        edits = (Edits.from_dict(body["edits"], len(document.get("detected") or []))
+                 if "edits" in body else None)
+        try:
+            result = reinterpret(document, settings, title or job.get("title"), edits)
+        except TranscriptionError as e:
+            raise ValueError(str(e))
+        document = _save_notation(store, uid, job_id, result)
+
+    if title is not None:
+        store.update(uid, job_id, {"title": title})
+    job = store.get(uid, job_id) or job
+    return jsonify(_job_payload(job, document))
+
+
+@app.route("/api/jobs/<job_id>", methods=["DELETE"])
+@api
+def api_job_delete(user, job_id: str):
+    job_id = valid_id(job_id)
+    if not storage.get_store().delete(user["uid"], job_id):
+        return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
+    return jsonify({"ok": True})
+
+
+# Names people see when they save a file.
+_DOWNLOAD_NAMES = {
+    "sheet.musicxml": "{title}.musicxml",
+    "song.mid": "{title}.mid",
+    "transcription.json": "{title}.json",
+    "roll.jpg": "{title} - piano roll.jpg",
+    "keyboard.jpg": "{title} - keyboard.jpg",
+    "sheet_music.txt": "{title} - sheet_music.txt",
+    "piano.csv": "{title} - keys.csv",
+    "output.txt": "{title} - raw.txt",
+}
+
+
+@app.route("/api/jobs/<job_id>/files/<filename>", methods=["GET"])
+@api
+def api_job_file(user, job_id: str, filename: str):
+    job_id = valid_id(job_id)
+    if filename not in storage.ALL_FILES:
+        raise ValueError("Unknown file")
+    store = storage.get_store()
+    job = store.get(user["uid"], job_id)
+    data = store.read(user["uid"], job_id, filename) if job else None
+    if data is None:
+        return jsonify({"error_type": "not_found", "error": "File not found."}), 404
+
+    response = Response(data, mimetype=storage.CONTENT_TYPES.get(filename, "application/octet-stream"))
+    # The pictures never change; the score and MIDI do whenever it is re-notated.
+    immutable = filename.endswith(".jpg")
+    response.headers["Cache-Control"] = "private, max-age=86400" if immutable else "no-store"
+    if request.args.get("download"):
+        name = _DOWNLOAD_NAMES[filename].format(title=storage.sanitize_filename(job.get("title") or "song"))
+        ascii_name = name.encode("ascii", "ignore").decode() or "download"
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}")
+    return response
 
 
 if __name__ == "__main__":
-    debug = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
     port = int(os.environ.get("PORT", 5000))
-    app.run(debug=debug, host="0.0.0.0", port=port)
+    app.run(debug=DEBUG, host="0.0.0.0", port=port, threaded=True)

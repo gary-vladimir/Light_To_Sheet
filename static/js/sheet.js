@@ -1,0 +1,401 @@
+// The score: MusicXML engraved by OpenSheetMusicDisplay, with a playhead that
+// follows playback and bars you can click to jump to. Every notehead knows
+// which detected note it stands for, so notes can be pointed at (their name
+// appears) and corrected one by one.
+
+import { clamp } from "./util.js";
+
+const OSMD_URL = "https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.9.0/build/opensheetmusicdisplay.min.js";
+let osmdLoading = null;
+
+function loadOsmd() {
+  if (window.opensheetmusicdisplay) return Promise.resolve();
+  if (!osmdLoading) {
+    osmdLoading = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = OSMD_URL;
+      script.onload = resolve;
+      script.onerror = () => { osmdLoading = null; reject(new Error("notation renderer unavailable")); };
+      document.head.appendChild(script);
+    });
+  }
+  return osmdLoading;
+}
+
+// On paper the hands keep their colours, darkened to read on cream.
+const MARK_COLOR = { L: "#1466b8", R: "#c4560d", removed: "#b9b3a4" };
+
+export class SheetView {
+  /**
+   * @param els { host, paper, wrap, status, playhead, barCursor, ring }
+   * @param on  { seek(time), pick(head) -> handled?, hover(head | null) }
+   *            A head is { id, staff, midi, tied, el, x, y, w, h }: one notehead
+   *            on the page and the id of the note it was written from.
+   */
+  constructor(els, on) {
+    this.els = els;
+    this.on = on;
+    this.heads = new Map();        // "bar|staff|tick|midi" -> [note id, tied]
+    this.marks = new Map();        // note id -> "L" | "R" | "removed": heads to tint
+    this.hovered = null;
+    this.osmd = null;
+    this.xml = "";
+    this.measureTimes = [];
+    this.barLength = 1;            // in whole notes
+    this.bars = [];                // [{x, y, w, h, anchors: [[rel, x], ...]}]
+    this.current = -1;
+    this._generation = 0;
+    this._paged = false;           // laid out as pages for printing
+
+    els.paper.addEventListener("click", (e) => this._click(e));
+    els.paper.addEventListener("pointermove", (e) => this._hover(e));
+    els.paper.addEventListener("pointerleave", () => this._setHovered(null));
+    window.addEventListener("beforeprint", () => this._toPages());
+    window.addEventListener("afterprint", () => this._fromPages());
+    let width = els.wrap.clientWidth;
+    new ResizeObserver(() => {
+      const next = els.wrap.clientWidth;
+      if (!this.osmd || Math.abs(next - width) < 24 || !next) return;
+      width = next;
+      clearTimeout(this._resizeTimer);
+      this._resizeTimer = setTimeout(() => this._render(), 250);
+    }).observe(els.wrap);
+  }
+
+  /**
+   * Engrave a score. music.measure_times[i] is when bar i starts, in seconds;
+   * music.noteheads says which note each head stands for. With keepPlace the
+   * page stays scrolled where it was (a correction should not lose your spot).
+   */
+  async show(xml, music, { keepPlace = false } = {}) {
+    const generation = ++this._generation;
+    const scrollTop = keepPlace ? this.els.wrap.scrollTop : 0;
+    this.xml = xml;
+    this.heads = new Map();
+    for (const [id, bar, staff, tick, midi, tied] of music.noteheads || []) {
+      this.heads.set(`${bar}|${staff}|${tick}|${midi}`, [id, tied]);
+    }
+    this._setHovered(null);
+    this.measureTimes = music.measure_times || [];
+    const [num, den] = music.time_signature || [4, 4];
+    this.barLength = num / den;
+    this._status("Engraving…");
+    this.els.playhead.hidden = true;
+    this.els.barCursor.hidden = true;
+    try {
+      await loadOsmd();
+      if (generation !== this._generation) return;
+      if (!this.osmd) {
+        this.osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(this.els.host, {
+          backend: "svg",
+          autoResize: false,
+          autoBeam: false,
+          drawTitle: true,
+          drawSubtitle: false,
+          drawComposer: false,
+          drawLyricist: false,
+          drawPartNames: false,
+          drawMeasureNumbers: true,
+          drawingParameters: "compacttight",
+          pageFormat: "Endless",
+        });
+      }
+      await this.osmd.load(xml);
+      if (generation !== this._generation) return;
+      // Yield once so "Engraving…" paints before the (synchronous) layout.
+      await new Promise((r) => setTimeout(r, 30));
+      this._render();
+      this.els.wrap.scrollTop = scrollTop;
+    } catch (err) {
+      console.error(err);
+      if (generation !== this._generation) return;
+      this._status(
+        "The score couldn't be drawn here. Download the MusicXML file and open it in MuseScore or any notation app.",
+        true);
+    }
+  }
+
+  clear() {
+    this._generation++;
+    this.bars = [];
+    this.heads = new Map();
+    this._setHovered(null);
+    this.els.host.innerHTML = "";
+    this.osmd = null;
+    this._status("");
+  }
+
+  _status(text, isError = false) {
+    this.els.status.textContent = text;
+    this.els.status.hidden = !text;
+    this.els.status.classList.toggle("error", isError);
+  }
+
+  _render() {
+    const width = this.els.host.clientWidth || 800;
+    this.osmd.zoom = clamp(width / 1050, 0.5, 1.0);
+    this.osmd.render();
+    this._status("");
+    this._measure();
+    this.current = -1;
+  }
+
+  /** Read back where every bar and every note column ended up. */
+  _measure() {
+    this.bars = [];
+    try {
+      const unit = 10 * this.osmd.zoom;
+      // Where the drawing sits inside the paper (the overlays' coordinate space).
+      const svg = this.els.host.querySelector("svg");
+      const paperBox = this.els.paper.getBoundingClientRect();
+      const svgBox = (svg || this.els.host).getBoundingClientRect();
+      const offX = svgBox.left - paperBox.left;
+      const offY = svgBox.top - paperBox.top;
+      const list = this.osmd.GraphicSheet.MeasureList;
+      for (let i = 0; i < list.length; i++) {
+        const staves = list[i].filter(Boolean);
+        if (!staves.length) { this.bars.push(null); continue; }
+        const box = staves[0].PositionAndShape;
+        const x = box.AbsolutePosition.x * unit + offX;
+        const w = box.Size.width * unit;
+        const tops = staves.map((s) => s.ParentStaffLine.PositionAndShape.AbsolutePosition.y);
+        const y = Math.min(...tops) * unit + offY;
+        const h = (Math.max(...tops) - Math.min(...tops) + 4) * unit;
+        const anchors = [];
+        for (const staff of staves) {
+          for (const entry of staff.staffEntries || []) {
+            const rel = entry.relInMeasureTimestamp ? entry.relInMeasureTimestamp.RealValue : null;
+            if (rel == null) continue;
+            anchors.push([rel, entry.PositionAndShape.AbsolutePosition.x * unit + offX]);
+          }
+        }
+        anchors.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        // one x per timestamp, plus the bar's right edge at its full length
+        const unique = [];
+        for (const a of anchors) {
+          if (!unique.length || a[0] - unique[unique.length - 1][0] > 1e-6) unique.push(a);
+        }
+        if (!unique.length || unique[0][0] > 1e-6) unique.unshift([0, x + Math.min(12, w * 0.1)]);
+        unique.push([this.barLength, x + w]);
+        this.bars.push({ x, y, w, h, anchors: unique, heads: this._headsOf(list[i], i, paperBox) });
+      }
+    } catch (err) {
+      console.warn("Could not read the score layout; the playhead is off.", err);
+      this.bars = [];
+    }
+    this._applyMarks();
+  }
+
+  /** The noteheads drawn in one bar, each tied to the note it stands for. */
+  _headsOf(staves, barIndex, paperBox) {
+    const found = [];
+    staves.forEach((staff, staffIndex) => {
+      if (!staff) return;
+      for (const entry of staff.staffEntries || []) {
+        const rel = entry.relInMeasureTimestamp ? entry.relInMeasureTimestamp.RealValue : null;
+        if (rel == null) continue;
+        const tick = Math.round(rel * 48);             // 12 ticks to the quarter, as the engine counts
+        for (const voice of entry.graphicalVoiceEntries || []) {
+          const sounding = (voice.notes || []).filter((n) => n.sourceNote && !n.sourceNote.isRest());
+          if (!sounding.length) continue;
+          const group = sounding[0].getSVGGElement ? sounding[0].getSVGGElement() : null;
+          if (!group) continue;
+          // A chord is one group holding a head per note. Pair them by
+          // height: the lowest head on the page is the lowest pitch.
+          const drawn = [...group.querySelectorAll(".vf-notehead")]
+            .map((el) => [el, el.getBoundingClientRect()])
+            .sort((a, b) => b[1].top - a[1].top);
+          const pitches = sounding.map((n) => n.sourceNote.halfTone + 12).sort((a, b) => a - b);
+          if (drawn.length !== pitches.length) continue;
+          pitches.forEach((midi, k) => {
+            const known = this.heads.get(`${barIndex}|${staffIndex + 1}|${tick}|${midi}`);
+            if (!known) return;
+            const [el, box] = drawn[k];
+            found.push({
+              id: known[0], tied: Boolean(known[1]), staff: staffIndex + 1, midi, el,
+              x: box.left - paperBox.left, y: box.top - paperBox.top, w: box.width, h: box.height,
+            });
+          });
+        }
+      }
+    });
+    return found;
+  }
+
+  // ---- pointing at notes ------------------------------------------------
+  /** The notehead at a point of the paper (CSS pixels), or null. */
+  headAt(x, y) {
+    let best = null, bestDistance = Infinity;
+    for (const bar of this.bars) {
+      // Heads on ledger lines sit well outside the staves, so look generously.
+      if (!bar || x < bar.x - 6 || x > bar.x + bar.w + 6 || y < bar.y - 90 || y > bar.y + bar.h + 90) continue;
+      for (const head of bar.heads) {
+        if (x < head.x - 3 || x > head.x + head.w + 3 || y < head.y - 3 || y > head.y + head.h + 3) continue;
+        const distance = Math.hypot(x - (head.x + head.w / 2), y - (head.y + head.h / 2));
+        if (distance < bestDistance) { best = head; bestDistance = distance; }
+      }
+    }
+    return best;
+  }
+
+  _point(e) {
+    const rect = this.els.paper.getBoundingClientRect();
+    return [e.clientX - rect.left, e.clientY - rect.top];
+  }
+
+  _hover(e) {
+    if (e.pointerType && e.pointerType !== "mouse") return;      // a finger has no hover
+    this._setHovered(this.headAt(...this._point(e)));
+  }
+
+  _setHovered(head) {
+    if (head === this.hovered) return;
+    this.hovered = head;
+    const ring = this.els.ring;
+    if (ring) {
+      ring.hidden = !head;
+      if (head) {
+        ring.style.transform = `translate(${head.x - 4}px, ${head.y - 4}px)`;
+        ring.style.width = `${head.w + 8}px`;
+        ring.style.height = `${head.h + 8}px`;
+      }
+    }
+    this.els.paper.classList.toggle("on-note", Boolean(head));
+    if (this.on.hover) this.on.hover(head);
+  }
+
+  /** Tint the heads of some notes: { id -> "L" | "R" | "removed" }. */
+  setMarks(marks) {
+    this.marks = marks;
+    this._applyMarks();
+  }
+
+  _applyMarks() {
+    for (const bar of this.bars) {
+      if (!bar) continue;
+      for (const head of bar.heads) {
+        const color = MARK_COLOR[this.marks.get(head.id)] || "";
+        if ((head.el.dataset.tint || "") === color) continue;
+        head.el.dataset.tint = color;
+        for (const shape of head.el.querySelectorAll("path")) {
+          shape.style.fill = color;
+          shape.style.stroke = color;
+        }
+      }
+    }
+  }
+
+  _barAt(time) {
+    const times = this.measureTimes;
+    if (!times.length || time < times[0]) return [-1, 0];
+    let lo = 0, hi = times.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (times[mid] <= time) lo = mid; else hi = mid - 1;
+    }
+    const next = times[lo + 1] ?? times[lo] + 1;
+    return [lo, clamp((time - times[lo]) / (next - times[lo]), 0, 1)];
+  }
+
+  /** Move the playhead to a time; scrolls the page along while playing. */
+  setTime(time, follow) {
+    const [index, fraction] = this._barAt(time);
+    const bar = this.bars[index];
+    const { playhead, barCursor, wrap } = this.els;
+    if (!bar) {
+      playhead.hidden = true;
+      barCursor.hidden = true;
+      return;
+    }
+    const rel = fraction * this.barLength;
+    const a = bar.anchors;
+    let k = 0;
+    while (k < a.length - 2 && a[k + 1][0] <= rel) k++;
+    const span = a[k + 1][0] - a[k][0];
+    const x = a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0);
+
+    playhead.hidden = false;
+    playhead.style.transform = `translate(${x}px, ${bar.y - 8}px)`;
+    playhead.style.height = `${bar.h + 16}px`;
+    if (index !== this.current) {
+      this.current = index;
+      barCursor.hidden = false;
+      barCursor.style.transform = `translate(${bar.x}px, ${bar.y - 8}px)`;
+      barCursor.style.width = `${bar.w}px`;
+      barCursor.style.height = `${bar.h + 16}px`;
+      if (follow) {
+        const top = bar.y + this.els.paper.offsetTop;      // paper -> scroll container
+        const visibleTop = wrap.scrollTop, visibleBottom = visibleTop + wrap.clientHeight;
+        if (top < visibleTop + 20 || top + bar.h + 40 > visibleBottom) {
+          wrap.scrollTo({ top: Math.max(top - 60, 0), behavior: "smooth" });
+        }
+      }
+    }
+  }
+
+  _click(e) {
+    if (!this.bars.length) return;
+    const [x, y] = this._point(e);
+    const head = this.headAt(x, y);
+    if (head && this.on.pick && this.on.pick(head)) return;      // a correction, not a jump
+    for (let i = 0; i < this.bars.length; i++) {
+      const bar = this.bars[i];
+      if (!bar || x < bar.x || x > bar.x + bar.w || y < bar.y - 10 || y > bar.y + bar.h + 10) continue;
+      const a = bar.anchors;
+      let k = 0;
+      while (k < a.length - 2 && a[k + 1][1] <= x) k++;
+      const span = a[k + 1][1] - a[k][1];
+      const rel = a[k][0] + (span > 0 ? clamp((x - a[k][1]) / span, 0, 1) * (a[k + 1][0] - a[k][0]) : 0);
+      const start = this.measureTimes[i];
+      const end = this.measureTimes[i + 1] ?? start;
+      this.on.seek(start + (rel / this.barLength) * (end - start));
+      return;
+    }
+  }
+
+  // ---- printing --------------------------------------------------------
+  // On screen the score is one endless strip; on paper it is A4 pages. The
+  // switch hangs on the browser's own print events, so it also happens when
+  // someone presses Ctrl/Cmd+P instead of the button, and the strip only
+  // comes back once the browser has finished with the pages.
+  _toPages() {
+    if (!this.osmd || this._paged) return;
+    this._paged = true;
+    // The pages are laid out to the width of the score's container, which
+    // may be narrow or (on a phone showing the piano roll) not displayed at
+    // all. This class shows it at the width of an A4 sheet meanwhile.
+    document.documentElement.classList.add("printing");
+    try {
+      this.osmd.setPageFormat("A4_P");
+      this.osmd.zoom = 1.0;
+      this.osmd.render();
+      this.els.playhead.hidden = true;
+      this.els.barCursor.hidden = true;
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  _fromPages() {
+    if (!this.osmd || !this._paged) return;
+    this._paged = false;
+    document.documentElement.classList.remove("printing");
+    try {
+      this.osmd.setPageFormat("Endless");
+      this._render();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  /** Print the score (or save it as a PDF from the print dialog). */
+  async print() {
+    if (!this.osmd) return;
+    this._status("Preparing pages…");
+    await new Promise((r) => setTimeout(r, 30));        // let the message paint
+    this._toPages();
+    this._status("");
+    await new Promise((r) => setTimeout(r, 60));
+    window.print();
+  }
+}

@@ -8,10 +8,6 @@ env/
 __pycache__
 *.pyc
 downloaded_videos/
-preview_frames/
-output.txt
-piano.csv
-sheet_music.txt
 *.md
 *.tmp
 *.temp
@@ -19,6 +15,12 @@ sheet_music.txt
 .vscode
 .idea
 main.py
+tests/
+tools/
+.github/
+docs/
+requirements-dev.txt
+.pytest_cache
 download_proxy.py
 cookies.txt
 firebaseConfig.js
