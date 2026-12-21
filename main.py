@@ -5,6 +5,7 @@ Light to Sheet — command line.
     python main.py video.mp4
     python main.py "https://youtu.be/…" -o out/ --from 0:12 --to 2:40
     python main.py video.mp4 --time 3/4 --bpm 104 --transpose -12
+    python main.py cropped.mp4 --keys C3-C6 --edges 2,97.5 --tilt -1.5
 
 Writes sheet.musicxml, song.mid, transcription.json and two pictures of what
 the decoder saw (roll.jpg, keyboard.jpg) into the output folder.
@@ -19,8 +20,11 @@ import shutil
 import sys
 import tempfile
 
+from src.inspection import inspect_video
+from src.keyboard import Alignment
 from src.pipeline import TIME_SIGNATURES, Settings, TranscriptionError, transcribe
-from src.video import parse_timecode
+from src.pitch import midi_of
+from src.video import VideoError, parse_timecode
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -45,6 +49,17 @@ def _parser() -> argparse.ArgumentParser:
     music.add_argument("--split", type=int, metavar="MIDI",
                        help="put notes below this MIDI note (60 = middle C) in the left hand")
 
+    music.add_argument("--no-chords", action="store_true", help="leave out the chord names above the staff")
+
+    place = p.add_argument_group("where the keyboard is (whatever is left out is looked for)")
+    place.add_argument("--keys", metavar="LOW-HIGH", help="the first and last white key in view, e.g. C2-C7")
+    place.add_argument("--edges", metavar="LEFT,RIGHT",
+                       help="where those keys begin and end, in percent of the picture's width, e.g. 2,97.5")
+    place.add_argument("--land", type=float, metavar="PERCENT",
+                       help="where the notes land, in percent of the picture's height from the top")
+    place.add_argument("--tilt", type=float, metavar="DEGREES",
+                       help="turn the picture this much clockwise to level the keyboard")
+
     p.add_argument("--no-images", action="store_true", help="skip roll.jpg and keyboard.jpg")
     p.add_argument("-q", "--quiet", action="store_true", help="only print errors")
     return p
@@ -52,6 +67,34 @@ def _parser() -> argparse.ArgumentParser:
 
 def _safe_name(text: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text).strip(" .")[:100] or "transcription"
+
+
+def _alignment(args: argparse.Namespace, path: str) -> Alignment | None:
+    """The keyboard as given on the command line, completed with what is found in the video."""
+    if args.keys is None and args.edges is None and args.land is None and args.tilt is None:
+        return None
+    try:
+        found = inspect_video(path, args.tilt)[0]["found"]
+    except VideoError as e:
+        raise ValueError(str(e)) from None
+    place = dict(found["alignment"]) if found else {"tilt": args.tilt or 0.0}
+    if args.keys is not None:
+        ends = [midi_of(name) for name in args.keys.split("-")] if args.keys.count("-") == 1 else [None]
+        if None in ends:
+            raise ValueError("--keys needs two white keys, e.g. C2-C7")
+        place.update(low=ends[0], high=ends[1], octave_known=True)
+    if args.edges is not None:
+        try:
+            left, right = (float(x) / 100 for x in args.edges.split(","))
+        except ValueError:
+            raise ValueError("--edges needs two numbers, e.g. 2,97.5") from None
+        place.update(x_left=left, x_right=right)
+    if args.land is not None:
+        place["y_top"] = args.land / 100
+    missing = [flag for flag, name in (("--keys", "low"), ("--edges", "x_left"), ("--land", "y_top")) if name not in place]
+    if missing:
+        raise ValueError(f"The keyboard wasn't recognised by itself; please also give {' and '.join(missing)}")
+    return Alignment.from_dict(place)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -82,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         settings = Settings.from_dict({
             "bpm": args.bpm, "time_signature": args.time, "downbeat_shift": args.shift,
             "key_fifths": args.key, "transpose": args.transpose, "split_point": args.split,
+            "chord_names": not args.no_chords,
         })
         start, end = parse_timecode(args.start), parse_timecode(args.end)
 
@@ -111,8 +155,10 @@ def main(argv: list[str] | None = None) -> int:
 
         title = title or "Untitled"
         say(f"Transcribing “{title}”")
+        alignment = _alignment(args, path)
         result = transcribe(path, title=title, settings=settings, trim_start=start, trim_end=end,
-                            source=source, progress=progress, images=not args.no_images)
+                            source=source, progress=progress, images=not args.no_images,
+                            alignment=alignment)
 
         out = args.out or _safe_name(title)
         written = result.save(out)
@@ -121,7 +167,8 @@ def main(argv: list[str] | None = None) -> int:
         say("")
         say(f"{summary['notes']} notes ({summary['left_hand']} left hand, {summary['right_hand']} right hand), "
             f"{summary['lowest']} to {summary['highest']}")
-        say(f"{music['time_signature_name']} at {music['bpm']:.0f} BPM in {music['key']['name']}, "
+        keys = [k["name"] + (f" from bar {k['bar'] + 1}" if k["bar"] else "") for k in music["keys"]]
+        say(f"{music['time_signature_name']} at {music['bpm']:.0f} BPM in {', then '.join(keys)}, "
             f"{music['measures']} bars")
         for alt in music.get("alternatives") or []:
             say(f"also fits: {alt['time_signature']} at {alt['bpm']:.0f} BPM "

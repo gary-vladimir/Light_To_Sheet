@@ -25,9 +25,12 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import Callable
 
+import numpy as np
+
 from .hands import Track, assign_hands
-from .harmony import Key, detect_key, key_from_fifths
-from .keyboard import KeyboardNotFound
+from .harmony import Key, detect_key, key_from_fifths, key_regions
+from .keyboard import Alignment, KeyboardNotFound, alignment_of
+from .listen import find_octave, follow_notes, load_audio
 from .midi import notes_to_midi
 from .musicxml import score_to_musicxml
 from .notes import Note, detect_notes
@@ -39,7 +42,7 @@ from .score import Score, build_score
 from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoError, VideoInfo, probe
 
-FORMAT_VERSION = 5
+FORMAT_VERSION = 6
 MAX_DURATION_SECONDS = 30 * 60
 
 #: Files written for every transcription, in the order the UI lists them.
@@ -79,6 +82,7 @@ class Settings:
     key_minor: bool | None = None
     transpose: int = 0                       # semitones (wrong-octave fix: ±12)
     split_point: int | None = None           # MIDI note: below = left hand
+    chord_names: bool = True                 # write chord names above the staff
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "Settings":
@@ -110,6 +114,7 @@ class Settings:
             key_minor=None if minor in (None, "", "auto") else bool(minor),
             transpose=number("transpose", -48, 48, int) or 0,
             split_point=number("split_point", 21, 108, int),
+            chord_names=data.get("chord_names") not in (False, 0, "false", "0"),
         )
 
     def to_dict(self) -> dict:
@@ -192,14 +197,20 @@ def decode_video(
     trim_start: float | None = None,
     trim_end: float | None = None,
     progress: ProgressFn = _noop,
+    alignment: Alignment | None = None,
 ) -> Decoded:
-    """Run the vision stages and return raw notes (hands not yet assigned)."""
+    """Run the vision stages and return raw notes (hands not yet assigned).
+
+    ``alignment`` places the keyboard by hand; without it, it is looked for.
+    """
     t0 = time.time()
     progress("probe", 0.0, "Opening the video")
     try:
         info = probe(path)
     except VideoError as e:
         raise TranscriptionError(str(e), "bad_video") from e
+    if alignment is not None:
+        info = replace(info, tilt=alignment.tilt)
 
     start = max(0.0, trim_start or 0.0)
     end = info.duration if trim_end is None else min(trim_end, info.duration)
@@ -215,20 +226,29 @@ def decode_video(
 
     progress("survey", 0.0, "Looking for the keyboard")
     try:
-        survey = survey_video(info, start=start, duration=duration)
+        survey = _survey(info, start, end, alignment)
     except KeyboardNotFound as e:
         raise TranscriptionError(str(e), "no_keyboard") from e
     except NoFallingNotes as e:
         raise TranscriptionError(str(e), "no_notes") from e
     except VideoError as e:
         raise TranscriptionError(str(e), "bad_video") from e
+    info = replace(info, tilt=survey.tilt)              # every later read is straightened alike
     progress("survey", 1.0, f"Found {survey.layout.describe()}")
+
+    # When only a part is chosen, read a little beyond both of its ends: every
+    # note is then seen crossing the scan line, not pieced together from one
+    # frame, and the last ones are seen whole. What starts outside the part is
+    # left out again below.
+    lead = max(survey.layout.y_top - survey.scan_y, 0) / survey.speed
+    read_from = max(0.0, start - lead - 0.8) if start > 0 else 0.0
+    read_for = min(end + 1.0, info.duration) - read_from
 
     def on_roll(fraction: float) -> None:
         progress("roll", fraction, "Reading the falling notes")
 
     try:
-        roll = build_roll(info, survey, start=start, duration=duration, progress=on_roll)
+        roll = build_roll(info, survey, start=read_from, duration=read_for, progress=on_roll)
 
         # Self-check. The roll was stitched assuming a scroll speed; the two
         # scan lines tell us what the speed really was. If the assumption was
@@ -247,13 +267,35 @@ def decode_video(
             survey = replace(survey, speed=survey.speed * roll.confirm_shift / true_shift)
             speed_corrected = True
             progress("roll", 0.0, "Re-reading at the measured scroll speed")
-            roll = build_roll(info, survey, start=start, duration=duration, progress=on_roll)
+            roll = build_roll(info, survey, start=read_from, duration=read_for, progress=on_roll)
     except VideoError as e:
         raise TranscriptionError(str(e), "bad_video") from e
 
     progress("notes", 0.0, "Separating notes")
-    notes, stats = detect_notes(roll, survey.layout)
+    notes, stats, roll = detect_notes(roll, survey.layout)
     stats["speed_corrected"] = speed_corrected
+    if start > 0:
+        notes = [n for n in notes if n.start >= start - 0.05]
+    if end < info.duration:
+        notes = [n for n in notes if n.start < end - 0.05]
+    if notes:
+        progress("notes", 0.5, "Listening to the piano")
+        samples = load_audio(info, read_from, read_for)
+        if samples is not None:
+            if survey.layout.octave_source == "guessed":
+                hearing = _hear_octave(samples, survey, notes, read_from)
+                if hearing is None and info.duration - duration > 5:
+                    # Too little to go by in this part. It is the same keyboard
+                    # in the rest of the video, so listen around it as well.
+                    progress("notes", 0.7, "Listening for the octave")
+                    hearing = _hear_octave_around(info, survey, start, end)
+                if hearing is not None:
+                    stats["octave"] = {"shift": hearing.shift, "confidence": hearing.confidence,
+                                       "notes": hearing.notes}
+                    for n in notes:
+                        n.midi += hearing.shift
+                    survey = replace(survey, layout=survey.layout.moved_by_octaves(hearing.shift // 12, "heard"))
+            stats["sound"] = follow_notes(samples, notes, read_from)
     stats["seconds"] = round(time.time() - t0, 2)
     progress("notes", 1.0, f"{len(notes)} notes")
 
@@ -266,6 +308,51 @@ def decode_video(
                    start=start, duration=duration)
 
 
+_ENOUGH = 30.0          # seconds of video that show the scene behind the notes reliably
+
+
+def _survey(info: VideoInfo, start: float, end: float, alignment: Alignment | None) -> Survey:
+    """Survey the chosen part, or more of the video around it when it is short.
+
+    In a few seconds of music some lanes are busy almost all the time, and the
+    notes in them would pass for the background. Around it the same scene is
+    seen without them; should it be another scene, the part has to do.
+    """
+    missing = _ENOUGH - (end - start)
+    if missing > 0 and (start > 0 or end < info.duration):
+        first = max(0.0, min(start - missing / 2, info.duration - _ENOUGH))
+        last = min(info.duration, first + _ENOUGH)
+        try:
+            return survey_video(info, start=first, duration=last - first, alignment=alignment)
+        except (KeyboardNotFound, NoFallingNotes):
+            pass
+    return survey_video(info, start=start, duration=end - start, alignment=alignment)
+
+
+def _hear_octave(samples, survey: Survey, notes: list[Note], start: float):
+    """The octave of a keyboard shown only in part, from the sound; None when it does not say."""
+    hearing = find_octave(samples, notes, start)
+    layout = survey.layout
+    if (hearing is None or hearing.confidence < 0.15 or hearing.shares[hearing.shift] < 0.4
+            or layout.midi_low + hearing.shift < 12 or layout.midi_high + hearing.shift > 120):
+        return None
+    return hearing
+
+
+_AROUND = 90.0          # seconds listened to on each side of a part that is too short to tell
+
+
+def _hear_octave_around(info: VideoInfo, survey: Survey, start: float, end: float):
+    """The octave, judged from what is played before and after the chosen part too."""
+    first, last = max(0.0, start - _AROUND), min(info.duration, end + _AROUND)
+    try:
+        notes = detect_notes(build_roll(info, survey, start=first, duration=last - first), survey.layout)[0]
+    except (VideoError, RuntimeError):
+        return None
+    samples = load_audio(info, first, last - first)
+    return _hear_octave(samples, survey, notes, first) if samples is not None and notes else None
+
+
 # ---------------------------------------------------------------------------
 # Music
 # ---------------------------------------------------------------------------
@@ -276,8 +363,9 @@ class Interpretation:
     tracks: list[Track]
     hands_method: str            # "colour" | "pitch" | "fixed"
     meter: Meter
-    key: Key
+    key: Key                     # the signature the piece opens with
     score: Score
+    keys: list = field(default_factory=list)        # (first bar, key), one per signature
     #: For notes whose hand was set by hand: the hand the engine had chosen.
     auto_hands: dict = field(default_factory=dict)
 
@@ -285,8 +373,10 @@ class Interpretation:
         """The notes as the document stores them, each with its written name."""
         accidental = {1: "♯", -1: "♭", 0: "", 2: "𝄪", -2: "𝄫"}
         out = []
-        for n in self.notes:
-            step, alter, octave = self.key.spell(n.midi)
+        bars = _bars_of(self.notes, self.meter)
+        for n, bar in zip(self.notes, bars):
+            key = next((k for first, k in reversed(self.keys) if bar >= first), self.key)
+            step, alter, octave = key.spell(n.midi)
             entry = {**n.to_dict(), "name": f"{step}{accidental[alter]}{octave}"}
             if n.id in self.auto_hands:
                 entry["auto_hand"] = self.auto_hands[n.id]
@@ -302,6 +392,8 @@ class Interpretation:
             "compound": self.meter.compound,
             "beats_per_bar": self.meter.beats_per_bar,
             "key": self.key.to_dict(),
+            # Every key signature on the page, with the bar (from 0) it begins in.
+            "keys": [{"bar": bar, **key.to_dict()} for bar, key in self.keys],
             "hands_method": self.hands_method,
             "tempo_confidence": self.meter.confidence,
             "alternatives": self.meter.alternatives,
@@ -312,6 +404,12 @@ class Interpretation:
             "noteheads": self.score.noteheads(),
             "beats": [round(float(b), 4) for b in self.meter.beats[self.meter.downbeat:]],
         }
+
+
+def _bars_of(notes: list[Note], meter: Meter) -> np.ndarray:
+    """The bar (from 0) each note is written in."""
+    beat = np.asarray(meter.position(np.array([n.start for n in notes]))) - meter.downbeat
+    return np.maximum(np.floor((beat + 0.15) / meter.beats_per_bar).astype(int), 0)
 
 
 def interpret(raw_notes: list[Note], settings: Settings | None = None, title: str = "Untitled",
@@ -342,16 +440,23 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
     meter = analyse_meter(notes, bpm=settings.bpm, beats_per_bar=beats_per_bar,
                           compound=compound, downbeat_shift=settings.downbeat_shift)
 
-    key = detect_key(notes)
+    bars = _bars_of(notes, meter)
+    keys = key_regions(notes, bars, int(bars.max()) + 1)
+    key = keys[0][1]
+    if settings.key_fifths is not None or settings.key_minor is not None:
+        key = detect_key(notes)
+        keys = []
     if settings.key_fifths is not None:
         minor = key.minor if settings.key_minor is None else settings.key_minor
         key = key_from_fifths(settings.key_fifths, minor)
     elif settings.key_minor is not None and settings.key_minor != key.minor:
         key = Key(key.fifths, settings.key_minor, key.confidence)
 
-    score = build_score(notes, meter, key, title=title)
+    keys = keys or [(0, key)]
+
+    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names)
     return Interpretation(notes=notes, tracks=tracks, hands_method=method,
-                          meter=meter, key=key, score=score, auto_hands=auto_hands)
+                          meter=meter, key=key, score=score, keys=keys, auto_hands=auto_hands)
 
 
 # ---------------------------------------------------------------------------
@@ -408,8 +513,8 @@ def _warnings(decoded: Decoded, music: Interpretation) -> list[str]:
     layout = decoded.survey.layout
     if layout.octave_inferred:
         out.append(
-            f"The video shows only part of a keyboard ({layout.describe()}), so the octave "
-            "is a best guess. If everything sounds too high or low, shift it by an octave."
+            f"The video shows only part of a keyboard ({layout.describe()}), and the "
+            "sound didn't settle which octave it is in. If everything sounds too high or low, shift it by an octave."
         )
     if decoded.info.height < 480:
         out.append(
@@ -449,10 +554,11 @@ def transcribe(
     source: dict | None = None,
     progress: ProgressFn = _noop,
     images: bool = True,
+    alignment: Alignment | None = None,
 ) -> Transcription:
     """Video file in, complete transcription out."""
     settings = settings or Settings()
-    decoded = decode_video(path, trim_start, trim_end, progress)
+    decoded = decode_video(path, trim_start, trim_end, progress, alignment)
 
     progress("music", 0.0, "Finding the beat and the key")
     music = interpret(decoded.notes, settings, title)
@@ -488,6 +594,9 @@ def transcribe(
             "end": round(decoded.start + decoded.duration, 3),
         },
         "keyboard": decoded.survey.layout.to_dict(),
+        # Where the keyboard was: as placed by hand, or as found.
+        "alignment": (alignment or alignment_of(decoded.survey.layout, decoded.survey.tilt)).to_dict(),
+        "aligned_by_hand": alignment is not None,
         "engine": {
             "scroll_speed": round(decoded.survey.speed, 2),
             "scroll_confidence": round(decoded.survey.speed_confidence, 3),
@@ -511,7 +620,7 @@ def transcribe(
         title=title,
         document=document,
         musicxml=score_to_musicxml(music.score),
-        midi=notes_to_midi(music.notes, music.meter, music.key, title),
+        midi=notes_to_midi(music.notes, music.meter, music.key, title, music.keys),
         roll_jpeg=roll_jpeg,
         keyboard_jpeg=keyboard_jpeg,
     )
@@ -527,7 +636,8 @@ def notes_from_document(document: dict) -> list[Note]:
             return 255, 255, 255
 
     return [
-        Note(midi=int(d["midi"]), start=float(d["start"]), end=float(d["end"]), color=rgb(d.get("color")))
+        Note(midi=int(d["midi"]), start=float(d["start"]), end=float(d["end"]), color=rgb(d.get("color")),
+             velocity=int(d.get("velocity", 80)), ring=float(d.get("ring", 0.0)))
         for d in document.get("detected", [])
     ]
 
@@ -562,7 +672,7 @@ def reinterpret(document: dict, settings: Settings | None = None, title: str | N
         title=title,
         document=updated,
         musicxml=score_to_musicxml(music.score),
-        midi=notes_to_midi(music.notes, music.meter, music.key, title),
+        midi=notes_to_midi(music.notes, music.meter, music.key, title, music.keys),
     )
 
 

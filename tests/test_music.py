@@ -95,11 +95,14 @@ def test_every_bar_adds_up(song):
     _, measures = _measures(xml)
     assert len(measures) == len(score.measures)
     for measure in measures:
-        totals = {"1": 0, "2": 0}
-        for note in measure.findall("note"):
-            if note.find("chord") is None:
-                totals[note.find("staff").text] += int(note.find("duration").text)
-        assert totals == {"1": score.measure_ticks, "2": score.measure_ticks}
+        # Every voice that is written fills its bar (a second one with blanks).
+        totals = {"1": 0, "5": 0}
+        for part in measure:
+            if part.tag in ("note", "forward") and part.find("chord") is None:
+                voice = part.find("voice").text
+                totals[voice] = totals.get(voice, 0) + int(part.find("duration").text)
+        assert set(totals) <= {"1", "2", "5", "6"}
+        assert set(totals.values()) == {score.measure_ticks}
 
 
 def test_score_keeps_every_pitch():
@@ -471,3 +474,151 @@ def test_very_high_passages_get_an_octave_line():
     # The file keeps the pitches as they sound; only the printing moves.
     octaves = [int(n.find("pitch/octave").text) for n in measures[1].findall("note") if n.find("pitch") is not None]
     assert max(octaves) == 7
+
+
+# ---------------------------------------------------------------------------
+# What a pianist would expect to read
+# ---------------------------------------------------------------------------
+
+def _n(midi, start, end, hand="R", **more):
+    from src.notes import Note
+    return Note(midi=midi, start=start, end=end, hand=hand, **more)
+
+
+def _score(notes, bars=4, key=Key(0, False), **more):
+    return build_score(notes, _steady_meter(bars=bars), key, **more)
+
+
+def test_a_held_note_and_a_moving_line_are_two_voices():
+    # A whole-note melody over quarters in the same hand, twice.
+    notes = []
+    for bar in range(2):
+        t = 1.0 + 2.0 * bar
+        notes.append(_n(79, t, t + 1.95))
+        notes += [_n(m, t + 0.5 * i, t + 0.5 * i + 0.45) for i, m in enumerate((64, 67, 72, 67))]
+    score = _score(notes, bars=2)
+    first = _measures(score_to_musicxml(score))[1][0]
+    voices = {}
+    for note in first.iter("note"):
+        if note.find("pitch") is not None and note.findtext("staff") == "1":
+            voices.setdefault(note.findtext("voice"), []).append(note.findtext("type"))
+    assert len(voices) == 2
+    assert sorted(voices.values(), key=len) == [["whole"], ["quarter"] * 4]
+    assert "<accidental>" not in score_to_musicxml(score)
+
+
+def test_a_rolled_chord_is_one_chord():
+    from src.rhythm import rolled_chords
+
+    notes = []
+    for bar in range(4):
+        t = 1.0 + 2.0 * bar
+        notes += [_n(m, t + 0.05 * i, t + 1.9) for i, m in enumerate((60, 64, 67, 72))]
+    assert [len(group) for group in rolled_chords(notes)] == [4] * 4
+    score = _score(notes)
+    xml = score_to_musicxml(score)
+    assert xml.count("<arpeggiate") >= 4
+    chords = [s for s in _symbols(score, 1) if s.pitches]
+    assert all(len(s.pitches) == 4 for s in chords)
+    # A quick scale is no chord, however quick.
+    scale = [_n(60 + 2 * i, 1.0 + 0.11 * i, 1.1 + 0.11 * i) for i in range(6)]
+    assert rolled_chords(scale) == []
+
+
+def test_a_change_of_key_is_written_where_it_happens():
+    def tune(root, start, bars):
+        out = []
+        for bar in range(bars):
+            t = start + 2.0 * bar
+            for i, step in enumerate(((0, 4, 7, 11), (5, 9, 12, 9), (7, 11, 14, 17), (12, 7, 4, 0))[bar % 4]):
+                out.append(_n(60 + root + step, t + 0.5 * i, t + 0.5 * i + 0.45))
+            out.append(_n(48 + root + (0, 5, 7, 0)[bar % 4], t, t + 1.9, "L"))
+        return out
+
+    music = interpret(tune(0, 1.0, 16) + tune(4, 33.0, 16), Settings(bpm=120, time_signature="4/4"))
+    assert [key.fifths for _, key in music.keys] == [0, 4]
+    assert abs(music.keys[1][0] - 16) <= 1
+    assert "<fifths>4</fifths>" in score_to_musicxml(music.score)
+    steady = interpret(tune(0, 1.0, 32), Settings(bpm=120, time_signature="4/4"))
+    assert [key.fifths for _, key in steady.keys] == [0]
+    # Set by hand, a key holds throughout.
+    fixed = interpret(tune(0, 1.0, 16) + tune(4, 33.0, 16), Settings(bpm=120, time_signature="4/4", key_fifths=0))
+    assert [key.fifths for _, key in fixed.keys] == [0]
+
+
+@pytest.mark.parametrize("pitches, bass, name", [
+    ((0, 4, 7), 0, ("major", 0)), ((9, 0, 4), 9, ("minor", 9)), ((7, 11, 2, 5), 7, ("dominant", 7)),
+    ((0, 4, 7), 4, ("major", 0)), ((2, 7, 9), 2, ("suspended-fourth", 2)),
+])
+def test_chords_are_named(pitches, bass, name):
+    import numpy as np
+
+    from src.harmony import name_chord
+
+    weight = np.zeros(12)
+    weight[list(pitches)] = 1.0
+    chord = name_chord(weight, bass)
+    assert (chord.kind, chord.root) == name and chord.bass == bass
+
+
+def test_chord_names_can_be_left_out():
+    notes = [_n(m, 1.0 + 2 * bar, 2.9 + 2 * bar) for bar in range(4) for m in (60, 64, 67)]
+    for chord_names in (True, False):
+        music = interpret(notes, Settings(bpm=120, time_signature="4/4", chord_names=chord_names))
+        assert ("<harmony" in score_to_musicxml(music.score)) is chord_names
+
+
+def test_the_pedal_is_heard_and_written_out():
+    import numpy as np
+
+    from src.listen import RATE, follow_notes
+    from tests.synth import TruthNote, piano
+
+    # Struck for half a second; the second one rings on for two under the pedal.
+    sound = piano([TruthNote(60, 1.0, 1.5), TruthNote(67, 3.0, 5.0)], 7.0, RATE)
+    notes = [_n(60, 1.0, 1.5), _n(67, 3.0, 3.5)]
+    follow_notes(np.asarray(sound, dtype=np.float32), notes, 0.0)
+    assert notes[0].ring < 0.35
+    assert notes[1].ring > 0.9
+
+
+def test_ring_and_velocity_survive_saving():
+    from src.pipeline import notes_from_document, reinterpret
+
+    notes = [_n(60 + i, 1.0 + 0.5 * i, 1.4 + 0.5 * i) for i in range(12)]
+    notes[3].ring, notes[3].velocity = 1.25, 101
+    doc = {"detected": [n.to_dict() for n in notes]}
+    back = notes_from_document(doc)
+    assert (back[3].ring, back[3].velocity) == (1.25, 101)
+    assert (back[0].ring, back[0].velocity) == (0.0, 80)
+
+
+@pytest.mark.parametrize("extra, sign", [(0.0, False), (0.5, False), (0.85, False), (1.35, True)])
+def test_after_a_pause_the_bars_go_on(extra, sign):
+    # Eight bars; the chord that fills the fourth is held longer than written.
+    notes, t = [], 1.0
+    for bar in range(8):
+        length = 2.0 + (extra if bar == 3 else 0.0)
+        for i, m in enumerate((72, 74, 76, 74) if bar != 3 else (72,)):
+            notes.append(_n(m, t + 0.5 * i, t + 0.5 * i + (0.45 if bar != 3 else length - 0.2)))
+        notes += [_n(m, t, t + length - 0.1, "L") for m in (48, 55, 60)]
+        t += length
+    music = interpret(notes, Settings(bpm=120, time_signature="4/4"))
+    starts = music.score.measure_times
+    assert starts[:4] == pytest.approx([1, 3, 5, 7], abs=0.05)
+    assert starts[4:8] == pytest.approx([9 + extra + 2 * i for i in range(4)], abs=0.05)
+    assert ("<fermata" in score_to_musicxml(music.score)) is sign
+
+
+def test_a_held_line_never_overlaps_itself_or_leaves_its_bar_untied():
+    for song in (lambda: demo_song(seconds=24, bpm=100), lambda: waltz(120), lambda: six_eight(66)):
+        score = _score_of(song())
+        for measure in score.measures:
+            for staff in (1, 2):
+                for voice in measure.voices(staff):
+                    assert sum(seg.ticks for seg in voice if not getattr(seg, "grace", False)) == score.measure_ticks
+
+
+def _score_of(truth):
+    notes = as_notes(truth)
+    return build_score(notes, analyse_meter(notes), detect_key(notes))

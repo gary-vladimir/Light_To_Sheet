@@ -21,7 +21,7 @@ leftmost white key, 1 the next white key, and so on.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -74,6 +74,9 @@ class KeyboardLayout:
     black_offsets: dict[int, float] = field(default_factory=dict)  # boundary%7 -> offset (white units)
     black_width: float = 0.6   # black key width in white units
     octave_inferred: bool = False
+    #: How the octave is known: "full" (all 88 keys in view), "heard" (from the
+    #: sound), "set" (by hand) or "guessed" (closest to the middle of a piano).
+    octave_source: str = "full"
     matched_black_keys: int = 0
     keys: list[Key] = field(default_factory=list)
 
@@ -119,6 +122,11 @@ class KeyboardLayout:
                             center=i + 0.5, index=i))
         return keys
 
+    def moved_by_octaves(self, octaves: int, source: str) -> "KeyboardLayout":
+        """The same keys, named that many octaves higher."""
+        return replace(self, first_diatonic=self.first_diatonic + 7 * octaves, keys=[],
+                       octave_inferred=source == "guessed", octave_source=source)
+
     @property
     def midi_low(self) -> int:
         return self.keys[0].midi
@@ -144,6 +152,7 @@ class KeyboardLayout:
             "y_top": self.y_top,
             "y_bottom": self.y_bottom,
             "octave_inferred": self.octave_inferred,
+            "octave_source": self.octave_source,
             # x of every white-key boundary, for drawing overlays.
             "white_edges": [round(float(x), 2) for x in self.unit_to_px(np.arange(self.n_white + 1.0))],
             "black_keys": [
@@ -152,6 +161,117 @@ class KeyboardLayout:
             ],
             "black_width_px": round(self.black_width * self.white_width, 2),
         }
+
+
+# ---------------------------------------------------------------------------
+# Alignment by hand
+# ---------------------------------------------------------------------------
+
+_WHITE_CLASSES = frozenset(_WHITE_SEMITONES)
+MAX_TILT = 15.0
+
+
+def diatonic_of(midi: int) -> int:
+    """Absolute diatonic index of a white key (the inverse of ``white_midi``)."""
+    return 7 * (midi // 12 - 1) + _WHITE_SEMITONES.index(midi % 12)
+
+
+@dataclass(frozen=True)
+class Alignment:
+    """Where the keyboard is, as placed by a person.
+
+    Positions are fractions of the frame, measured after the picture has been
+    straightened by ``tilt``. The edges may lie outside the frame: a video
+    cropped through the middle of a key is still aligned by its key lines.
+    """
+    x_left: float           # left edge of the lowest white key
+    x_right: float          # right edge of the highest white key
+    y_top: float            # where the notes land
+    low: int                # MIDI number of the lowest white key
+    high: int               # MIDI number of the highest white key
+    tilt: float = 0.0       # degrees clockwise to turn the picture so the keys are level
+    octave_known: bool = True   # False: the right keys, but work out the octave by listening
+
+    @property
+    def n_white(self) -> int:
+        return diatonic_of(self.high) - diatonic_of(self.low) + 1
+
+    @staticmethod
+    def from_dict(data: dict | None) -> "Alignment | None":
+        """Validated alignment from untrusted input. Raises ``ValueError``."""
+        if data is None:
+            return None
+        if not isinstance(data, dict):
+            raise ValueError("The alignment must be an object")
+
+        def number(name: str, low: float, high: float, default: float | None = None) -> float:
+            value = data.get(name, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value):
+                raise ValueError(f"The alignment needs a number for {name}")
+            if not low <= value <= high:
+                raise ValueError(f"The alignment's {name} is out of range")
+            return float(value)
+
+        low, high = number("low", 12, 120), number("high", 12, 120)
+        if low != int(low) or high != int(high) or int(low) % 12 not in _WHITE_CLASSES \
+                or int(high) % 12 not in _WHITE_CLASSES:
+            raise ValueError("The lowest and highest keys must be white keys")
+        out = Alignment(
+            x_left=number("x_left", -2.0, 2.0), x_right=number("x_right", -1.0, 3.0),
+            y_top=number("y_top", 0.05, 1.0), low=int(low), high=int(high),
+            tilt=number("tilt", -MAX_TILT, MAX_TILT, 0.0),
+            octave_known=bool(data.get("octave_known", True)),
+        )
+        if out.x_right - out.x_left < 0.1:
+            raise ValueError("The keyboard is too narrow. Drag its edges to the ends of the keys.")
+        if out.n_white < 5:
+            raise ValueError("The keyboard needs at least five white keys")
+        if out.x_left > 0.95 or out.x_right < 0.05:
+            raise ValueError("The keyboard lies outside the picture")
+        return out
+
+    def to_dict(self) -> dict:
+        return {"x_left": round(self.x_left, 5), "x_right": round(self.x_right, 5), "y_top": round(self.y_top, 5),
+                "low": self.low, "high": self.high, "tilt": round(self.tilt, 3),
+                "octave_known": self.octave_known}
+
+
+def alignment_of(layout: KeyboardLayout, tilt: float = 0.0) -> Alignment:
+    """A detected keyboard, in the terms a person would adjust it."""
+    return Alignment(
+        x_left=layout.x_left / layout.frame_width, x_right=layout.x_right / layout.frame_width,
+        y_top=layout.y_top / layout.frame_height, low=layout.midi_low, high=layout.midi_high, tilt=tilt,
+        octave_known=not layout.octave_inferred)
+
+
+def layout_from_alignment(alignment: Alignment, width: int, height: int,
+                          detected: KeyboardLayout | None = None) -> KeyboardLayout:
+    """The keyboard a person placed.
+
+    What they left as it was found keeps the finer points of the detection
+    (the bend of a filmed keyboard, the exact spots of the black keys).
+    """
+    n = alignment.n_white
+    left, right = alignment.x_left * width, alignment.x_right * width
+    key = (right - left) / n
+    y_top = int(np.clip(round(alignment.y_top * height), 2, height))
+    first = diatonic_of(alignment.low)
+    source = "set" if alignment.octave_known else "guessed"
+    if (detected is not None and detected.n_white == n and (first - detected.first_diatonic) % 7 == 0
+            and abs(detected.x_left - left) < 0.12 * key and abs(detected.x_right - right) < 0.12 * key):
+        near = abs(detected.y_top - y_top) <= 3
+        same = replace(detected, y_top=detected.y_top if near else y_top,
+                       y_bottom=max(detected.y_bottom, min(y_top + 8, height - 1)))
+        if first == detected.first_diatonic and not detected.octave_inferred:
+            source = detected.octave_source                 # nothing was changed
+        return same.moved_by_octaves((first - detected.first_diatonic) // 7, source)
+    # Black keys are about three white-key widths long on screen.
+    y_bottom = int(np.clip(y_top + max(8.0, 2.8 * key), 0, height - 1))
+    return KeyboardLayout(
+        frame_width=width, frame_height=height, n_white=n, first_diatonic=first,
+        y_top=y_top, y_bottom=max(y_bottom, min(y_top, height - 1)),
+        unit_poly=(key, left), black_offsets=dict(_PIANO_OFFSETS), black_width=0.6,
+        octave_inferred=source == "guessed", octave_source=source)
 
 
 # ---------------------------------------------------------------------------
@@ -505,5 +625,6 @@ def detect_keyboard(plate: np.ndarray) -> KeyboardLayout:
         black_offsets={k: float(v) for k, v in b["offsets"].items()},
         black_width=float(b["med_width"] / w_mid),
         octave_inferred=octave_inferred,
+        octave_source="guessed" if octave_inferred else "full",
         matched_black_keys=int(matched.sum()),
     )

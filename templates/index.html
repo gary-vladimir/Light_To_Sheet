@@ -61,15 +61,6 @@
         <span class="chosen-size" id="chosen-size"></span>
         <button type="button" class="link-btn" id="clear-file">Remove</button>
       </div>
-
-      <details class="trim" id="trim">
-        <summary>Use only part of the video</summary>
-        <div class="trim-fields">
-          <label>From <input id="trim-start" type="text" inputmode="numeric" placeholder="0:00" autocomplete="off"></label>
-          <label>to <input id="trim-end" type="text" inputmode="numeric" placeholder="the end" autocomplete="off"></label>
-          <span class="trim-help">Minutes and seconds, like 1:30. Handy for skipping a long intro.</span>
-        </div>
-      </details>
     </form>
 
     <div class="message" id="start-error" role="alert" hidden>
@@ -89,6 +80,71 @@
       </div>
       <ul class="library-list" id="library-list"></ul>
     </section>
+  </main>
+
+  <!-- ===================== Check the keyboard ===================== -->
+  <main class="align" id="scene-align" hidden>
+    <header class="align-head">
+      <button type="button" class="quiet-btn back" id="align-back">Back</button>
+      <div>
+        <h1 class="align-title" id="align-title">Check the keyboard</h1>
+        <p class="align-status" id="align-status" role="status"></p>
+      </div>
+      <button type="button" class="go" id="align-go">Transcribe</button>
+    </header>
+
+    <div class="align-view" id="align-view" role="group">
+      <canvas id="align-canvas"></canvas>
+      <button type="button" class="align-edge" id="align-left" role="slider" aria-label="Left edge of the keyboard"
+              aria-valuemin="-100" aria-valuemax="200"></button>
+      <button type="button" class="align-edge" id="align-right" role="slider" aria-label="Right edge of the keyboard"
+              aria-valuemin="-100" aria-valuemax="200"></button>
+      <button type="button" class="align-line" id="align-top" role="slider" aria-orientation="vertical"
+              aria-label="Where the notes land" aria-valuemin="0" aria-valuemax="100"></button>
+    </div>
+
+    <div class="align-time">
+      <span class="align-now" id="align-now">0:00</span>
+      <div class="align-track">
+        <div class="align-range" id="align-range"></div>
+        <input type="range" id="align-scrub" min="0" max="1" step="0.05" value="0" aria-label="Moment of the video">
+      </div>
+      <button type="button" class="quiet-btn" id="align-from">Start here</button>
+      <button type="button" class="quiet-btn" id="align-to">End here</button>
+      <span class="align-part"><span id="align-part"></span>
+        <button type="button" class="link-btn" id="align-whole" hidden>Use all of it</button></span>
+    </div>
+
+    <div class="align-tools">
+      <fieldset>
+        <legend>Which keys are in view?</legend>
+        <label class="field"><span>Keyboard</span>
+          <select id="align-size">
+            <option value="" id="align-size-own">63 keys</option>
+            <option value="88">Full piano (88)</option><option value="76">76 keys</option>
+            <option value="61">61 keys</option><option value="49">49 keys</option>
+          </select></label>
+        <label class="field"><span>First key</span><select id="align-low"></select></label>
+        <div class="field"><span>Left end</span><span class="stepper">
+          <button type="button" data-align-key="low:-1" title="One key fewer on the left">−</button>
+          <button type="button" data-align-key="low:1" title="One key more on the left">+</button></span></div>
+        <div class="field"><span>Right end, <b id="align-high">C8</b></span><span class="stepper">
+          <button type="button" data-align-key="high:-1" title="One key fewer on the right">−</button>
+          <button type="button" data-align-key="high:1" title="One key more on the right">+</button></span></div>
+        <label class="check"><input type="checkbox" id="align-listen"> Work out the octave from the sound</label>
+      </fieldset>
+      <fieldset>
+        <legend>Not lined up?</legend>
+        <label class="field"><span>Straighten <output id="align-tilt-out">0°</output></span>
+          <input type="range" id="align-tilt" min="-15" max="15" step="0.25" value="0"></label>
+        <div class="align-buttons">
+          <button type="button" class="quiet-btn" id="align-snap">Snap to keys</button>
+          <button type="button" class="quiet-btn" id="align-find">Find it again</button>
+          <button type="button" class="link-btn" id="align-reset" hidden>Back to what was found</button>
+        </div>
+        <label class="check"><input type="checkbox" id="align-still"> Hide the notes</label>
+      </fieldset>
+    </div>
   </main>
 
   <!-- ===================== Working ===================== -->
@@ -190,6 +246,7 @@
             <span>Hands</span>
             <select id="set-split"></select>
           </label>
+          <label class="check"><input type="checkbox" id="set-chords"> Chord names</label>
           <button type="button" class="toggle" id="fix-mode" aria-pressed="false"
                   title="Move single notes to the other staff, or remove them">Correct notes</button>
           <button type="button" class="link-btn" id="reset-notation" hidden>Back to detected</button>

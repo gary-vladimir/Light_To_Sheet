@@ -6,11 +6,14 @@ From timed notes to written music.
 1. **Quantise** — every onset and release is moved to the nearest position a
    musician could write: sixteenths, or eighth-note triplets where a beat is
    clearly divided in three.
-2. **Voice** — each hand becomes one line of chords. A chord lasts until the
+2. **Voice** — each hand becomes a line of chords. A chord lasts until the
    hand plays something else (what a pianist reads), with short gaps closed
-   up rather than littered with tiny rests. Notes struck together but let go
-   at clearly different times are written as they are played: the chord,
-   tied on to the notes that keep sounding.
+   up rather than littered with tiny rests, and with longer ones closed when
+   the pedal carries the sound across. Notes struck together but let go at
+   clearly different times are written as they are played: the chord, tied on
+   to the notes that keep sounding. Where a hand holds something *while* it
+   moves on — a bass note under an arpeggio, a chord under a tune — what is
+   held becomes a second voice on the same staff.
 3. **Engrave** — chords and rests are cut at bar lines and beats into values
    that exist (a note five sixteenths long is a quarter tied to a sixteenth),
    then beamed.
@@ -25,9 +28,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .harmony import Key
+from .harmony import ChordName, Key, name_chord
 from .notes import Note
-from .rhythm import Meter, chord_onsets
+from .rhythm import Meter, chord_onsets, rolled_chords
 
 DIVISIONS = 12                  # ticks per quarter note
 EIGHTH = DIVISIONS // 2
@@ -52,6 +55,8 @@ class Segment:
     tuplet: str = ""                        # "start" | "stop" | ""
     beams: tuple[str, ...] = ()             # one entry per beam level
     full_bar_rest: bool = False
+    rolled: bool = False                    # an arpeggio sign: spread from the bottom up
+    fermata: bool = False
 
     @property
     def is_rest(self) -> bool:
@@ -66,11 +71,20 @@ class Segment:
 class Measure:
     number: int
     staves: dict[int, list[Segment]] = field(default_factory=lambda: {TREBLE: [], BASS: []})
+    #: What each hand holds while it plays on: a second voice, without rests.
+    held: dict[int, list[Segment]] = field(default_factory=lambda: {TREBLE: [], BASS: []})
     #: Clef in force on each staff: "G" (treble) or "F" (bass).
     clefs: dict[int, str] = field(default_factory=lambda: {TREBLE: "G", BASS: "F"})
     #: Octave line over (+1, "8va") or under (-1, "8vb") each staff: the bar
     #: is printed an octave nearer the staff than it sounds. 0 = as written.
     octaves: dict[int, int] = field(default_factory=lambda: {TREBLE: 0, BASS: 0})
+    #: Key signature in force.
+    key: Key | None = None
+    #: Chord names over the bar: ``(tick, chord)``.
+    chords: list[tuple[int, ChordName]] = field(default_factory=list)
+
+    def voices(self, staff: int) -> list[list[Segment]]:
+        return [self.staves[staff]] + ([self.held[staff]] if self.held[staff] else [])
 
 
 @dataclass
@@ -78,7 +92,7 @@ class Score:
     title: str
     measures: list[Measure]
     time_signature: tuple[int, int]
-    key: Key
+    key: Key                    # the signature the piece opens with
     bpm: float
     compound: bool
     measure_ticks: int
@@ -96,7 +110,7 @@ class Score:
         heads: list[list[int]] = []
         for index, measure in enumerate(self.measures):
             for staff in (TREBLE, BASS):
-                for seg in measure.staves[staff]:
+                for seg in (s for voice in measure.voices(staff) for s in voice):
                     for midi, note_id in zip(seg.pitches, seg.ids):
                         heads.append([note_id, index, staff, seg.start, midi, int(seg.tie_in)])
         return heads
@@ -109,6 +123,8 @@ class _Quantised:
     on: int             # ticks from the first bar line
     off: int
     id: int = -1        # the note it came from
+    sound: float = 0.0  # when it stops sounding, which with the pedal is later than ``off``
+    rolled: bool = False
 
 
 #: One hand's chord: ``(start, end, pitches, ids, held)`` in ticks from the
@@ -131,6 +147,8 @@ def _quantise(notes: list[Note], meter: Meter) -> tuple[list[_Quantised], dict[s
     onsets = chord_onsets(notes)
     on_pos = np.asarray(meter.position(onsets)) - meter.downbeat
     off_pos = np.asarray(meter.position(np.array([n.end for n in notes]))) - meter.downbeat
+    sound_pos = np.asarray(meter.position(np.array([n.end + n.ring for n in notes]))) - meter.downbeat
+    rolled = {i for roll in rolled_chords(notes) for i in roll}
 
     triplet_beats: dict[str, set[int]] = {"L": set(), "R": set()}
     if not meter.compound:
@@ -148,7 +166,9 @@ def _quantise(notes: list[Note], meter: Meter) -> tuple[list[_Quantised], dict[s
                 e3 = np.abs(pos[sel] - triple[sel])
                 frac = triple[sel] - np.floor(triple[sel] + 1e-9)
                 on_third = (frac > 0.2) & (frac < 0.8) & (e3 < 0.06) & (e2 > 0.05)
-                if on_third.any() and float((e2 ** 2).sum() - (e3 ** 2).sum()) > 0.004 * sel.sum():
+                # The first third alone is an eighth played early, not a triplet:
+                # those have something on the last third, too.
+                if (on_third & (frac > 0.5)).any() and float((e2 ** 2).sum() - (e3 ** 2).sum()) > 0.004 * sel.sum():
                     triplet_beats[hand].add(int(beat))
 
     def snap(position: float, hand: str) -> int:
@@ -158,10 +178,13 @@ def _quantise(notes: list[Note], meter: Meter) -> tuple[list[_Quantised], dict[s
         if beat in triplet_beats[hand]:
             return int(round(position * 3)) * 4
         # A position just short of a triplet beat belongs to the duple beat before it.
-        return int(round(position * 4)) * 3
+        # Eighths are far more common than lone sixteenths, so they get the
+        # benefit of the doubt when a note falls between the two.
+        options = [k + (0.16 if k % 2 else 0.0) * 1j for k in range(int(position * 4) - 1, int(position * 4) + 3)]
+        return int(min(options, key=lambda o: abs(position * 4 - o.real) + o.imag).real) * 3
 
     out: list[_Quantised] = []
-    for n, a, b in zip(notes, on_pos, off_pos):
+    for i, (n, a, b) in enumerate(zip(notes, on_pos, off_pos)):
         on = max(snap(float(a), n.hand), 0)
         off = snap(float(b), n.hand)
         smallest = 4 if (not meter.compound and on // beat_ticks in triplet_beats[n.hand]) else 3
@@ -174,7 +197,9 @@ def _quantise(notes: list[Note], meter: Meter) -> tuple[list[_Quantised], dict[s
         in_triplet = not meter.compound and off // beat_ticks in triplet_beats[n.hand]
         if off - on >= beat_ticks and not in_triplet:
             off = max(int(round(off / EIGHTH)) * EIGHTH, on + beat_ticks)
-        out.append(_Quantised(midi=n.midi, hand=n.hand, on=on, off=off, id=n.id))
+        out.append(_Quantised(midi=n.midi, hand=n.hand, on=on, off=off, id=n.id,
+                              sound=max(float(sound_pos[i]) * beat_ticks, off) if n.ring > 0 else off,
+                              rolled=i in rolled))
     return out, triplet_beats
 
 
@@ -182,7 +207,96 @@ def _quantise(notes: list[Note], meter: Meter) -> tuple[list[_Quantised], dict[s
 # 2. Voice
 # ---------------------------------------------------------------------------
 
-def _voice(quantised: list[_Quantised], beat_ticks: int, triplets: set[int] = frozenset()) -> list[_Chord]:
+_CARRIED = 0.6          # share of a gap the sound must fill for the gap to be written as held
+
+
+def _separate(
+    quantised: list[_Quantised], beat_ticks: int, measure_ticks: int,
+) -> tuple[list[_Quantised], list[_Chord]]:
+    """Take out of one hand what it holds while it plays on.
+
+    Two things count as held. A **key kept down** at least a beat into what
+    the hand plays next. And a **chord caught in the pedal**: struck on a
+    beat, let go so that the hand can play a tune above it, and still heard
+    until the next chord. (A single note in the pedal is not enough: broken
+    chords would all turn into two voices.)
+
+    Returns the notes of the moving line, and the held chords; the held line
+    never overlaps itself.
+    """
+    groups: dict[int, list[_Quantised]] = {}
+    for q in quantised:
+        groups.setdefault(q.on, []).append(q)
+    starts = sorted(groups)
+    onsets_of: dict[int, list[int]] = {}
+    for q in quantised:
+        onsets_of.setdefault(q.midi, []).append(q.on)
+
+    moving: list[_Quantised] = []
+    held: list[_Chord] = []
+    busy = 0                                            # the held line is taken until here
+    for i, start in enumerate(starts):
+        members = groups[start]
+        if i + 1 == len(starts) or start % beat_ticks or start < busy:
+            moving += members
+            continue
+        after = starts[i + 1]
+        bar_end = (start // measure_ticks + 1) * measure_ticks
+
+        keys = [q for q in members if q.off >= after + beat_ticks]
+        end = 0
+        chosen: list[_Quantised] = []
+        if len({q.midi for q in members}) >= 2:
+            # How far does the pedal carry this chord? At most to the next one.
+            stop = min(next((s for s in starts[i + 1:] if len(groups[s]) >= 2), bar_end), bar_end)
+            reach = max(q.sound for q in members)
+            if reach >= start + _CARRIED * (stop - start) + 1e-6:
+                end = stop
+            else:
+                end = int(reach // beat_ticks) * beat_ticks
+            continues = bool(held) and held[-1][1] == start
+            if end >= after + (EIGHTH if continues else beat_ticks) and end % EIGHTH == 0:
+                # Without any pedal, what the fingers let go belongs to the moving
+                # line. With it a chord goes together: one note of several is
+                # too hard to hear out to say that it alone stopped.
+                pedal = any(q.sound > q.off for q in members)
+                chosen = members if pedal else keys
+            else:
+                end = 0
+        if keys and not chosen:
+            chosen = keys
+            end = max(q.off for q in keys)
+            end = int(round(end / beat_ticks)) * beat_ticks
+            sound = max(q.sound for q in keys)
+            if end < bar_end and sound >= end + _CARRIED * (bar_end - end):
+                end = bar_end
+        # A pitch struck again before the end: let the whole chord go there if
+        # that still leaves it long enough, else that pitch joins the moving line.
+        while chosen:
+            again = min((s for q in chosen for s in onsets_of[q.midi] if start < s < end), default=end)
+            if again == end:
+                break
+            whole = again // beat_ticks * beat_ticks    # a held chord is one clean value
+            if whole >= after + beat_ticks:
+                end = whole
+            else:
+                chosen = [q for q in chosen if again not in onsets_of[q.midi]]
+        if len({q.midi for q in chosen}) == 1 and chosen[0].off < after + beat_ticks:
+            chosen = []                                 # one note left in the pedal is not a chord
+        if not chosen or end < after + EIGHTH:
+            moving += members
+            continue
+        by_pitch = {q.midi: q for q in chosen}
+        pitches = tuple(sorted(by_pitch))
+        held.append((start, end, pitches, tuple(by_pitch[m].id for m in pitches), False))
+        ids = {id(q) for q in chosen}
+        moving += [q for q in members if id(q) not in ids]
+        busy = end
+    return moving, held
+
+
+def _voice(quantised: list[_Quantised], beat_ticks: int, measure_ticks: int,
+           triplets: set[int] = frozenset()) -> list[_Chord]:
     """One hand as a line of ``(start, end, pitches, ids, held)`` chords, in tick order."""
     chords: dict[int, list[_Quantised]] = {}
     for q in quantised:
@@ -198,6 +312,24 @@ def _voice(quantised: list[_Quantised], beat_ticks: int, triplets: set[int] = fr
                 end = nxt                       # the hand moves on
             elif nxt - end < beat_ticks:
                 end = nxt                       # close small gaps: read as legato
+        # The pedal holds what the fingers have let go.
+        limit = starts[i + 1] if i + 1 < len(starts) else (start // measure_ticks + 1) * measure_ticks
+        limit = min(limit, (end // measure_ticks + 1) * measure_ticks)
+        sound = max(q.sound for q in members)
+        if end < limit:
+            if sound >= end + _CARRIED * (limit - end):
+                end = limit
+            else:
+                end = max(end, int(sound // beat_ticks) * beat_ticks)
+        if end < limit:
+            # Before a rest nobody writes how short a note was to the sixteenth.
+            tail = end % beat_ticks
+            if start % EIGHTH == 0 and end - start < EIGHTH:
+                end = start + EIGHTH
+            elif 0 < tail < EIGHTH and end - tail > start:
+                end -= tail
+            end = min(end, limit)
+        pedalled = sound > max(q.off for q in members) and sound >= end - EIGHTH
         if end <= start:
             continue
         # One head per pitch; of two notes snapped onto the same pitch the longer speaks.
@@ -217,7 +349,7 @@ def _voice(quantised: list[_Quantised], beat_ticks: int, triplets: set[int] = fr
         for midi, q in by_pitch.items():
             off = min(q.off, end)
             off = int(round(off / unit)) * unit
-            if off <= start or end - off < max(beat_ticks, length / 3):
+            if pedalled or off <= start or end - off < max(beat_ticks, length / 3):
                 off = end
             release[midi] = off
 
@@ -264,6 +396,8 @@ def _values(
                     take = (48, "whole", 0, False)
                 elif whole_beats >= 3 and beat == 0 and beats in (3, 4):
                     take = (36, "half", 1, False)
+                elif beats == 4 and beat == 1 and remaining in (24, 36) and pos + remaining <= measure_ticks:
+                    take = (remaining, "half", int(remaining == 36), False)
                 elif whole_beats >= 2 and strong:
                     take = (24, "half", 0, False)
                 elif remaining == 18 and strong and pos + 18 <= measure_ticks:
@@ -286,6 +420,10 @@ def _values(
                     take = (8, "quarter", 0, True)
                 else:
                     take = (4, "eighth", 0, True)
+            elif (offset == EIGHTH and remaining in (12, 18) and beats in (2, 4) and beat % 2 == 0
+                  and pos + remaining <= measure_ticks and not triplet_beat(beat + 1)):
+                # Off the beat but inside half a bar: everyone reads eighth-quarter-eighth.
+                take = (remaining, "quarter", int(remaining == 18), False)
             else:
                 if within >= 9 and offset in (0, 3):
                     take = (9, "eighth", 1, False)
@@ -298,8 +436,8 @@ def _values(
     return out
 
 
-def _beam(segments: list[Segment], beat_ticks: int) -> None:
-    """Join eighths and sixteenths within each beat with beams."""
+def _beam(segments: list[Segment], beat_ticks: int, measure_ticks: int) -> None:
+    """Join eighths and sixteenths with beams: by the beat, and plain eighths by the half bar."""
     def levels(seg: Segment) -> int:
         if seg.is_rest:
             return 0
@@ -321,6 +459,18 @@ def _beam(segments: list[Segment], beat_ticks: int) -> None:
             current_beat = beat
     if len(current) > 1:
         groups.append(current)
+
+    if beat_ticks == DIVISIONS and measure_ticks in (2 * beat_ticks, 4 * beat_ticks):
+        joined: list[list[Segment]] = []
+        for group in groups:
+            def plain(g: list[Segment]) -> bool:
+                return len(g) == 2 and all(s.kind == "eighth" and not s.dots and not s.triplet for s in g)
+            if (joined and plain(joined[-1]) and plain(group) and joined[-1][0].start % (2 * beat_ticks) == 0
+                    and group[0].start == joined[-1][0].start + beat_ticks):
+                joined[-1] = joined[-1] + group
+            else:
+                joined.append(group)
+        groups = joined
 
     for group in groups:
         n = len(group)
@@ -407,7 +557,7 @@ def _engrave_staff(
             if len(group) >= 2:
                 group[0].tuplet = "start"
                 group[-1].tuplet = "stop"
-        _beam(segments, beat_ticks)
+        _beam(segments, beat_ticks, measure_ticks)
     return bars
 
 
@@ -499,8 +649,57 @@ def _choose_octaves(bars: list[list[Segment]], clefs: list[str], staff: int) -> 
     return out
 
 
-def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitled") -> Score:
-    """Notate ``notes`` (which must already have hands assigned)."""
+def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: int,
+                 beat_ticks: int) -> list[list[tuple[int, ChordName]]]:
+    """Name the harmony over every bar: once, or twice where it changes half-way.
+
+    A name is only written where the notes spell a chord out plainly, and
+    only when it differs from the one before.
+    """
+    out: list[list[tuple[int, ChordName]]] = [[] for _ in range(n_measures)]
+    beats = measure_ticks // beat_ticks
+    half = measure_ticks // 2 if beats % 2 == 0 else measure_ticks
+
+    def hear(a: int, b: int) -> ChordName | None:
+        weight = np.zeros(12)
+        lowest = None
+        for q in quantised:
+            if q.on < b and max(q.off, q.sound) > a:
+                length = min(max(q.off, q.sound), b) - max(q.on, a)
+                # Struck here counts for more than ringing on from before.
+                weight[q.midi % 12] += min(length, 2 * beat_ticks) * (1.0 if q.on >= a else 0.4)
+                if q.on >= a and (lowest is None or q.midi < lowest):
+                    lowest = q.midi
+        if lowest is None or np.count_nonzero(weight) < 2:
+            return None
+        return name_chord(weight, lowest % 12)
+
+    last: tuple[int, str, int] | None = None
+    for bar in range(n_measures):
+        a = bar * measure_ticks
+        whole = hear(a, a + measure_ticks)
+        parts = [(0, hear(a, a + half)), (half, hear(a + half, a + measure_ticks))] if half < measure_ticks else []
+        if parts and parts[0][1] and parts[1][1]:
+            one, two = parts[0][1], parts[1][1]
+            split = one.root != two.root and min(one.fit, two.fit) >= (whole.fit if whole else 0) - 0.02
+            found = parts if split else [(0, whole or one)]
+        else:
+            found = [(0, whole)] if whole else [p for p in parts if p[1]]
+        for tick, chord in found:
+            this = (chord.root, chord.kind, chord.bass)
+            if this != last:
+                out[bar].append((tick, chord))
+            last = this
+    return out
+
+
+def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitled",
+                keys: list[tuple[int, Key]] | None = None, chord_names: bool = False) -> Score:
+    """Notate ``notes`` (which must already have hands assigned).
+
+    ``keys`` lists changes of key signature as ``(first bar, key)``; without
+    it ``key`` holds throughout.
+    """
     beat_ticks = 18 if meter.compound else 12
     measure_ticks = beat_ticks * meter.beats_per_bar
 
@@ -508,19 +707,40 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
     last = max((q.off for q in quantised), default=measure_ticks)
     n_measures = max(1, int(np.ceil(last / measure_ticks)))
 
-    staves = {}
+    staves, held = {}, {}
+    rolled = {q.id for q in quantised if q.rolled}
+    pauses = {(h - meter.downbeat) * beat_ticks for h in meter.long_holds()}
     for staff, hand in ((TREBLE, "R"), (BASS, "L")):
-        line = _voice([q for q in quantised if q.hand == hand], beat_ticks, triplet_beats[hand])
-        staves[staff] = _engrave_staff(line, n_measures, measure_ticks, beat_ticks,
-                                       meter.compound, triplet_beats[hand])
+        moving, kept = _separate([q for q in quantised if q.hand == hand], beat_ticks, measure_ticks)
+        line = _voice(moving, beat_ticks, measure_ticks, triplet_beats[hand])
+        layout = (n_measures, measure_ticks, beat_ticks, meter.compound, triplet_beats[hand])
+        staves[staff] = _engrave_staff(line, *layout)
+        held[staff] = [[seg for seg in bar if not seg.is_rest] for bar in _engrave_staff(kept, *layout)] \
+            if kept else [[] for _ in range(n_measures)]
+        for voice in (staves[staff], held[staff]):
+            for i, bar in enumerate(voice):
+                for seg in bar:
+                    if seg.is_rest or seg.tie_in:
+                        continue
+                    seg.rolled = len(seg.pitches) > 1 and sum(n in rolled for n in seg.ids) > 1
+                    seg.fermata = i * measure_ticks + seg.start in pauses
 
-    clefs = {TREBLE: _choose_clefs(staves[TREBLE], "G"), BASS: _choose_clefs(staves[BASS], "F")}
-    octaves = {staff: _choose_octaves(staves[staff], clefs[staff], staff) for staff in (TREBLE, BASS)}
+    # Clefs and octave lines are chosen for everything on the staff.
+    both = {staff: [a + b for a, b in zip(staves[staff], held[staff])] for staff in (TREBLE, BASS)}
+    regions = keys or [(0, key)]
+    key_of = [next(k for first, k in reversed(regions) if i >= first or first == regions[0][0])
+              for i in range(n_measures)]
+    names = _name_chords(quantised, n_measures, measure_ticks, beat_ticks) if chord_names \
+        else [[] for _ in range(n_measures)]
+    clefs = {TREBLE: _choose_clefs(both[TREBLE], "G"), BASS: _choose_clefs(both[BASS], "F")}
+    octaves = {staff: _choose_octaves(both[staff], clefs[staff], staff) for staff in (TREBLE, BASS)}
     measures = [
         Measure(number=i + 1,
                 staves={TREBLE: staves[TREBLE][i], BASS: staves[BASS][i]},
                 clefs={TREBLE: clefs[TREBLE][i], BASS: clefs[BASS][i]},
-                octaves={TREBLE: octaves[TREBLE][i], BASS: octaves[BASS][i]})
+                octaves={TREBLE: octaves[TREBLE][i], BASS: octaves[BASS][i]},
+                held={TREBLE: held[TREBLE][i], BASS: held[BASS][i]},
+                key=key_of[i], chords=names[i])
         for i in range(n_measures)
     ]
     bar_positions = meter.downbeat + np.arange(n_measures + 1) * meter.beats_per_bar
@@ -530,7 +750,7 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
         title=title,
         measures=measures,
         time_signature=meter.time_signature,
-        key=key,
+        key=key_of[0],
         bpm=meter.bpm,
         compound=meter.compound,
         measure_ticks=measure_ticks,

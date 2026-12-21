@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import random
 import subprocess
+import wave
 from dataclasses import dataclass, field
 
 import cv2
@@ -55,6 +56,12 @@ class Style:
     crf: int = 26
     lead_in: float = 1.0
     tail: float = 1.0
+    tilt: float = 0.0                # camera tilt, degrees clockwise
+    crop: tuple[float, float] = (0.0, 0.0)       # fraction of the width cut off left and right
+    fade: float = 0.0                # seconds the picture takes to appear
+    title_until: float = 0.0         # bright title over lanes and keys, wiped off from the right
+    drift: float = 0.0               # lanes beside their keys mid-keyboard, in white-key widths
+    sound: bool = False              # a simple piano on the sound track
 
 
 def _is_black(midi: int) -> bool:
@@ -136,6 +143,28 @@ def _rounded_rect(img, x0, y0, x1, y1, radius, color) -> None:
         cv2.circle(img, (cx, cy), r, color, -1)
 
 
+def piano(notes: list[TruthNote], seconds: float, rate: int = 22050) -> np.ndarray:
+    """What ``notes`` sound like: decaying strings with a few overtones, damped on release."""
+    out = np.zeros(int(seconds * rate) + rate, dtype=np.float32)
+    for n in notes:
+        first = int(n.start * rate)
+        t = np.arange(int((n.end - n.start + 0.15) * rate)) / rate
+        f = 440.0 * 2 ** ((n.midi - 69) / 12)
+        tone = sum(a * np.sin(2 * np.pi * k * f * t) for k, a in ((1, 1.0), (2, 0.5), (3, 0.3), (4, 0.15)))
+        damp = np.minimum(1.0, np.exp(-(t - (n.end - n.start)) / 0.03))
+        out[first:first + len(t)] += (tone * np.exp(-t / 1.2) * damp * np.minimum(1, t / 0.004))[:len(out) - first]
+    return out[:int(seconds * rate)] / max(1.0, float(np.abs(out).max()))
+
+
+def _sound(path: str, notes: list[TruthNote], seconds: float) -> str:
+    with wave.open(path, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(22050)
+        f.writeframes((piano(notes, seconds) * 30000).astype("<i2").tobytes())
+    return path
+
+
 def render_video(path: str, notes: list[TruthNote], style: Style | None = None, seed: int = 0) -> list[TruthNote]:
     """Render ``notes`` to ``path``. Returns the notes shifted by the lead-in."""
     style = style or Style()
@@ -159,6 +188,7 @@ def render_video(path: str, notes: list[TruthNote], style: Style | None = None, 
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
         "-s", f"{style.width}x{style.height}", "-r", f"{style.fps}", "-i", "-",
+        *(["-i", _sound(path + ".wav", shifted, total), "-c:a", "aac"] if style.sound else []),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", str(style.crf),
         "-pix_fmt", "yuv420p", path,
     ]
@@ -177,6 +207,8 @@ def render_video(path: str, notes: list[TruthNote], style: Style | None = None, 
             if _is_black(n.midi):
                 color = tuple(int(c * style.black_shade) for c in color)
             x0, x1 = geo.block_span(n.midi)
+            aside = style.drift * geo.white_w * np.sin(np.pi * (x0 + x1) / 2 / geo.W)
+            x0, x1 = x0 + aside, x1 + aside
             _rounded_rect(img, x0, y_top, x1, y_bottom, style.corner * geo.white_w, color)
             if style.labels and y_bottom - y_top > 14 * scale:
                 cv2.putText(img, "CDEFGAB"[n.midi % 7], (int(x0 + 2 * scale), int(y_bottom - 4 * scale)),
@@ -195,6 +227,22 @@ def render_video(path: str, notes: list[TruthNote], style: Style | None = None, 
                         cv2.FONT_HERSHEY_DUPLEX, 3.0 * scale, (240, 240, 240), 4 * scale)
         _draw_keyboard(img, geo, lit)
         frame = cv2.resize(img, (style.width, style.height), interpolation=cv2.INTER_AREA)
+        if t < style.fade:
+            frame = (frame * (t / style.fade)).astype(np.uint8)
+        if t < style.title_until:
+            shown = frame.copy()
+            for y in (0.45, 0.95):
+                cv2.putText(shown, "PIANO", (int(0.2 * style.width), int(y * style.height)),
+                            cv2.FONT_HERSHEY_DUPLEX, 0.005 * style.width, (250, 250, 250), 8)
+            edge = int(style.width * min(1.0, 2 * (1 - t / style.title_until)))
+            frame[:, :edge] = shown[:, :edge]
+        if style.tilt:
+            turn = cv2.getRotationMatrix2D((style.width / 2, style.height / 2), -style.tilt, 1.0)
+            frame = cv2.warpAffine(frame, turn, (style.width, style.height), flags=cv2.INTER_LINEAR)
+        if any(style.crop):
+            left, right = (int(round(c * style.width)) for c in style.crop)
+            frame = cv2.resize(frame[:, left:style.width - right], (style.width, style.height),
+                               interpolation=cv2.INTER_LINEAR)
         proc.stdin.write(frame.tobytes())
     proc.stdin.close()
     if proc.wait() != 0:

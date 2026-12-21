@@ -15,6 +15,7 @@ re-encode and no OpenCV ``VideoCapture`` (which mis-seeks on H.264).
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from dataclasses import dataclass
 import numpy as np
@@ -35,6 +36,14 @@ class VideoInfo:
     height: int         # display height
     fps: float
     duration: float     # seconds
+    tilt: float = 0.0   # degrees clockwise every frame is turned by, to level the keyboard
+
+    @property
+    def straighten(self) -> str:
+        """FFmpeg filter that levels the picture, with a trailing comma; empty when level."""
+        if abs(self.tilt) < 0.01:
+            return ""
+        return f"rotate=a={math.radians(self.tilt):.6f}:ow=iw:oh=ih:c=black:bilinear=1,"
 
     def analysis_size(self, max_width: int = MAX_ANALYSIS_WIDTH) -> tuple[int, int]:
         """Frame size used for analysis: never upscaled, even dimensions."""
@@ -152,6 +161,7 @@ def grab_burst(
     size: tuple[int, int],
     fps: float,
     run_up: float = 0.0,
+    straighten: str = "",
 ) -> np.ndarray:
     """Return up to ``count`` consecutive frames starting at ``start`` seconds.
 
@@ -161,7 +171,7 @@ def grab_burst(
     width, height = size
     cmd = _base_cmd(path, start, None, run_up) + [
         "-an", "-sn", "-frames:v", str(count),
-        "-vf", f"fps={fps:.6f},scale={width}:{height}:flags=area",
+        "-vf", f"fps={fps:.6f},{straighten}scale={width}:{height}:flags=area",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
     try:

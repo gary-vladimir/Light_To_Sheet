@@ -180,8 +180,9 @@ export class Player extends EventTarget {
     while (this._next < this.notes.length && this.notes[this._next].start < horizon) {
       const note = this.notes[this._next++];
       if (!this.hands[note.hand]) continue;
-      const length = (note.end - note.start) / this.rate;
-      this._voice(note.midi, Math.max(whenOf(note.start), this._ctx.currentTime), length);
+      // As long as it sounded, pedal included, and as loud as it was played.
+      const length = (note.end + (note.ring || 0) - note.start) / this.rate;
+      this._voice(note.midi, Math.max(whenOf(note.start), this._ctx.currentTime), length, (note.velocity || 80) / 80);
     }
     while (this._nextBeat < this.beats.length && this.beats[this._nextBeat] < horizon) {
       const index = this._nextBeat++;
@@ -209,11 +210,11 @@ export class Player extends EventTarget {
   }
 
   // One struck string: bright attack that mellows, long decay, quick damp on release.
-  _voice(midi, when, length) {
+  _voice(midi, when, length, strength = 1) {
     if (this._voices.size >= MAX_VOICES) return;
     const ctx = this._ctx;
     const freq = 440 * Math.pow(2, (midi - 69) / 12);
-    const loud = 0.16 * Math.pow(2, (60 - midi) / 48);         // tame the treble a little
+    const loud = 0.16 * Math.pow(2, (60 - midi) / 48) * Math.pow(strength, 1.4);    // tame the treble a little
     const ring = Math.min(Math.max(2.6 - (midi - 36) * 0.028, 0.5), 3.2);
     const stop = when + Math.max(length, 0.06);
 

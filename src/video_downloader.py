@@ -37,9 +37,12 @@ class DownloadFailedError(RuntimeError):
 
 # --- Configuration ---
 
-# The engine only looks at the picture, so skip the audio; 720p is plenty and
-# H.264 decodes fastest. Falls back step by step to whatever exists.
-YTDLP_FORMAT = "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]/b"
+# 720p is plenty and H.264 decodes fastest. The notes are read from the picture;
+# the sound tells the octave, the pedal and how loud each note is, so it is
+# fetched too, at the smallest size there is. Falls back step by step to
+# whatever exists (without sound, the engine makes do).
+YTDLP_FORMAT = ("bv*[height<=720][vcodec^=avc1]+wa[ext=m4a]/bv*[height<=720]+wa/b[height<=720]/"
+                "bv*[height<=720]/b")
 
 _PROXY_URL = os.environ.get("DOWNLOAD_PROXY_URL", "").rstrip("/")
 _PROXY_KEY = os.environ.get("PROXY_API_KEY", "")
@@ -157,6 +160,7 @@ def _download_via_ytdlp(url: str, output_path: str) -> str:
 
     ydl_opts = {
         "format": YTDLP_FORMAT,
+        "merge_output_format": "mp4",
         "outtmpl": output_path,
         "quiet": True,
         "no_warnings": True,

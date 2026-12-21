@@ -12,19 +12,25 @@ from __future__ import annotations
 from datetime import date
 from xml.sax.saxutils import escape
 
+from .harmony import ChordName, Key
 from .score import BASS, DIVISIONS, TREBLE, Score, Segment
 
 _ACCIDENTAL = {1: "sharp", -1: "flat", 0: "natural", 2: "double-sharp", -2: "flat-flat"}
-_VOICE = {TREBLE: 1, BASS: 5}
+#: Voice numbers: (moving line, held line) of each staff.
+_VOICE = {TREBLE: (1, 2), BASS: (5, 6)}
 
 
-def _note_xml(seg: Segment, staff: int, score: Score, state: dict) -> list[str]:
-    """XML for one segment (all pitches of a chord, or one rest)."""
+def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
+              stem: str = "", hide: bool = False) -> list[str]:
+    """XML for one segment (all pitches of a chord, or one rest).
+
+    ``printed`` says which notes of the bar show an accidental; ``stem`` is "up" or "down" where two voices share the
+    staff; ``hide`` leaves a rest off the page (the other voice fills the bar).
+    """
     out: list[str] = []
-    voice = _VOICE[staff]
 
     if seg.is_rest:
-        out.append("<note>")
+        out.append('<note print-object="no">' if hide else "<note>")
         out.append('<rest measure="yes"/>' if seg.full_bar_rest else "<rest/>")
         out.append(f"<duration>{seg.ticks}</duration>")
         out.append(f"<voice>{voice}</voice>")
@@ -42,7 +48,7 @@ def _note_xml(seg: Segment, staff: int, score: Score, state: dict) -> list[str]:
         return out
 
     for index, midi in enumerate(seg.pitches):
-        step, alter, octave = score.key.spell(midi)
+        step, alter, octave = key.spell(midi)
         out.append("<note>")
         if index:
             out.append("<chord/>")
@@ -63,15 +69,14 @@ def _note_xml(seg: Segment, staff: int, score: Score, state: dict) -> list[str]:
 
         # An accidental is printed when the note differs from what the key
         # signature (or an earlier accidental in this bar) already says.
-        slot = (step, octave)
-        in_force = state.get(slot, score.key.signature_alter(step))
-        if not seg.tie_in and alter != in_force:
+        if printed.get((voice, seg.start, midi)):
             out.append(f"<accidental>{_ACCIDENTAL[alter]}</accidental>")
-        state[slot] = alter
 
         if seg.triplet:
             out.append("<time-modification><actual-notes>3</actual-notes>"
                        "<normal-notes>2</normal-notes></time-modification>")
+        if stem and seg.kind != "whole":
+            out.append(f"<stem>{stem}</stem>")
         out.append(f"<staff>{staff}</staff>")
         if index == 0:
             for level, mark in enumerate(seg.beams, start=1):
@@ -84,10 +89,64 @@ def _note_xml(seg: Segment, staff: int, score: Score, state: dict) -> list[str]:
         if seg.tuplet and index == 0:
             notations.append(f'<tuplet type="{seg.tuplet}"'
                              + (' bracket="yes"' if seg.tuplet == "start" else "") + "/>")
+        if seg.fermata and index == 0:
+            notations.append("<fermata/>")
+        if seg.rolled:
+            notations.append("<arpeggiate/>")
         if notations:
             out.append("<notations>" + "".join(notations) + "</notations>")
         out.append("</note>")
     return out
+
+
+def _accidentals(voices: list[tuple[int, list[Segment]]], key: Key) -> dict:
+    """Which notes on a staff print an accidental: ``{(voice, start, midi): True}``.
+
+    One is printed when the note differs from what the key signature, or an
+    earlier accidental in the bar, already says. Two voices on a staff share
+    their accidentals, so they are gone through together, in the order they
+    are read.
+    """
+    printed: dict = {}
+    state: dict = {}
+    for start, voice, seg in sorted(((seg.start, voice, seg) for voice, segs in voices for seg in segs),
+                                    key=lambda e: e[:2]):
+        for midi in seg.pitches:
+            step, alter, octave = key.spell(midi)
+            in_force = state.get((step, octave), key.signature_alter(step))
+            if not seg.tie_in and alter != in_force:
+                printed[(voice, start, midi)] = True
+            if not seg.tie_in or alter == in_force:
+                state[(step, octave)] = alter
+    return printed
+
+
+def _stems(moving: list[Segment], held: list[Segment]) -> tuple[str, str]:
+    """Stem directions for two voices on a staff: the higher one points up."""
+    def centre(segs: list[Segment]) -> float:
+        pitches = [p for s in segs for p in s.pitches]
+        return sum(pitches) / len(pitches) if pitches else -1.0
+
+    if not held or centre(moving) < 0:
+        return "", ""
+    return ("up", "down") if centre(moving) >= centre(held) else ("down", "up")
+
+
+def _harmony_xml(chord: ChordName, tick: int, key: Key) -> str:
+    """A chord name above the staff."""
+    def named(tag: str, pitch_class: int) -> str:
+        step, alter, _ = key.spell(60 + pitch_class)
+        return (f"<{tag}><{tag}-step>{step}</{tag}-step>"
+                + (f"<{tag}-alter>{alter}</{tag}-alter>" if alter else "") + f"</{tag}>")
+
+    return ('<harmony print-frame="no">' + named("root", chord.root)
+            + f'<kind text="{chord.suffix}">{chord.kind}</kind>'
+            + (named("bass", chord.bass) if chord.bass != chord.root else "")
+            + (f"<offset>{tick}</offset>" if tick else "") + "<staff>1</staff></harmony>")
+
+
+def _key_xml(key: Key) -> str:
+    return f"<key><fifths>{key.fifths}</fifths><mode>{'minor' if key.minor else 'major'}</mode></key>"
 
 
 def _octave_xml(staff: int, shift: int, stop: bool = False) -> str:
@@ -102,6 +161,12 @@ def _octave_xml(staff: int, shift: int, stop: bool = False) -> str:
     return (f'<direction placement="{placement}"><direction-type>'
             f'<octave-shift type="{kind}" size="8" number="{staff}"/>'
             f"</direction-type><staff>{staff}</staff></direction>")
+
+
+def _forward_xml(ticks: int, staff: int) -> str:
+    """Silence in the second voice, which is left blank rather than written as rests."""
+    return (f"<forward><duration>{ticks}</duration><voice>{_VOICE[staff][1]}</voice>"
+            f"<staff>{staff}</staff></forward>")
 
 
 def _clef_xml(staff: int, sign: str) -> str:
@@ -135,13 +200,17 @@ def score_to_musicxml(score: Score) -> str:
     quarter_bpm = score.bpm * 1.5 if score.compound else score.bpm
     previous = None
     for measure in score.measures:
+        key = measure.key or score.key
+        new_key = previous is not None and key.fifths != (previous.key or score.key).fifths
+        if new_key:
+            # A double bar before a new key signature, as engravers do.
+            lines.insert(len(lines) - 1, '<barline location="right"><bar-style>light-light</bar-style></barline>')
         lines.append(f'<measure number="{measure.number}">')
         if measure.number == 1:
             lines += [
                 "<attributes>",
                 f"<divisions>{DIVISIONS}</divisions>",
-                f"<key><fifths>{score.key.fifths}</fifths>"
-                f"<mode>{'minor' if score.key.minor else 'major'}</mode></key>",
+                _key_xml(key),
                 f"<time><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>",
                 "<staves>2</staves>",
                 _clef_xml(TREBLE, measure.clefs[TREBLE]),
@@ -155,20 +224,37 @@ def score_to_musicxml(score: Score) -> str:
             ]
         elif previous is not None:
             changed = [staff for staff in (TREBLE, BASS) if measure.clefs[staff] != previous.clefs[staff]]
-            if changed:
-                lines.append("<attributes>" + "".join(_clef_xml(staff, measure.clefs[staff])
+            if changed or new_key:
+                lines.append("<attributes>" + (_key_xml(key) if new_key else "") + "".join(_clef_xml(staff, measure.clefs[staff])
                                                       for staff in changed) + "</attributes>")
         before = previous.octaves if previous is not None else {TREBLE: 0, BASS: 0}
         following = score.measures[measure.number].octaves if measure.number < len(score.measures) \
             else {TREBLE: 0, BASS: 0}
         previous = measure
         for staff in (TREBLE, BASS):
-            state: dict = {}
+            moving, held = measure.staves[staff], measure.held[staff]
+            stems = _stems(moving, held)
+            printed = _accidentals(list(zip(_VOICE[staff], (moving, held))), key)
             shift = measure.octaves[staff]
             if shift and before[staff] != shift:
                 lines.append(_octave_xml(staff, shift))                 # the line begins with this bar
-            for seg in measure.staves[staff]:
-                lines += _note_xml(seg, staff, score, state)
+            names = list(measure.chords) if staff == TREBLE else []
+            for seg in moving:
+                while names and names[0][0] < seg.start + seg.ticks:
+                    tick, chord = names.pop(0)
+                    lines.append(_harmony_xml(chord, tick - seg.start, key))
+                lines += _note_xml(seg, staff, _VOICE[staff][0], key, printed, stems[0],
+                                   hide=bool(held) and seg.full_bar_rest)
+            if held:
+                lines.append(f"<backup><duration>{score.measure_ticks}</duration></backup>")
+                cursor = 0
+                for seg in held:
+                    if seg.start > cursor:
+                        lines.append(_forward_xml(seg.start - cursor, staff))
+                    lines += _note_xml(seg, staff, _VOICE[staff][1], key, printed, stems[1])
+                    cursor = seg.start + seg.ticks
+                if cursor < score.measure_ticks:
+                    lines.append(_forward_xml(score.measure_ticks - cursor, staff))
             if shift and following[staff] != shift:
                 lines.append(_octave_xml(staff, shift, stop=True))      # ... and ends with it
             if staff == TREBLE:

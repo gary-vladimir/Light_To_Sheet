@@ -49,6 +49,7 @@ class Note:
     track: int = 0        # colour group (0-based)
     velocity: int = 80
     id: int = -1          # position among the detected notes; -1 until numbered
+    ring: float = 0.0     # seconds it goes on sounding after the key is let go (pedal)
 
     @property
     def duration(self) -> float:
@@ -63,6 +64,10 @@ class Note:
             "track": self.track,
             "color": "#%02x%02x%02x" % self.color,
         }
+        if self.velocity != 80:
+            out["velocity"] = self.velocity
+        if self.ring > 0:
+            out["ring"] = round(self.ring, 2)
         if self.id >= 0:
             out["id"] = self.id
         return out
@@ -70,8 +75,13 @@ class Note:
 
 @dataclass
 class _BlockShape:
-    white_margin: float     # gap between a white block and its key edge (white units)
-    black_half: float       # half-width of a black-key block (white units)
+    white_margin: float         # gap between a white block and its key edge (white units);
+                                # negative when blocks are drawn wider than their key
+    black_half: float           # half-width of a black-key block (white units)
+    black_offset: float = 1.0   # how much of the keys' off-centre placement the blocks copy
+
+    def black_center(self, layout: KeyboardLayout, boundary: int) -> float:
+        return boundary + self.black_offset * (layout.black_center(boundary) - boundary)
 
 
 def _thresholds(activity: np.ndarray) -> tuple[float, float]:
@@ -83,35 +93,6 @@ def _thresholds(activity: np.ndarray) -> tuple[float, float]:
     return lo, hi
 
 
-def _measure_blocks(binary: np.ndarray, layout: KeyboardLayout, cols_per_white: int) -> _BlockShape:
-    """Estimate how wide white-key and black-key blocks are drawn in this video."""
-    rows = np.flatnonzero(binary.any(axis=1))
-    if len(rows) > 3000:
-        rows = rows[np.linspace(0, len(rows) - 1, 3000).astype(int)]
-    black_centers = np.array([k.center for k in layout.keys if k.is_black])
-    white_widths: list[float] = []
-    black_widths: list[float] = []
-    for r in rows:
-        row = binary[r]
-        padded = np.concatenate(([False], row, [False]))
-        edges = np.flatnonzero(padded[1:] != padded[:-1])
-        for s, e in zip(edges[0::2], edges[1::2]):
-            width = (e - s) / cols_per_white
-            if not 0.3 <= width <= 1.3:
-                continue
-            center = (s + e) / 2 / cols_per_white
-            if len(black_centers) and np.abs(black_centers - center).min() < 0.13:
-                black_widths.append(width)
-            elif abs((center % 1.0) - 0.5) < 0.1 and width >= 0.6:
-                white_widths.append(width)
-    white = float(np.median(white_widths)) if len(white_widths) >= 20 else 1.0
-    black = float(np.median(black_widths)) if len(black_widths) >= 20 else max(0.6, layout.black_width)
-    return _BlockShape(
-        white_margin=float(np.clip((1.0 - white) / 2, 0.0, 0.15)),
-        black_half=float(np.clip(black / 2, 0.25, 0.55)),
-    )
-
-
 def _coverage(lo: float, hi: float, cols: int) -> np.ndarray:
     """Fraction of each of ``cols`` unit-wide cells covered by the interval [lo, hi]."""
     left = np.arange(cols, dtype=np.float64)
@@ -119,82 +100,80 @@ def _coverage(lo: float, hi: float, cols: int) -> np.ndarray:
 
 
 def _footprints(layout: KeyboardLayout, shape: _BlockShape, s: int) -> np.ndarray:
-    """Predicted coverage of each white span for the 8 on/off combinations.
+    """Predicted coverage of each white span for the 32 on/off combinations.
 
-    Returns ``(n_white, 8, s)`` where the combination index is
-    ``4*left_black + 2*white + right_black``.
+    Returns ``(n_white, 32, s)`` where the combination index is
+    ``16*previous_white + 8*left_black + 4*white + 2*right_black + next_white``.
+    The neighbouring white keys matter when blocks are drawn (or glow) wider
+    than their key: ``white_margin`` is then negative.
     """
     n = layout.n_white
-    out = np.zeros((n, 8, s), dtype=np.float32)
-    white = _coverage(shape.white_margin * s, (1 - shape.white_margin) * s, s)
+    m = shape.white_margin * s
+    white = _coverage(m, s - m, s)
+    from_previous = _coverage(m - s, -m, s)           # the block one key to the left, seen from here
+    from_next = _coverage(s + m, 2 * s - m, s)
+    out = np.zeros((n, 32, s), dtype=np.float32)
     for i in range(n):
-        left = np.zeros(s)
-        right = np.zeros(s)
-        if layout.has_black_at(i):
-            c = (layout.black_center(i) - i) * s
-            left = _coverage(c - shape.black_half * s, c + shape.black_half * s, s)
-        if layout.has_black_at(i + 1):
-            c = (layout.black_center(i + 1) - i) * s
-            right = _coverage(c - shape.black_half * s, c + shape.black_half * s, s)
-        for combo in range(8):
-            f = np.zeros(s)
-            if combo & 4:
-                f = np.maximum(f, left)
-            if combo & 2:
-                f = np.maximum(f, white)
-            if combo & 1:
-                f = np.maximum(f, right)
-            out[i, combo] = f
+        parts = [from_previous, np.zeros(s), white, np.zeros(s), from_next]
+        for slot, boundary in ((1, i), (3, i + 1)):
+            if layout.has_black_at(boundary):
+                c = (shape.black_center(layout, boundary) - i) * s
+                parts[slot] = _coverage(c - shape.black_half * s, c + shape.black_half * s, s)
+        for combo in range(32):
+            for bit, part in zip((16, 8, 4, 2, 1), parts):
+                if combo & bit:
+                    out[i, combo] = np.maximum(out[i, combo], part)
     return out
 
 
 def _explain_rows(
     soft: np.ndarray, layout: KeyboardLayout, footprints: np.ndarray,
-    col_weight: np.ndarray, white_penalty: float, black_penalty: float,
-) -> tuple[np.ndarray, np.ndarray]:
+    col_weight: np.ndarray, white_penalty: float, black_penalty: float, cost_only: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
     """Per-row optimal on/off state of every key.
 
     ``soft`` is ``(rows, cols)`` in [0, 1]. Returns boolean arrays
     ``(white_on[rows, n_white], black_on[rows, n_white + 1])`` where the black
-    array is indexed by boundary.
+    array is indexed by boundary. With ``cost_only``, returns instead how
+    badly each row is explained even by the best answer.
     """
     n_rows = soft.shape[0]
     n_white, _, s = footprints.shape
     a = soft.reshape(n_rows, n_white, s)
     w = col_weight.reshape(n_white, s)
-
-    # cost[r, i, combo] = sum_x w * (a - f)^2
     wf = footprints * w[:, None, :]
-    cost = (
-        (a * a * w[None]).sum(axis=2)[:, :, None]
-        - 2.0 * np.einsum("ris,ics->ric", a, wf, optimize=True)
-        + (footprints * wf).sum(axis=2)[None]
-    )
+    size = (footprints * wf).sum(axis=2)                        # (n_white, 32)
 
     inf = np.float32(1e9)
-    state = np.zeros((n_rows, 2), dtype=np.float32)
-    state[:, 1] = inf                       # no black key left of the first white
-    back = np.zeros((n_white, n_rows, 2), dtype=np.int8)
+    # What is known on entering white span i: (white i-1, black i, white i).
+    state = np.full((n_rows, 2, 2, 2), inf, dtype=np.float32)
+    state[:, 0, 0, 0] = 0.0
+    state[:, 0, 0, 1] = white_penalty
+    back = np.zeros((n_white, n_rows, 2, 2, 2), dtype=np.int8)
     for i in range(n_white):
-        c = cost[:, i].reshape(n_rows, 2, 2, 2)                 # [zL, zW, zR]
-        total = state[:, :, None, None] + c
-        total[:, :, 1, :] += white_penalty                      # white key on
-        if not layout.has_black_at(i + 1):
-            total[:, :, :, 1] = inf
-        flat = total.reshape(n_rows, 4, 2)
+        # cost[r, combo] = sum_x w * (a - f)^2
+        cost = (a[:, i] ** 2 @ w[i])[:, None] - 2.0 * (a[:, i] @ wf[i].T) + size[i][None]
+        total = state[:, :, :, :, None, None] + cost.reshape(n_rows, 2, 2, 2, 2, 2)
+        # -> (rows, [white i-1, black i], white i, black i+1, white i+1)
+        flat = total.reshape(n_rows, 4, 2, 2, 2)
         back[i] = flat.argmin(axis=1)
         state = flat.min(axis=1)
-        state[:, 1] += black_penalty                            # right black on
+        state[:, :, 1, :] += black_penalty if layout.has_black_at(i + 1) else inf
+        state[:, :, :, 1] += white_penalty if i + 1 < n_white else inf
 
+    final = state.reshape(n_rows, 8)
+    if cost_only:
+        return final.min(axis=1)
     white_on = np.zeros((n_rows, n_white), dtype=bool)
     black_on = np.zeros((n_rows, n_white + 1), dtype=bool)
-    z = state.argmin(axis=1)
     rows = np.arange(n_rows)
+    best = final.argmin(axis=1)
+    here, right, after = best // 4, (best // 2) % 2, best % 2
     for i in range(n_white - 1, -1, -1):
-        black_on[:, i + 1] = z.astype(bool)
-        choice = back[i][rows, z]
-        white_on[:, i] = (choice % 2).astype(bool)
-        z = choice // 2
+        white_on[:, i] = here.astype(bool)
+        black_on[:, i + 1] = right.astype(bool)
+        choice = back[i][rows, here, right, after]              # 2 * white i-1 + black i
+        here, right, after = choice // 2, choice % 2, here
     return white_on, black_on
 
 
@@ -255,7 +234,7 @@ def _lane(key, layout: KeyboardLayout, shape: _BlockShape, s: int, col_weight: n
         return slice(c0, c1)
 
     if key.is_black:
-        c, h = key.center, shape.black_half
+        c, h = shape.black_center(layout, key.index), shape.black_half
         core = cols(c - 0.15, c + 0.15)
         left = cols(c - h, c - h + 0.22)
         right = cols(c + h - 0.22, c + h)
@@ -272,14 +251,42 @@ def _lane(key, layout: KeyboardLayout, shape: _BlockShape, s: int, col_weight: n
                  visible=bool(col_weight[core].mean() >= 0.5))
 
 
-def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], dict]:
-    """Turn the roll into a list of notes (hands not yet assigned)."""
+def _agreed(roll: Roll) -> np.ndarray:
+    """Activity that both scan lines saw.
+
+    The light of landing notes splashes up as far as the lower scan line and
+    clings to the front of the next block, or fills the gap before it. The
+    upper line is out of its reach. A block crosses both, so what counts is
+    the lesser of the two sightings (give or take a couple of rows, because
+    the lines sample a block's soft edge at different phases).
+    """
+    if roll.confirm is None:
+        return roll.activity
+    second = roll.confirm
+    near = second.copy()
+    for d in (1, 2):
+        np.maximum(near[d:], second[:-d], out=near[d:])
+        np.maximum(near[:-d], second[d:], out=near[:-d])
+    return np.minimum(roll.activity, near)
+
+
+def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], dict, Roll]:
+    """Turn the roll into a list of notes (hands not yet assigned).
+
+    Also returns some statistics, and the roll with its lanes moved to where
+    the blocks turned out to be (see ``lanes.py``).
+    """
+    from .lanes import bend_roll, fit_lanes
+
     s = roll.cols_per_white
     n_white = layout.n_white
     n_rows = roll.rows
     lo, hi = _thresholds(roll.activity)
 
-    shape = _measure_blocks(roll.activity >= hi, layout, s)
+    fit = fit_lanes(roll, layout, _agreed(roll), lo, hi)
+    roll = bend_roll(roll, layout, fit)
+    evidence = _agreed(roll)
+    shape = _BlockShape(fit.white_margin, fit.black_half, fit.black_offset)
     footprints = _footprints(layout, shape, s)
     col_weight = roll.coverage if roll.coverage is not None else np.ones(n_white * s, np.float32)
 
@@ -288,7 +295,7 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], dict]:
     busy = np.zeros(n_rows, dtype=bool)
     chunk = 4096
     for r0 in range(0, n_rows, chunk):
-        act = roll.activity[r0:r0 + chunk].astype(np.float32)
+        act = evidence[r0:r0 + chunk].astype(np.float32)
         soft = np.clip((act - lo) / (hi - lo), 0.0, 1.0)
         # A flash or fade lights up the whole width at once; no chord does.
         busy[r0:r0 + chunk] = (soft > 0.5).mean(axis=1) > 0.4
@@ -315,8 +322,8 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], dict]:
         if not lane.visible:
             continue
 
-        core_activity = roll.activity[:, lane.core].mean(axis=1)
-        foot_activity = roll.activity[:, lane.foot].mean(axis=1)
+        core_activity = evidence[:, lane.core].mean(axis=1)
+        foot_activity = evidence[:, lane.foot].mean(axis=1)
         second = roll.confirm[:, lane.core].mean(axis=1) if roll.confirm is not None else None
         previous_end = 0
         confirmed_until = -10 ** 9          # end row of the last confirmed run on this key
@@ -363,14 +370,13 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], dict]:
     notes, strays = _drop_strays(notes)
     stats = {
         "threshold": [round(lo, 1), round(hi, 1)],
-        "white_block_margin": round(shape.white_margin, 3),
-        "black_block_width": round(2 * shape.black_half, 3),
+        "lanes": fit.to_dict(n_white),
         "discarded_seconds": round(float(busy.sum()) / rps, 2),
         "not_scrolling": rejected,
         "rattles": rattles,
         "strays": strays,
     }
-    return notes, stats
+    return notes, stats, roll
 
 
 def _drop_rattles(notes: list[Note]) -> tuple[list[Note], int]:
@@ -476,27 +482,27 @@ def _scrolls(
     """
     if r0 < 5:
         return False, False                   # nothing before it to compare with
-    level = float(np.median(first[r0:r1]))
 
-    def arrives(activity: np.ndarray) -> bool:
-        # Give or take a row or two: the two lines sample the block's soft
-        # leading edge at different phases.
+    def arrives(activity: np.ndarray, level: float) -> bool:
+        # Give or take a few rows: the two lines sample the block's soft
+        # leading edge at different phases, and its glow runs ahead of it.
         before = activity[r0 - 5:r0, lane.foot].astype(np.float32)
-        after = activity[r0:min(r0 + 5, r1), lane.foot].astype(np.float32)
+        after = activity[r0:min(r0 + 9, r1), lane.foot].astype(np.float32)
         brighter = after.max(axis=0) - before.min(axis=0)
         darker = before.max(axis=0) - after.min(axis=0)
         return bool((np.maximum(brighter, darker) >= 0.35 * level).mean() >= 0.3)
 
     # A lane that was already lit like this before the key "switched on" is
     # not a block arriving.
-    if not arrives(roll.activity):
+    if not arrives(roll.activity, float(np.median(first[r0:r1]))):
         return False, True
     # The block must be there on the second line...
     check = min(r1 - r0, max(roll.confirm_shift, 3))
     if (second[r0:r0 + check] >= threshold).mean() < 0.6:
         return False, False
-    # ...and must arrive there at the same moment.
-    if arrives(roll.confirm):
+    # ...and must arrive there at the same moment. (Its own brightness is what
+    # counts: the lower line may be brighter, sitting in the keyboard's glow.)
+    if arrives(roll.confirm, float(np.median(second[r0:r0 + check]))):
         return True, False
     return False, True
 
@@ -552,8 +558,12 @@ def _refine_edge(core: np.ndarray, a: int, b: int, direction: int, limit: int) -
     A row straddling the edge is only partly lit; the lit fraction is exactly
     how far the block reaches into it. Summing those fractions around the
     first fully lit row gives the edge position regardless of blur.
+
+    "Fully lit" is judged by the rows next to the edge: many videos let a
+    shimmer run along the block, and the far end may be twice as bright.
     """
-    level = float(np.percentile(core[a:b], 75))
+    near = core[a:min(b, a + 12)] if direction < 0 else core[max(a, b - 12):b]
+    level = float(np.percentile(near, 75))
     if level <= 1 or b - a < 3:
         return float(a if direction < 0 else b)
     full = core[a:b] >= 0.85 * level

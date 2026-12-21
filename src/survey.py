@@ -18,11 +18,14 @@ them we derive everything the main decoding pass needs up front:
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+import cv2
 import numpy as np
 
-from .keyboard import KeyboardLayout, KeyboardNotFound, detect_keyboard
+from .keyboard import (
+    Alignment, KeyboardLayout, KeyboardNotFound, detect_keyboard, layout_from_alignment,
+)
 from .video import VideoInfo, grab_burst
 
 BURST_SECONDS = 0.5
@@ -46,6 +49,7 @@ class Survey:
     size: tuple[int, int]        # analysis (width, height)
     #: Seconds of decode run-up this file needs after a seek (0 for most).
     seek_run_up: float = 0.0
+    tilt: float = 0.0            # degrees the picture is turned by to level the keyboard
 
     @property
     def lead_time(self) -> float:
@@ -112,14 +116,19 @@ def _burst_speed_curve(act: np.ndarray, max_shift: float, grid: np.ndarray) -> t
     return curve, energy
 
 
-def survey_video(
-    info: VideoInfo,
-    start: float = 0.0,
-    duration: float | None = None,
-) -> Survey:
-    """Sample the video and work out plate, keyboard, speed and scan line."""
+@dataclass
+class Samples:
+    """Frames from all over the video, and the still picture behind them."""
+    bursts: list[np.ndarray]
+    frozen: list[bool]
+    plate: np.ndarray
+    fps: float
+    seek_run_up: float
+
+
+def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = None) -> Samples:
+    """Pull bursts of frames from across the video and derive the background."""
     size = info.analysis_size()
-    width, height = size
     span = duration if duration is not None else max(info.duration - start, 0.0)
     if span <= 0.5:
         raise NoFallingNotes("The selected part of the video is too short to analyse.")
@@ -135,7 +144,7 @@ def survey_video(
     def grab_all(run_up: float) -> list[np.ndarray]:
         with ThreadPoolExecutor(max_workers=4) as pool:
             found = list(pool.map(
-                lambda t: grab_burst(info.path, t, burst_frames, size, survey_fps, run_up), times))
+                lambda t: grab_burst(info.path, t, burst_frames, size, survey_fps, run_up, info.straighten), times))
         return [b for b in found if len(b) >= 2]
 
     def build_plate(found: list[np.ndarray]) -> np.ndarray:
@@ -161,8 +170,99 @@ def survey_video(
             bursts = retry
             plate = build_plate(bursts)
             frozen = [_is_frozen(b) for b in bursts]
+    return Samples(bursts=bursts, frozen=frozen, plate=plate, fps=survey_fps, seek_run_up=seek_run_up)
 
-    layout = detect_keyboard(plate)
+
+_TILTS = (-6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+
+
+def turned(image: np.ndarray, tilt: float) -> np.ndarray:
+    """The picture turned clockwise by ``tilt`` degrees about its centre, like the decoder does."""
+    if abs(tilt) < 0.01:
+        return image
+    height, width = image.shape[:2]
+    matrix = cv2.getRotationMatrix2D(((width - 1) / 2, (height - 1) / 2), -tilt, 1.0)
+    return cv2.warpAffine(image, matrix, (width, height), flags=cv2.INTER_LINEAR)
+
+
+def find_keyboard(plate: np.ndarray) -> tuple[KeyboardLayout, float]:
+    """The keyboard in a background plate, and the tilt that makes it level.
+
+    A camera is rarely perfectly straight. The keys are looked for in the
+    picture as it is and turned a few degrees either way; a turn is only
+    used when the keyboard is much easier to recognise with it, so level
+    videos stay untouched. Raises :class:`KeyboardNotFound`.
+    """
+    def look(tilt: float) -> KeyboardLayout | None:
+        try:
+            return detect_keyboard(turned(plate, tilt))
+        except KeyboardNotFound:
+            return None
+
+    def height(layout: KeyboardLayout) -> float:
+        return (layout.y_bottom - layout.y_top) / layout.white_width
+
+    # The black keys of a tilted keyboard are spread over more rows than they
+    # are tall, so the turn that makes the band of keys *lowest* is the one
+    # that levels it.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tried = {tilt: found for tilt, found in zip(_TILTS, pool.map(look, _TILTS)) if found}
+    level = tried.get(0.0)
+    if level is None:
+        # Stripes in any picture can pass for a few keys at one odd angle. A
+        # keyboard is seen from many angles, and its keys are longer than wide.
+        tried = {tilt: found for tilt, found in tried.items() if height(found) > 1.2}
+        if len(tried) < 3:
+            return detect_keyboard(plate), 0.0          # raises, with the words for it
+
+    def flattest() -> float:
+        most = max(found.matched_black_keys for found in tried.values())
+        clear = [tilt for tilt, found in tried.items() if found.matched_black_keys >= 0.85 * most]
+        return min(clear, key=lambda tilt: (height(tried[tilt]), abs(tilt)))
+
+    best = flattest()
+    if level is not None and height(tried[best]) > 0.93 * height(level):
+        return level, 0.0
+    # Refine to a quarter of a degree.
+    for tilt in (best - 0.5, best - 0.25, best + 0.25, best + 0.5):
+        found = look(tilt)
+        if found:
+            tried[tilt] = found
+    best = flattest()
+    return tried[best], best
+
+
+def survey_video(
+    info: VideoInfo,
+    start: float = 0.0,
+    duration: float | None = None,
+    alignment: Alignment | None = None,
+) -> Survey:
+    """Sample the video and work out plate, keyboard, speed and scan line.
+
+    With an ``alignment`` the keyboard is where a person said it is, whether
+    or not it can be recognised.
+    """
+    size = info.analysis_size()
+    width, height = size
+    samples = sample_video(info, start, duration)
+    bursts, frozen, plate = samples.bursts, samples.frozen, samples.plate
+    survey_fps, seek_run_up = samples.fps, samples.seek_run_up
+
+    if alignment is None:
+        layout, tilt = find_keyboard(plate)
+        if tilt:
+            # Everything from here on reads the straightened picture.
+            info = replace(info, tilt=tilt)
+            samples = sample_video(info, start, duration)
+            bursts, frozen, plate = samples.bursts, samples.frozen, samples.plate
+            layout = detect_keyboard(plate)
+    else:
+        try:
+            detected = detect_keyboard(plate)
+        except KeyboardNotFound:
+            detected = None
+        layout = layout_from_alignment(alignment, width, height, detected)
 
     # Notes fall in the area above the keys, across the keyboard's width.
     zone_bottom = layout.y_top - max(2, height // 60)
@@ -252,7 +352,8 @@ def survey_video(
         scan_y=scan_y,
         size=size,
         seek_run_up=seek_run_up,
+        tilt=info.tilt,
     )
 
 
-__all__ = ["Survey", "survey_video", "NoFallingNotes", "KeyboardNotFound"]
+__all__ = ["Survey", "Samples", "sample_video", "survey_video", "find_keyboard", "turned", "NoFallingNotes", "KeyboardNotFound"]

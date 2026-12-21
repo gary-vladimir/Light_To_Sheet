@@ -7,19 +7,27 @@ Turn a Synthesia-style piano video — notes falling onto a keyboard — into
 
 ![The studio: piano roll on the left, engraved score on the right](docs/screenshot.jpg)
 
-It reads the *picture*, not the sound: every falling block is a note, its
-column says which key, its length says how long, and its colour says which
-hand. That makes it exact where audio transcription guesses.
+It reads the *picture*: every falling block is a note, its column says which
+key, its length says how long, and its colour says which hand. That makes it
+exact where audio transcription guesses. Then it *listens*, for what a picture
+can't show: the pedal, the dynamics, and the octave of a keyboard that is only
+partly in view.
 
 ## What you get
 
 | File | What it is |
 |---|---|
-| `sheet.musicxml` | The score: grand staff, key and time signature, tempo, beams, ties, triplets. Opens in MuseScore, Sibelius, Dorico, Finale, flat.io. The web app renders and prints it. |
+| `sheet.musicxml` | The score: grand staff, key and time signature, tempo, beams, ties, triplets, two voices per hand, rolled chords, fermatas, key changes, chord names. Opens in MuseScore, Sibelius, Dorico, Finale, flat.io. The web app renders and prints it. |
 | `song.mid` | The performance, timed exactly as in the video, with a tempo map so bar lines fall in the right place in a DAW. Right hand on track 1, left hand on track 2. |
 | `transcription.json` | Everything, in one document: every note with start, end, hand and colour, the beat grid, the keyboard that was found, and any warnings. |
 | `roll.jpg` | The whole video unrolled into one strip — what the decoder actually saw. |
 | `keyboard.jpg` | The video's background with the detected keys and scan lines drawn in. |
+
+Before transcribing, the web app shows the video with the keys it found drawn
+over it. Usually that's a glance and a click. When a video is cropped, tilted,
+or shows only a few octaves, drag the edges onto the keyboard (**Snap to keys**
+does the last millimetre), straighten the picture, name the first key, and pick
+the part of the video to use.
 
 In the web app the result opens in a studio: the piano roll and the score side
 by side with one playhead through both and a built-in piano sound.
@@ -63,7 +71,7 @@ DEBUG=1 python app.py
 
 Open <http://localhost:5000>. `DEBUG=1` turns sign-in off and keeps your songs
 on local disk, so nothing from Google is needed. Paste a YouTube link or drop
-a video, and press **Transcribe**.
+a video, press **Transcribe**, check the keyboard, and press **Transcribe** again.
 
 ### Command line
 
@@ -71,6 +79,7 @@ a video, and press **Transcribe**.
 python main.py video.mp4                      # writes ./video/sheet.musicxml, song.mid, …
 python main.py "https://youtu.be/…" -o out/
 python main.py video.mp4 --from 0:12 --to 2:40 --time 3/4 --bpm 104
+python main.py cropped.mp4 --keys C3-C6 --edges 2,97.5 --tilt -1.5
 python main.py --help
 ```
 
@@ -94,8 +103,8 @@ push (`.github/workflows/tests.yml`).
 ## How it works
 
 ```
-video ─► survey ─► roll ─► notes ─► hands ─► rhythm ─► harmony ─► score ─► MusicXML / MIDI
-         └────────── looking ──────────┘    └─────────────── music ───────────────┘
+video ─► survey ─► roll ─► notes ─► listen ─► hands ─► rhythm ─► harmony ─► score ─► MusicXML / MIDI
+         └────── looking and listening ───────┘    └─────────────── music ───────────────┘
 ```
 
 Looking at a 2-minute 360p video takes about 3 seconds; a 5½-minute 1080p60
@@ -115,6 +124,13 @@ A few short bursts of frames are sampled from across the video.
   sub-pixel accuracy. The keyboard may sit anywhere in the frame, show fewer
   than 88 keys, be cropped at the edges, or be a filmed keyboard with lens
   distortion.
+- **Straightening.** A camera is rarely level. The keys are looked for in the
+  picture as it is and turned a few degrees either way; the turn that makes
+  the row of keys lowest is the one that levels it, and is only used when it
+  helps clearly.
+- **By hand.** All of this can be overruled: an *alignment* (left and right
+  edge, landing line, first and last key, tilt) says where the keyboard is
+  when it can't be recognised, or was recognised wrongly.
 - **Scroll speed.** How fast the notes fall, measured by correlating the edges
   of the blocks between frames.
 
@@ -134,6 +150,11 @@ both at once, or only one — so it is dropped. Comparing the two lines also
 measures the true scroll speed; if the survey was off, the roll is stitched
 again.
 
+A picture that fades in is brightened first, with the keyboard as the light
+meter, so notes falling during the fade count too. And because blocks are often
+drawn slightly beside the filmed keys they fall on, `src/lanes.py` measures
+where the lanes really are and bends the roll back over the keys.
+
 ### 3. Notes — `src/notes.py`
 
 A white-key block fills its key; a black-key block straddles the boundary
@@ -144,7 +165,15 @@ reproduce what is lit, found exactly by a short dynamic program along the
 keyboard. Rows chain into notes; repeated notes are split at the seam between
 their blocks; each note keeps the colour it was drawn in.
 
-### 4. Music — `src/hands.py`, `src/rhythm.py`, `src/harmony.py`, `src/score.py`
+### 4. Listening — `src/listen.py`
+
+What is on screen says which key and when, exactly. The sound track adds what
+can't be seen: which **octave** a cut-off keyboard is in (the detected notes are
+compared with the spectrum, an octave up and down), how long the **pedal** keeps
+a note ringing after its key is released, and how **loud** each note is. No
+sound track, no problem: then this step is skipped.
+
+### 5. Music — `src/hands.py`, `src/rhythm.py`, `src/harmony.py`, `src/score.py`
 
 - **Hands** come from the block colours (grouped by hue, so the darker shade
   used for black keys stays with its hand). One-colour videos are split by
@@ -160,19 +189,24 @@ their blocks; each note keeps the colour it was drawn in.
   accompaniment's off-beat chords have more notes than the bass note they
   answer. Readings that come within a whisker of the winner are kept and
   offered in the studio.
+  Chords rolled from the bottom up count as one chord. Where the player
+  lingers, the bars pause too (a fermata) and go on afterwards.
 - **Key** is estimated from pitch-class weights (Krumhansl–Schmuckler), marked
   down for notes that fall outside the key's scale, and each black-key note is
-  spelled as that key would spell it.
+  spelled as that key would spell it. When a piece moves to another key for
+  good, the signature changes there.
 - **Corrections** made by hand (a note removed, a note moved to the other
   hand) are stored with the song and applied before any of the above, so they
   survive every change of settings.
 - **Score.** Onsets snap to sixteenths (or triplets where a beat clearly
   divides in three); the release of a long note only to the eighth, which is
   all a reader needs and keeps the page free of sixteenth rests. Each hand
-  becomes one line of chords, cut at bar lines and beats into note values
-  that exist, tied and beamed. Notes struck together but let go a beat or
-  more apart are written that way: the chord, tied on to what keeps
-  sounding. A staff changes clef when its hand moves into the other
+  is a line of chords, cut at bar lines and beats into note values that exist,
+  tied and beamed. What a hand holds while it plays on, with a finger or in the
+  pedal, is a **second voice** with stems the other way. Notes struck together
+  but let go a beat or more apart are written that way: the chord, tied on to
+  what keeps sounding. Chord names stand above the staff where the harmony is
+  clear. A staff changes clef when its hand moves into the other
   register for a while, and passages far above the staff are printed an
   octave lower under an 8va line.
 - **Every notehead is traceable.** The score records which detected note
@@ -191,7 +225,11 @@ All endpoints except `/` and `/api/config` need `Authorization: Bearer <Firebase
 |---|---|
 | `GET /api/config` | Whether sign-in is required, upload limits. |
 | `POST /api/uploads` → `PUT /api/uploads/<id>?offset=N` | Upload a file in 8 MB pieces (Cloud Run rejects bodies over 32 MB). A wrong offset answers 409 with how much the server has, so uploads resume. |
-| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?}`. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Closing the connection stops the work. |
+| `POST /api/inspect` | Body `{upload_id \| youtube_url}`. Finds the keyboard without transcribing; the last event of the stream has the `inspection`: size, duration, and `found.alignment` (`null` when no keyboard was recognised). The video stays on the server for the calls below. |
+| `GET /api/uploads/<id>/frame?t=S` | A picture from the video; `?plate=1` for the scene without the notes. |
+| `POST /api/uploads/<id>/detect` | Body `{tilt}`: look for the keyboard again with the picture turned. |
+| `DELETE /api/uploads/<id>` | Forget the video. |
+| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Closing the connection stops the work. |
 | `GET /api/jobs` | Your songs, newest first. |
 | `GET /api/jobs/<id>` | One song with its full transcription. |
 | `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, and/or correct notes: `edits` is `{deleted: [note ids], hands: {note id: "L" \| "R"}}`. |
@@ -211,8 +249,11 @@ src/
   video.py              FFmpeg: probe, grab frames
   survey.py             Background, scroll speed, scan line
   keyboard.py           Find the keyboard, name the keys
+  inspection.py         A first look, for checking the keyboard by hand
   roll.py               Stitch the video into a piano roll
+  lanes.py              Line the lanes up with the keys
   notes.py              Read notes off the roll
+  listen.py             Octave, pedal and loudness from the sound
   hands.py              Left / right hand
   rhythm.py             Beats, tempo, metre
   harmony.py            Key and note spelling
@@ -242,11 +283,11 @@ tools/make_sample.py    Renders the sample video
   lines can land half a bar off — the **Bar lines** buttons move them.
 - Tempo can come out at half or double (60 vs 120 BPM is a matter of taste):
   that is what the ½× and 2× buttons are for.
-- Each hand is written as one voice, so a note held under later, moving ones
-  is shortened to where the hand moves on (notes that *start* together keep
-  their own lengths).
-- If a video shows only part of a keyboard, the octave is a best guess; the
-  **Octave** control fixes it.
+- If a video shows only part of a keyboard, its sound tells the octave. Without
+  sound (or when it doesn't settle it) the octave is a best guess; name the
+  first key before transcribing, or use the **Octave** control afterwards.
+- One-colour videos don't say which hand plays what. The split by reach gets
+  most of it right, not all: **Correct notes** moves the rest.
 - Videos compressed to mush (far below YouTube's 360p) lose notes. 720p is
   the sweet spot; more than that only costs time.
 

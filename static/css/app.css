@@ -239,16 +239,6 @@ button { cursor: pointer; }
 .chosen-size { color: var(--ink-faint); white-space: nowrap; }
 .chosen .link-btn { margin-left: auto; }
 
-.trim { margin: 6px 4px 2px; font-size: 14px; color: var(--ink-soft); }
-.trim summary { cursor: pointer; padding: 6px; width: fit-content; border-radius: 6px; }
-.trim summary:hover { color: var(--ink); }
-.trim-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 4px 6px 10px; }
-.trim-fields input {
-  width: 84px; margin-left: 6px;
-  background: var(--night-3); border: 1px solid var(--line-strong); border-radius: 6px; padding: 5px 8px;
-}
-.trim-help { color: var(--ink-faint); }
-
 .message {
   margin: 14px 0 0;
   padding: 12px 14px;
@@ -283,6 +273,86 @@ button { cursor: pointer; }
 .song-when { color: var(--ink-faint); font-size: 13px; white-space: nowrap; }
 .song-meta { grid-column: 1 / -1; color: var(--ink-soft); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .song-delete { margin-right: 6px; font-size: 13px; }
+
+/* ============================================================
+   Check the keyboard
+   ============================================================ */
+.app[data-scene="align"] .stage { display: none; }
+.align {
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 4px clamp(16px, 3vw, 32px) 28px;
+  display: grid;
+  gap: 16px;
+}
+.align-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 20px; }
+.align-title { font-family: var(--display); font-weight: 480; font-size: 1.7rem; line-height: 1.15; letter-spacing: -0.015em; margin: 0; }
+.align-status { margin: 3px 0 0; color: var(--ink-soft); min-height: 1.5em; }
+.align-status::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
+  background: var(--ink-faint); transform: translateY(-1px);
+}
+.align-status[data-mood="good"]::before { background: #7fd68a; }
+.align-status[data-mood="near"]::before { background: #ffd65a; }
+.align-status[data-mood="off"]::before { background: #ff6b6b; }
+
+/* As large as fits with the controls still in view. */
+.align-view {
+  position: relative;
+  width: min(100%, calc((100vh - 400px) * var(--aspect, 1.9)));
+  min-width: min(100%, 460px);
+  margin: 0 auto;
+  border-radius: var(--radius);
+  background: var(--night-2);
+  overflow: hidden;
+  user-select: none;
+}
+.align-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.align-view canvas:active { cursor: grabbing; }
+.align-edge, .align-line { position: absolute; border: 0; padding: 0; touch-action: none; background: none; }
+.align-edge { width: 34px; height: 64px; margin: -32px 0 0 -17px; cursor: ew-resize; }
+.align-edge::before {
+  content: ""; position: absolute; left: 11px; top: 8px; width: 12px; height: 48px; border-radius: 6px;
+  background: #fff; box-shadow: 0 0 0 2px rgba(7, 7, 11, 0.7), 0 2px 10px rgba(0, 0, 0, 0.6);
+}
+.align-edge::after {
+  content: attr(data-name); position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%);
+  padding: 1px 6px; border-radius: 5px; background: #fff; color: var(--night); font-size: 12px; font-weight: 600;
+}
+#align-left::after { left: 0; transform: none; }
+#align-right::after { left: auto; right: 0; transform: none; }
+.align-line { width: 72px; height: 32px; margin: -16px 0 0 -36px; cursor: ns-resize; }
+.align-line::before {
+  content: ""; position: absolute; left: 12px; top: 10px; width: 48px; height: 12px; border-radius: 6px;
+  background: #fff; box-shadow: 0 0 0 2px rgba(7, 7, 11, 0.7), 0 2px 10px rgba(0, 0, 0, 0.6);
+}
+
+.align-time { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 14px; }
+.align-now { min-width: 38px; color: var(--ink-soft); }
+.align-track { position: relative; flex: 1 1 260px; height: 26px; }
+.align-track::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 6px; border-radius: 3px; background: var(--night-3);
+}
+.align-range { position: absolute; top: 10px; height: 6px; border-radius: 3px; background: var(--ink-faint); }
+.align-track input { position: absolute; inset: 0; width: 100%; height: 26px; margin: 0; background: none; appearance: none; -webkit-appearance: none; cursor: pointer; }
+.align-track input::-webkit-slider-runnable-track { height: 26px; background: none; }
+.align-track input::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 26px; border-radius: 5px; background: var(--ink); }
+.align-track input::-moz-range-track { background: none; }
+.align-track input::-moz-range-thumb { width: 14px; height: 26px; border: 0; border-radius: 5px; background: var(--ink); }
+.align-part { color: var(--ink-soft); min-width: 200px; }
+
+.align-tools { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px 32px; }
+.align-tools fieldset {
+  border: 0; border-top: 1px solid var(--line); margin: 0; padding: 12px 0 0; min-width: 0;
+  display: flex; flex-wrap: wrap; align-items: end; align-content: start; gap: 12px 18px;
+}
+.align-tools legend { float: left; width: 100%; padding: 0; margin-bottom: 2px; font-weight: 600; }
+.align-tools input[type="range"] { width: 190px; accent-color: var(--ink); }
+.align-tools .check { flex-basis: 100%; font-size: 14px; color: var(--ink-soft); }
+.align-tools .stepper button { min-width: 36px; }
+.align-tools .field b, .align-tools output { color: var(--ink); font-weight: 600; }
+.align-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 
 /* ============================================================
    Working
@@ -609,6 +679,13 @@ button { cursor: pointer; }
   .notation { gap: 8px 10px; padding: 8px 12px; }
   .transport .volume, .transport .field.inline > span { display: none; }
   .transport { gap: 8px 10px; }
+}
+@media (max-width: 760px) {
+  .align-head { grid-template-columns: auto 1fr; }
+  .align-head > div { grid-column: 1 / -1; grid-row: 2; }
+  .align-head .go { justify-self: end; flex: none; }
+  .align-view { width: 100%; }
+  .align-tools { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
   .source { flex-wrap: wrap; }

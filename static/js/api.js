@@ -119,12 +119,37 @@ export async function uploadFile(file, onProgress, signal) {
   return start.upload_id;
 }
 
+/** Forget an uploaded video. Best effort: the server tidies up by itself in the end. */
+export const dropUpload = (id) => request(`/api/uploads/${id}`, { method: "DELETE" }).catch(() => {});
+
+/** A picture from an uploaded video: query is "t=<seconds>" or "plate=1". */
+export async function getFrame(uploadId, query) {
+  const response = await request(`/api/uploads/${uploadId}/frame?${query}`);
+  if (!response.ok) throw new ApiError(response.status, null);
+  return response.blob();
+}
+
+/** Look for the keyboard again with the picture turned. Resolves to {found}. */
+export const detectKeyboard = (uploadId, tilt) => json(`/api/uploads/${uploadId}/detect`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ tilt }),
+});
+
+/** Fetch the video if it is a link, and find its keyboard. Resolves to the inspection. */
+export const inspect = (body, onEvent, signal) =>
+  follow("/api/inspect", body, onEvent, signal).then((event) => event.inspection);
+
+/** Transcribe a video. Resolves to the finished job. */
+export const transcribe = (body, onEvent, signal) =>
+  follow("/api/process", body, onEvent, signal).then((event) => event.job);
+
 /**
- * Start a transcription and follow its progress.
- * onEvent is called with every event object; resolves with the finished job.
+ * Start long work and follow its progress. onEvent is called with every
+ * event object; resolves with the one that says it is done.
  */
-export async function transcribe(body, onEvent, signal) {
-  const response = await request("/api/process", {
+async function follow(path, body, onEvent, signal) {
+  const response = await request(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -139,7 +164,7 @@ export async function transcribe(body, onEvent, signal) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let job = null;
+  let finished = null;
   for (;;) {
     const { value, done } = await reader.read();
     if (value) buffer += decoder.decode(value, { stream: true });
@@ -151,13 +176,13 @@ export async function transcribe(body, onEvent, signal) {
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.event === "error") throw new ApiError(200, event);
-      if (event.event === "done") job = event.job;
+      if (event.event === "done") finished = event;
       onEvent(event);
     }
     if (done) break;
   }
-  if (!job) {
+  if (!finished) {
     throw new ApiError(0, { error: "The connection dropped before the video was finished. Try again.", error_type: "network" });
   }
-  return job;
+  return finished;
 }

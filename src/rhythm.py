@@ -46,6 +46,17 @@ class Meter:
     #: Other readings that fit almost as well, best first:
     #: ``{"time_signature": "3/4", "bpm": 103.4, "closeness": 0.97}``.
     alternatives: list = field(default_factory=list)
+    #: Indices into ``beats`` where the music stands still (a fermata): the
+    #: beat is written once but lasts longer than its neighbours.
+    holds: list = field(default_factory=list)
+
+    def long_holds(self) -> list[int]:
+        """The held beats that last long enough to deserve a fermata."""
+        if not self.holds:
+            return []
+        length = np.diff(self.beats)
+        usual = float(np.median(length))
+        return [h for h in self.holds if h < len(length) and length[h] > 1.5 * usual]
 
     @property
     def time_signature(self) -> tuple[int, int]:
@@ -66,16 +77,70 @@ class Meter:
         return beats[idx] + (position - idx) * (beats[idx + 1] - beats[idx])
 
 
+ROLL_GAP = 0.09                 # the longest step within a rolled chord, in seconds
+ROLL_SPREAD = 0.30              # ... and the longest roll
+
+
+def rolled_chords(notes: list[Note]) -> list[list[int]]:
+    """Find chords that are rolled (arpeggiated) rather than struck at once.
+
+    A roll is a quick run up through the notes of a chord **that are all still
+    held when the last of them arrives**: that is what tells it from a fast
+    passage, where the fingers let go as they move on. The two hands may be
+    rolled side by side. It also stands on its own, with
+    clear space before and after compared with the steps inside it.
+
+    Returns the indices of each roll's notes, in the order they are struck.
+    """
+    order = sorted(range(len(notes)), key=lambda i: (notes[i].start, notes[i].midi))
+    rolls: list[list[int]] = []
+    i = 0
+    while i < len(order):
+        first = notes[order[i]].start
+        j = i + 1
+        while (j < len(order) and notes[order[j]].start - notes[order[j - 1]].start <= ROLL_GAP
+               and notes[order[j]].start - first <= ROLL_SPREAD):
+            j += 1
+        members = [notes[k] for k in order[i:j]]
+        spread = members[-1].start - first
+        good = len(members) >= 3 and spread > 0.055
+        if good:
+            before = first - notes[order[i - 1]].start if i else np.inf
+            after = notes[order[j]].start - members[-1].start if j < len(order) else np.inf
+            step = spread / (len(members) - 1)
+            good = (min(before, after) > max(1.6 * step, 0.08)
+                    and all(m.end >= members[-1].start - 0.005 for m in members)
+                    and len({m.midi for m in members}) == len(members))
+        if good:
+            # One hand climbing, or two side by side: at most two rising lines.
+            # (Notes a hair apart are struck together; their order says nothing.)
+            tops: list[Note] = []
+            for m in members:
+                below = [x for x in tops if m.midi > x.midi or m.start - x.start < 0.02]
+                if below:
+                    tops.remove(max(below, key=lambda x: x.midi))
+                tops.append(m)
+            good = len(tops) <= 2 and members[-1].midi > members[0].midi
+        if good:
+            rolls.append(list(order[i:j]))
+        i = j
+    return rolls
+
+
 def chord_onsets(notes: list[Note], window: float = 0.045) -> np.ndarray:
     """Nominal onset time of every note, with chords pulled together.
 
     A pianist never strikes the notes of a chord at exactly the same instant,
     and rolled chords are spread on purpose. Notes that start within a few
     hundredths of a second of each other are one musical event; they all get
-    that event's time. Returned in the order of ``notes``.
+    that event's time. A rolled chord straddles its beat, starting before and
+    ending after, and goes in the middle. Returned in the order of
+    ``notes``.
     """
-    order = np.argsort([n.start for n in notes], kind="stable")
-    out = np.zeros(len(notes))
+    out = np.full(len(notes), np.nan)
+    for roll in rolled_chords(notes):
+        out[roll] = float(np.mean([notes[k].start for k in roll]))
+    order = [k for k in np.argsort([n.start for n in notes], kind="stable") if np.isnan(out[k])]
     i = 0
     while i < len(order):
         first = notes[order[i]].start
@@ -100,21 +165,21 @@ def _onset_envelope(onsets: np.ndarray, length: int) -> np.ndarray:
     return np.convolve(env, kernel, mode="same")[:length]
 
 
-def _tempo_period(env: np.ndarray) -> tuple[float, float]:
-    """Most likely beat period in seconds, and how periodic the music is."""
+def _tempo_periods(env: np.ndarray, limit: int = 6) -> tuple[list[float], float]:
+    """Likely beat periods in seconds, best first, and how periodic the music is."""
     n = len(env)
     centred = env - env.mean()
     size = 1 << int(np.ceil(np.log2(2 * n)))
     spectrum = np.fft.rfft(centred, size)
     acf = np.fft.irfft(spectrum * np.conj(spectrum))[:n]
     if acf[0] <= 0:
-        return PREFERRED_PERIOD, 0.0
+        return [PREFERRED_PERIOD], 0.0
     acf = acf / acf[0]
 
     lo = int(RATE * 60.0 / MAX_BPM)
     hi = min(int(RATE * 60.0 / MIN_BPM), n // 2 - 1)
     if hi <= lo:
-        return PREFERRED_PERIOD, 0.0
+        return [PREFERRED_PERIOD], 0.0
     lags = np.arange(lo, hi + 1)
 
     def at(lag: np.ndarray) -> np.ndarray:
@@ -131,7 +196,12 @@ def _tempo_period(env: np.ndarray) -> tuple[float, float]:
         curve = a - 2 * b + c
         if curve < 0:
             lag += 0.5 * (a - c) / curve
-    return lag / RATE, float(np.clip(at(lags)[best], 0.0, 1.0))
+    smooth = np.convolve(score, [0.1, 0.2, 0.4, 0.2, 0.1], mode="same")
+    peaks = [i for i in range(1, len(smooth) - 1)
+             if smooth[i] >= smooth[i - 1] and smooth[i] > smooth[i + 1] and abs(i - best) > 3]
+    peaks.sort(key=lambda i: -smooth[i])
+    periods = [lag / RATE] + [float(lags[i]) / RATE for i in peaks[:limit - 1]]
+    return periods, float(np.clip(at(lags)[best], 0.0, 1.0))
 
 
 def _track_beats(env: np.ndarray, period: float, tightness: float = 12.0) -> np.ndarray:
@@ -219,6 +289,7 @@ UNSUPPORTED_COMPOUND = -1.5   # ... and a compound reading with no such notes at
 EMPTY_BEAT = 1.0          # beats of the bar on which nothing ever starts
 TEMPO_PULL = 0.4          # how much a reading loses for a beat nobody would tap
 TEMPO_SPREAD = 0.75       # ... in octaves either side of a comfortable tempo
+MUCH_BETTER = 0.35        # by how much another pulse must beat the first guess
 
 
 @dataclass
@@ -545,7 +616,8 @@ def analyse_meter(
     end = max(n.end for n in notes)
     env = _onset_envelope(onset_times, int(np.ceil(end * RATE)) + RATE)
 
-    period, confidence = _tempo_period(env)
+    periods, confidence = _tempo_periods(env)
+    period = periods[0]
     pulses = _track_beats(env, period)
     if len(pulses) < 4:
         pulses = _regular_beats(env, period)
@@ -574,14 +646,36 @@ def analyse_meter(
             pulses = _regular_beats(env, wanted)
             beat_options = ((TICKS, False), (TICKS, True))
 
-    pulses = _extend(pulses, first, end)
-    pulse_period = float(np.median(np.diff(pulses)))
-    evidence = _accents(notes, onset_times, pulses)
-
     bars_allowed = (beats_per_bar,) if beats_per_bar else (4, 3, 2)
     feels_allowed = (compound,) if compound is not None else (False, True)
-    (beat_ticks, bars, triple, phase), ranking = _metrical_grid(
-        evidence, pulse_period, bars_allowed, feels_allowed, beat_options)
+
+    def read(pulses: np.ndarray):
+        pulses = _extend(pulses, first, end)
+        pulse_period = float(np.median(np.diff(pulses)))
+        evidence = _accents(notes, onset_times, pulses)
+        found, ranking = _metrical_grid(evidence, pulse_period, bars_allowed, feels_allowed, beat_options)
+        return pulses, pulse_period, evidence, found, ranking
+
+    reading = read(pulses)
+    if not bpm and reading[4]:
+        # Freely played music has no clear period, and the first guess can be
+        # a pulse nobody would count. When some other pulse makes *much* more
+        # sense of the accents, the bass and the harmony, that is the one.
+        def merit(r) -> float:
+            eighths = np.mod(r[2].positions / (TICKS / 2), 1.0)
+            return r[4][0][0] + float(np.mean(np.minimum(eighths, 1.0 - eighths) < 0.12))
+
+        best = reading
+        for other in periods[1:]:
+            tried = _track_beats(env, other)
+            if len(tried) < 8:
+                continue
+            candidate = read(tried)
+            if (candidate[4] and candidate[4][0][0] > reading[4][0][0] + MUCH_BETTER
+                    and merit(candidate) > merit(best)):
+                best = candidate
+        reading = best
+    pulses, pulse_period, evidence, (beat_ticks, bars, triple, phase), ranking = reading
     alternatives = _alternatives(ranking, (beat_ticks, bars, triple), pulse_period)
 
     # Beat times: every ``beat_ticks`` ticks, starting from the phase.
@@ -590,9 +684,22 @@ def analyse_meter(
     beats = pulses[idx] + (position - idx) * (pulses[idx + 1] - pulses[idx])
     beats = _extend(beats, first, end)
 
-    # First bar line: the last one at or before the first note.
+    # Where the bar lines fall, as a beat number modulo the bar.
     anchor = int(np.argmin(np.abs(beats - _tick_time(pulses, phase))))
     downbeat = anchor % bars
+    # How heavy each beat is, for finding pauses that throw the bars off.
+    ticks = np.clip(np.round(np.interp(beats, pulses, np.arange(len(pulses)) * TICKS)).astype(int),
+                    0, len(evidence.weight) - 1)
+    inside = (beats >= pulses[0]) & (beats <= pulses[-1])
+    beats, downbeat, holds = _straighten_holds(
+        beats, bars, downbeat, evidence.weight[ticks] * inside, evidence.bass[ticks] * inside, onset_times)
+    # First bar line: the last one at or before the first note. A pickup may
+    # begin well inside a bar that starts before anything is heard.
+    ahead = bars + 1
+    lead = float(np.median(np.diff(beats[:8])))
+    beats = np.concatenate([beats[0] - lead * np.arange(ahead, 0, -1), beats])
+    downbeat = (downbeat + ahead) % bars
+    holds = [h + ahead for h in holds]
     first_beat = int(np.clip(np.searchsorted(beats, first + 1e-6, side="right") - 1, 0, len(beats) - 1))
     while downbeat + bars <= first_beat:
         downbeat += bars
@@ -611,7 +718,97 @@ def analyse_meter(
         downbeat=int(downbeat),
         confidence=round(float(confidence), 3),
         alternatives=alternatives,
+        holds=holds,
     )
+
+
+def _straighten_holds(
+    beats: np.ndarray, bars: int, phase: int, weight: np.ndarray, bass: np.ndarray, onsets: np.ndarray,
+) -> tuple[np.ndarray, int, list[int]]:
+    """Put the bar lines right again after the music has stood still.
+
+    A pianist lingers on a chord before the next phrase. The beat tracker
+    counts straight through, so if the pause is not a whole number of bars
+    every bar line after it is off (or, when most of the piece comes after,
+    every bar line before it). Pauses are the only places where this can
+    happen, so between them the bar lines stay as regular as they were, and
+    each stretch may choose for itself on which beat its bars begin. It must
+    be clearly better, over several bars, to be allowed to differ.
+
+    ``weight`` and ``bass`` are the accents on each beat. Returns the beats
+    with each such pause written as the few beats it stands for, the phase
+    (index of a downbeat modulo ``bars``), and the held beats.
+    """
+    n = len(beats)
+    if n < 4 * bars:
+        return beats, phase, []
+    period = float(np.median(np.diff(beats)))
+    at = np.unique(np.round(onsets, 3))
+    gaps = [(x, y) for x, y in zip(at, at[1:]) if y - x > 2.4 * period]
+    if not gaps:
+        return beats, phase, []
+    # Slow chords one after another (a last, broadened bar) are one pause.
+    stills: list[list[float]] = []
+    for x, y in gaps:
+        if stills and stills[-1][-1] == x:
+            stills[-1].append(y)
+        else:
+            stills.append([x, y])
+    # Each pause: the beat of the last thing played, and the beat of the next.
+    spots = [(int(np.argmin(np.abs(beats - s[0]))), int(np.argmin(np.abs(beats - s[-1])))) for s in stills]
+    edges = [0] + [b for _, b in spots] + [n]
+
+    pattern = np.full(bars, -1.0 / max(bars - 1, 1))
+    pattern[0] = 1.0
+    if bars == 4:
+        pattern[:] = (1.0, -0.6, 0.2, -0.6)
+    scale = float(np.mean(weight[weight > 0])) if (weight > 0).any() else 1.0
+    accent = weight / scale + 1.2 * bass
+    # gain[s][p]: how well stretch s fits bars that start on beats of phase p.
+    gain = np.zeros((len(edges) - 1, bars))
+    for s, (a, b) in enumerate(zip(edges, edges[1:])):
+        for p in range(bars):
+            gain[s, p] = float((accent[a:b] * pattern[(np.arange(a, b) - p) % bars]).sum())
+
+    change = 4.0                                    # what a change of phase must earn
+    cost = gain[0].copy()
+    back = np.zeros_like(gain, dtype=int)
+    for s in range(1, len(gain)):
+        options = cost[:, None] - change * (1 - np.eye(bars))
+        back[s] = options.argmax(axis=0)
+        cost = options.max(axis=0) + gain[s]
+    # The reading found for the piece as a whole wins ties.
+    cost[phase % bars] += 1e-6
+    path = [int(cost.argmax())]
+    for s in range(len(gain) - 1, 0, -1):
+        path.append(int(back[s, path[-1]]))
+    path.reverse()
+    if all(p == phase % bars for p in path):
+        return beats, phase, []
+
+    out = list(beats[:spots[0][0] + 1])
+    holds: list[int] = []
+    for s, (last, following) in enumerate(spots):
+        here, there = (last - path[s]) % bars, (following - path[s + 1]) % bars
+        written = following - last
+        if path[s] != path[s + 1]:
+            # Finish the bar the pause is in, and no more.
+            written = (there - here) % bars or bars
+            # What is struck during the pause falls on the beat nearest to its
+            # share of the time.
+            struck = {0: beats[last], written: beats[following]}
+            for x in stills[s][1:-1]:
+                k = int(round(written * (x - beats[last]) / (beats[following] - beats[last])))
+                if 0 < k < written:
+                    struck.setdefault(k, x)
+            holds += [len(out) - 1 + k for k in sorted(struck) if k < written]
+            at_beats = sorted(struck)
+            out.extend(np.interp(np.arange(1, written + 1), at_beats, [struck[k] for k in at_beats]))
+        else:
+            out.extend(beats[last + 1:following + 1])
+        stop = spots[s + 1][0] if s + 1 < len(spots) else n - 1
+        out.extend(beats[following + 1:stop + 1])
+    return np.array(out), path[0], holds
 
 
 def _tick_time(pulses: np.ndarray, tick: float) -> float:

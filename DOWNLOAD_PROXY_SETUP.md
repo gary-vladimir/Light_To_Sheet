@@ -18,6 +18,7 @@ User → Cloud Run (video2notes.app) → Cloudflare Tunnel → Your Mac → YouT
 - macOS with Python 3.10+
 - `yt-dlp`, `flask`, and `waitress` installed (`pip install yt-dlp flask waitress`)
 - `cloudflared` CLI (installed below)
+- FFmpeg installed (`brew install ffmpeg`) — joins picture and sound; without it videos arrive silent, and the pedal, dynamics and octave can't be heard
 - Deno installed (`brew install deno`) — required by yt-dlp for YouTube
 - A domain on Cloudflare (we use `video2notes.app`)
 

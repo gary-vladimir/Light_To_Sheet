@@ -7,9 +7,10 @@ import { startStage } from "./stage.js";
 import { Player } from "./player.js";
 import { Overview, RollView } from "./roll.js";
 import { SheetView } from "./sheet.js";
+import { AlignView } from "./align.js";
 
 const app = $("app");
-const scenes = { idle: $("scene-idle"), working: $("scene-working"), studio: $("scene-studio") };
+const scenes = { idle: $("scene-idle"), align: $("scene-align"), working: $("scene-working"), studio: $("scene-studio") };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const state = {
@@ -19,6 +20,7 @@ const state = {
   file: null,        // File chosen on the start screen
   job: null,         // the job open in the studio
   abort: null,       // AbortController of the running transcription
+  upload: null,      // id of the video on the server while it is being aligned
   dirty: true,
   history: [],       // corrections as they were before each change, for Undo
   loop: { on: false, from: 1, to: 4 },     // bars to repeat, counted from 1
@@ -26,6 +28,7 @@ const state = {
 
 const stage = startStage($("beams"), $("kb"));
 const player = new Player();
+const align = new AlignView();
 const roll = new RollView($("roll"), player,
   (note, point) => pickNote(note, point),
   (note, event) => hoverInRoll(note, event));
@@ -54,7 +57,7 @@ function setScene(name) {
     closeNoteMenu();
     setFixing(false);
     hideTip();
-    stage.start();
+    if (name === "align") stage.stop(); else stage.start();
   }
   if (name !== "idle") hideMessage();
   window.scrollTo(0, 0);
@@ -71,8 +74,8 @@ function hideMessage() { $("start-error").hidden = true; }
 function explain(err) {
   // An error from the API, in words that say what to do next.
   const advice = {
-    no_keyboard: "It needs to show a piano keyboard with notes falling onto it. If the keyboard only appears after an intro, use “Use only part of the video” to skip it.",
-    no_notes: "If the notes only start after an intro, use “Use only part of the video” to skip it.",
+    no_keyboard: "It needs to show a piano keyboard with notes falling onto it. ",
+    no_notes: "Notes should fall onto the keys from above. Check that the line sits where they land.",
     not_piano: "This is built for Synthesia-style piano videos. If this is one, download it and upload the file instead.",
     download_failed: "YouTube sometimes blocks downloads. Download the video yourself, then choose the file here.",
     too_long: "",
@@ -179,7 +182,7 @@ $("try-sample").addEventListener("click", async () => {
     const response = await fetch("/static/sample/ode-to-joy.mp4");
     if (!response.ok) throw new Error(String(response.status));
     chooseFile(new File([await response.blob()], "Ode to Joy (sample).mp4", { type: "video/mp4" }));
-    run("");
+    run("", { check: false });
   } catch {
     showMessage("The sample couldn't be loaded.", "Check your connection and try again.");
   } finally {
@@ -209,51 +212,104 @@ function setStep(step, fraction, note) {
   $("meter").setAttribute("aria-valuenow", String(Math.round(total * 100)));
 }
 
-async function run(url) {
-  const file = state.file;
-  state.abort = new AbortController();
-  const { signal } = state.abort;
-
+function startSteps(title, fetchLabel) {
   for (const li of $("steps").children) {
     li.dataset.state = "pending";
     li.querySelector(".step-note").textContent = "";
   }
-  $("fetch-label").textContent = file ? "Upload the video" : "Fetch the video from YouTube";
-  $("work-title").textContent = file ? "Reading your video" : "Reading the video";
+  if (fetchLabel) $("fetch-label").textContent = fetchLabel;
+  $("work-title").textContent = title;
   setScene("working");
-  setStep("fetch", 0, "");
+}
 
-  const body = {
-    trim_start: $("trim-start").value.trim(),
-    trim_end: $("trim-end").value.trim(),
-  };
-  try {
-    if (file) {
-      body.upload_id = await api.uploadFile(file, (f) => {
-        setStep("fetch", f, `${bytes(f * file.size)} of ${bytes(file.size)}`);
-      }, signal);
-    } else {
-      body.youtube_url = url;
-    }
-    const job = await api.transcribe(body, (event) => {
-      if (event.event !== "progress") return;
-      const step = STEP_OF[event.stage];
-      if (!step) return;
-      // Keep the facts worth reading ("Found 88 keys") under their step.
-      const note = event.fraction >= 1 || step === "fetch" ? event.message : undefined;
-      setStep(step, event.fraction, note);
+const onStep = (event) => {
+  if (event.event !== "progress") return;
+  const step = STEP_OF[event.stage];
+  if (!step) return;
+  // Keep the facts worth reading ("Found 88 keys") under their step.
+  const note = event.fraction >= 1 || step === "fetch" ? event.message : undefined;
+  setStep(step, event.fraction, note);
+};
+
+/**
+ * From a video to a song: send it, look for the keyboard, let the person
+ * check it, transcribe. With check = false the keyboard is only shown when
+ * it wasn't recognised.
+ */
+async function run(url, { check = true } = {}) {
+  const file = state.file;
+  state.abort = new AbortController();
+  const { signal } = state.abort;
+
+  const send = async () => {
+    if (!file) return { youtube_url: url };
+    const upload_id = await api.uploadFile(file, (f) => {
+      setStep("fetch", f, `${bytes(f * file.size)} of ${bytes(file.size)}`);
     }, signal);
+    state.upload = upload_id;
+    return { upload_id };
+  };
 
-    clearFile();
-    urlInput.value = "";
-    openJob(job);
-    refreshLibrary();
+  try {
+    startSteps(file ? "Opening your video" : "Opening the video",
+      file ? "Upload the video" : "Fetch the video from YouTube");
+    setStep("fetch", 0, "");
+    let video = await api.inspect(await send(), onStep, signal);
+    state.upload = video.upload_id;
+
+    let problem = video.found ? null
+      : "The keyboard wasn't recognised by itself. Drag the edges to the ends of the keys, and the line to where the notes land.";
+    let plan = { alignment: null, trim_start: "", trim_end: "" };
+    for (let ask = check || Boolean(problem); ; ask = true) {
+      if (ask) {
+        setScene("align");
+        plan = await align.open(video, problem);
+        if (!plan) { leaveVideo(); return; }
+      }
+      startSteps("Reading your video");
+      setStep("survey", 0);
+      const transcribe = () => api.transcribe({ upload_id: video.upload_id, ...plan }, onStep, signal);
+      try {
+        let job;
+        try {
+          job = await transcribe();
+        } catch (err) {
+          if (err.type !== "upload_gone") throw err;
+          // The server has tidied the video away in the meantime: send it again.
+          setStep("fetch", 0, "");
+          const again = await api.inspect(await send(), onStep, signal);
+          state.upload = again.upload_id;
+          video = { ...video, upload_id: again.upload_id };
+          job = await transcribe();
+        }
+        state.upload = null;
+        align.close();
+        clearFile();
+        urlInput.value = "";
+        openJob(job);
+        refreshLibrary();
+        return;
+      } catch (err) {
+        // These can be put right by aligning differently, or using another part.
+        if (!["no_keyboard", "no_notes", "too_long", "validation"].includes(err.type)) throw err;
+        problem = explain(err).filter(Boolean).join(" ");
+      }
+    }
   } catch (err) {
-    setScene("idle");
-    if (err.name !== "AbortError") showMessage(...explain(err));
+    if (err.name === "AbortError") { leaveVideo(); return; }
+    leaveVideo();
+    showMessage(...explain(err));
   } finally {
     state.abort = null;
   }
+}
+
+/** Back to the start; the video on the server is not needed any more. */
+function leaveVideo() {
+  if (state.upload) api.dropUpload(state.upload);
+  state.upload = null;
+  align.close();
+  setScene("idle");
 }
 
 $("cancel").addEventListener("click", () => {
@@ -441,8 +497,11 @@ async function showSong(doc, { keepPosition }) {
   const position = player.time;
 
   const length = (summary.last_note ?? 0) - (summary.first_note ?? 0);
+  const keys = music.keys || [];
   $("song-facts").textContent =
-    `${summary.notes} notes, ${duration(length)}, read from a ${kb.n_keys || 88}-key keyboard`;
+    `${summary.notes} notes, ${duration(length)}, `
+    + (keys.length > 1 ? keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then ")
+      : `read from a keyboard of ${kb.n_keys || 88} keys`);
 
   const list = $("heads-up");
   list.textContent = "";
@@ -461,6 +520,7 @@ async function showSong(doc, { keepPosition }) {
   $("octave-out").textContent = (settings.transpose > 0 ? "+" : "") + String((settings.transpose || 0) / 12);
   fillHands(music.hands_method === "fixed" ? "colour" : music.hands_method);
   $("set-split").value = settings.split_point ? String(settings.split_point) : "";
+  $("set-chords").checked = settings.chord_names !== false;
   const changed = settings.bpm || settings.time_signature || settings.downbeat_shift || settings.key_fifths != null
     || settings.transpose || settings.split_point;
   $("reset-notation").hidden = !changed;
@@ -837,6 +897,7 @@ $("set-key").addEventListener("change", () => applySettings({ key_fifths: Number
 $("set-split").addEventListener("change", () => {
   applySettings({ split_point: $("set-split").value ? Number($("set-split").value) : null });
 });
+$("set-chords").addEventListener("change", () => applySettings({ chord_names: $("set-chords").checked }));
 $("reset-notation").addEventListener("click", () => applySettings({}, true));
 $("notation").addEventListener("click", (e) => {
   const button = e.target.closest("button");

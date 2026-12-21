@@ -124,6 +124,67 @@ def test_a_video_without_a_keyboard_ends_in_a_clear_error(client, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Checking the keyboard before transcribing
+# ---------------------------------------------------------------------------
+
+def test_a_video_is_looked_at_aligned_and_transcribed(client, videos):
+    path, truth = videos["tilted"]
+    upload_id = _upload(client, path)
+    events = _events(client.post("/api/inspect", json={"upload_id": upload_id}))
+    assert events[-1]["event"] == "done"
+    seen = events[-1]["inspection"]
+    assert seen["upload_id"] == upload_id and seen["title"] == "My Song" and seen["has_plate"]
+    assert (seen["width"], seen["height"]) == (854, 480)
+    alignment = seen["found"]["alignment"]
+    assert abs(alignment["tilt"] + 3) <= 0.3
+
+    url = f"/api/uploads/{upload_id}"
+    for query in ("t=2.5", "t=9999", "plate=1"):
+        picture = client.get(f"{url}/frame?{query}")
+        assert picture.status_code == 200 and picture.data[:2] == b"\xff\xd8", query
+    assert client.get(f"{url}/frame?t=soon").status_code == 400
+
+    again = client.post(f"{url}/detect", json={"tilt": -3}).get_json()["found"]
+    assert again["n_white"] == seen["found"]["n_white"]
+    assert client.post(f"{url}/detect", json={"tilt": 90}).status_code == 400
+    assert client.post(f"{url}/detect", json={"tilt": "a lot"}).status_code == 400
+
+    # A mistake in the alignment is told at once, and the video stays for another try.
+    wrong = client.post("/api/process", json={"upload_id": upload_id, "alignment": {**alignment, "low": 37}})
+    assert wrong.status_code == 400
+    events = _events(client.post("/api/process", json={
+        "upload_id": upload_id, "alignment": alignment, "trim_start": "2", "trim_end": ""}))
+    assert events[-1]["event"] == "done", events[-1]
+    doc = events[-1]["job"]["transcription"]
+    assert doc["aligned_by_hand"] and doc["alignment"]["low"] == alignment["low"]
+    assert abs(doc["summary"]["notes"] - sum(n.start >= 2 for n in truth)) <= 3
+
+    # Done with: the video is gone, and that is said in a way the page can act on.
+    gone = client.post("/api/process", json={"upload_id": upload_id})
+    assert gone.status_code == 400 and gone.get_json()["error_type"] == "upload_gone"
+    assert client.get(f"{url}/frame?t=1").status_code == 400
+
+
+def test_a_failed_video_can_be_tried_again_or_let_go(client, tmp_path):
+    import subprocess
+
+    import app as web
+
+    path = str(tmp_path / "card.mp4")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=6:size=640x360:rate=24",
+         "-pix_fmt", "yuv420p", path], check=True)
+    upload_id = _upload(client, path)
+    seen = _events(client.post("/api/inspect", json={"upload_id": upload_id}))[-1]["inspection"]
+    assert seen["found"] is None
+    failed = _events(client.post("/api/process", json={"upload_id": upload_id}))[-1]
+    assert failed["error_type"] == "no_keyboard"
+    assert client.get(f"/api/uploads/{upload_id}/frame?t=1").status_code == 200
+    assert client.delete(f"/api/uploads/{upload_id}").status_code == 200
+    assert not os.path.exists(os.path.join(web.WORK_DIR, upload_id))
+
+
+# ---------------------------------------------------------------------------
 # Corrections, upgrades, cancelling
 # ---------------------------------------------------------------------------
 
@@ -299,6 +360,21 @@ def test_one_person_cannot_reach_anothers_songs(signed_in):
     ]:
         assert getattr(client, method)(url, headers=_as("ben"), json=body).status_code == 404, (method, url)
     assert client.get(f"/api/jobs/{job_id}", headers=_as("ana")).get_json()["title"] == "Demo"
+
+
+def test_one_person_cannot_look_at_anothers_video(signed_in):
+    import app as web
+
+    upload = signed_in.post("/api/uploads", json={"filename": "a.mp4", "size": 5}, headers=_as("ana")).get_json()
+    url = f"/api/uploads/{upload['upload_id']}"
+    assert signed_in.put(f"{url}?offset=0", data=b"12345", headers=_as("ana")).status_code == 200
+    ben = _as("ben")
+    assert signed_in.get(f"{url}/frame?t=0", headers=ben).status_code >= 400
+    assert signed_in.post(f"{url}/detect", json={"tilt": 0}, headers=ben).status_code >= 400
+    assert signed_in.post("/api/inspect", json={"upload_id": upload["upload_id"]}, headers=ben).status_code >= 400
+    signed_in.delete(url, headers=ben)
+    assert os.path.exists(os.path.join(web.WORK_DIR, upload["upload_id"]))       # still Ana's
+    assert signed_in.get(f"{url}/frame?t=0").status_code == 401
 
 
 def test_one_person_cannot_add_to_anothers_upload(signed_in):
