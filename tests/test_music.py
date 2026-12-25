@@ -84,6 +84,23 @@ def _measures(xml: str):
     return root, list(root.iter("measure"))
 
 
+def bars_that_add_up(xml: str, measure_ticks: int) -> int:
+    """Check that every voice that is written fills its bar (a second one with blanks). Returns how many bars there are."""
+    _, measures = _measures(xml)
+    for measure in measures:
+        totals, now = {"1": 0, "5": 0}, 0
+        for part in measure:
+            if part.tag in ("note", "backup", "forward") and part.find("chord") is None:
+                ticks, voice = int(part.find("duration").text), part.findtext("voice")
+                now += -ticks if part.tag == "backup" else ticks
+                assert 0 <= now <= measure_ticks
+                if voice:                       # without one it only goes to the place of a mark, and back
+                    totals[voice] = totals.get(voice, 0) + ticks
+        assert set(totals) <= {"1", "2", "5", "6"}
+        assert set(totals.values()) == {measure_ticks} == {now}
+    return len(measures)
+
+
 @pytest.mark.parametrize("song", [
     lambda: demo_song(seconds=24, bpm=100), lambda: waltz(120), lambda: six_eight(66),
 ])
@@ -91,18 +108,7 @@ def test_every_bar_adds_up(song):
     notes = as_notes(song())
     meter = analyse_meter(notes)
     score = build_score(notes, meter, detect_key(notes), "Test")
-    xml = score_to_musicxml(score)
-    _, measures = _measures(xml)
-    assert len(measures) == len(score.measures)
-    for measure in measures:
-        # Every voice that is written fills its bar (a second one with blanks).
-        totals = {"1": 0, "5": 0}
-        for part in measure:
-            if part.tag in ("note", "forward") and part.find("chord") is None:
-                voice = part.find("voice").text
-                totals[voice] = totals.get(voice, 0) + int(part.find("duration").text)
-        assert set(totals) <= {"1", "2", "5", "6"}
-        assert set(totals.values()) == {score.measure_ticks}
+    assert bars_that_add_up(score_to_musicxml(score), score.measure_ticks) == len(score.measures)
 
 
 def test_score_keeps_every_pitch():

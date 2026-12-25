@@ -19,10 +19,12 @@ import { explain, onScene, scene, setScene, showMessage } from "./scenes.js";
 import { Player } from "./player.js";
 import { Overview, RollView } from "./roll.js";
 import { SheetView } from "./sheet.js";
+import { loadEngraver } from "./engraver.js";
 
 export const state = {
   job: null,         // the open job, as the server sent it
   dirty: true,       // something moved: draw the next frame even when not playing
+  covered: false,    // the music stand is in front: the studio needn't draw itself
   history: [],       // corrections as they were before each change, for Undo
 };
 
@@ -32,7 +34,7 @@ export const overview = new Overview($("overview"), player);
 export const sheet = new SheetView({
   host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
   playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"), back: $("to-playhead"),
-}, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); } });
+}, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); }, standstill: (seconds) => player.bridge(seconds) });
 
 const listeners = new Map();
 export function on(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }
@@ -42,6 +44,7 @@ function emit(type, detail) { for (const fn of listeners.get(type) || []) fn(det
 export const currentDoc = () => (state.job && state.job.transcription) || null;
 
 onScene((name) => {
+  if (name !== "opening") onItsWay?.abort();
   if (name === "studio") {
     roll.resize();
     overview.resize();
@@ -54,11 +57,20 @@ onScene((name) => {
 // ============================================================
 // Opening a song
 // ============================================================
+let onItsWay = null;                     // calls off the song that is being fetched
+
+/** Fetch a song and show it, unless something else is opened or begun meanwhile. */
 export async function openJobById(id) {
+  onItsWay?.abort();
+  const { signal } = onItsWay = new AbortController();
+  loadEngraver().catch(() => {});                  // the score will need it: fetched along with the song, not after it
   try {
-    openJob(await api.getJob(id));
+    const job = await api.getJob(id, signal);
+    onItsWay = null;
+    openJob(job);
   } catch (err) {
-    history.replaceState(null, "", location.pathname);
+    if (signal.aborted) return;
+    if (err.type !== "network") history.replaceState(null, "", location.pathname);
     setScene("idle");
     showMessage(...explain(err));
   }
@@ -272,9 +284,11 @@ for (const type of ["state", "seek", "ended", "hands", "loop"]) {
 function frame() {
   if (scene() === "studio" && (player.playing || state.dirty)) {
     state.dirty = false;
-    roll.draw();
-    overview.draw();
-    sheet.setTime(player.time, player.playing);
+    if (!state.covered) {
+      roll.draw();
+      overview.draw();
+      sheet.setTime(player.time, player.playing);
+    }
     emit("frame", player.time);
   }
   requestAnimationFrame(frame);

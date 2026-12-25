@@ -66,14 +66,6 @@ export function lineInView(lines, current, view) {
   return whole < 0 ? lines.length - 1 : whole;
 }
 
-/**
- * Whether the song has just gone round by itself: it repeats a passage and is
- * back at the start of it, having played to the end. Nobody has jumped then.
- */
-export function wentRound(before, now, loop) {
-  return Boolean(loop) && Math.abs(now - loop[0]) < 0.1 && before > loop[1] - 0.4 && before <= loop[1] + 0.2;
-}
-
 /** Where to scroll for a line to be as far down as before, and in view as a whole if it fits. */
 export function sameSpot(line, offset, view) {
   const lowest = Math.max(0, view.height - (line.bottom - line.top));

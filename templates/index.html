@@ -12,7 +12,16 @@
   <meta name="description" content="Turn a Synthesia-style piano video into sheet music, MIDI and a piano roll you can play back. Paste a YouTube link or upload a file.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">
+  <link id="fonts" rel="stylesheet" media="print"
+        href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap">
+  <script>
+    // A first visit doesn't wait for Google's fonts: the page shows without them until they
+    // arrive. After that they are in the browser, and the page starts with them.
+    (function (fonts, name) {
+      fonts.onload = function () { fonts.media = "all"; try { localStorage.setItem(name, "true"); } catch (_) { /* then not */ } };
+      try { if (localStorage.getItem(name)) fonts.media = "all"; } catch (_) { /* a first visit every time */ }
+    })(document.getElementById("fonts"), "video2notes.fonts");
+  </script>
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/edit.css">
   <link rel="stylesheet" href="/static/css/stand.css">
@@ -31,6 +40,7 @@
   <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 8h8.5M18.5 8H20M4 16h1.5M11.5 16H20"/><circle cx="15.5" cy="8" r="2.6"/><circle cx="8.5" cy="16" r="2.6"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m5 19 .9-4L15.6 5.3a1.8 1.8 0 0 1 2.55 0l.55.55a1.8 1.8 0 0 1 0 2.55L9 18.1z"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
+  <symbol id="i-paper" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><ellipse cx="9" cy="17.2" rx="3.9" ry="2.9" transform="rotate(-22 9 17.2)" fill="currentColor"/><path d="M12.7 16V4.5c.5 3.2 4.3 3.6 3.7 8"/></symbol>
 </svg>
 
@@ -89,18 +99,36 @@
     </div>
 
     <p class="fineprint">
-      <span id="fineprint">Works with any video that shows notes falling onto a piano keyboard.</span>
+      Works with any video that shows notes falling onto a piano keyboard, up to 30 minutes and 500 MB.
       No video to hand? <button type="button" class="link-btn" id="try-sample">Try it with a sample</button>
     </p>
 
     <section class="library" id="library" hidden aria-labelledby="library-title">
       <div class="library-head">
         <h2 id="library-title">Your songs</h2>
+        <p class="library-note waiting" id="songs-waiting" data-news="songs" role="status"></p>
         <p class="library-note" id="library-note"></p>
       </div>
       <ul class="library-list" id="library-list"></ul>
     </section>
+    <!-- What keeps people waiting (shell.js): in the library's place, while there is none. -->
+    <p class="waiting" id="start-waiting" data-news="start" role="status"></p>
   </main>
+
+  <!-- ===================== A song on its way ===================== -->
+  <main class="working" id="scene-opening" hidden>
+    <h1 class="headline" id="opening-title">Opening your song</h1>
+    <p class="waiting" id="opening-waiting" data-news="going" role="status"></p>
+    <button type="button" class="link-btn" id="opening-back">Back to the start</button>
+  </main>
+  <script>
+    // A link to a song: the start screen isn't what was asked for, so it doesn't show first.
+    if (/^#[0-9a-f-]{36}$/i.test(location.hash)) {
+      document.getElementById("app").dataset.scene = "opening";
+      document.getElementById("scene-idle").hidden = true;
+      document.getElementById("scene-opening").hidden = false;
+    }
+  </script>
 
   <!-- ===================== Check the keyboard ===================== -->
   <main class="align" id="scene-align" hidden>
@@ -181,6 +209,7 @@
     <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter">
       <div class="meter-fill" id="meter-fill"></div>
     </div>
+    <p class="waiting" id="work-waiting" data-news="going" role="status"></p>
     <button type="button" class="link-btn" id="cancel">Cancel</button>
   </main>
 
@@ -208,12 +237,15 @@
       <div class="head-end" id="head-end">
         <!-- Each tool shows its own button once a song is open. On a phone they are the first thing in the menu. -->
         <div class="studio-tools" id="studio-tools">
-          <button type="button" class="toggle" id="stand-open" hidden>Music stand</button>
-          <button type="button" class="toggle" id="original-open" aria-pressed="false" hidden>Original video</button>
-          <button type="button" class="toggle" id="practice-open" aria-pressed="false" hidden>Practice</button>
+          <button type="button" class="toggle" id="stand-open" title="The score alone, in pages to turn (S)" hidden>Music stand
+            <small>The score alone, in pages to turn</small></button>
+          <button type="button" class="toggle" id="original-open" aria-pressed="false" title="Watch it in step with the score (O)" hidden>Original video
+            <small>Watch it in step with the score</small></button>
+          <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
+            <small>The song waits until you have found the notes</small></button>
         </div>
         <div class="song-menu" id="song-menu">
-          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel">
+          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel" aria-label="Print or download, about this song">
             <span class="menu-word">Print or download</span>
             <svg class="icon fold-sign"><use href="#i-fold"/></svg>
             <svg class="icon menu-sign"><use href="#i-more"/></svg>
@@ -266,7 +298,7 @@
       </section>
 
       <div class="divider" id="divider" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="roll-pane"
-           aria-label="Share of the piano roll" aria-valuemin="20" aria-valuemax="80" aria-valuenow="45"></div>
+           aria-label="Share of the piano roll" aria-valuemin="20" aria-valuemax="75" aria-valuenow="45"></div>
 
       <section class="pane sheet-pane" id="sheet-pane" aria-label="Score">
         <div class="pane-bar sheet-bar" id="sheet-bar">
@@ -300,14 +332,14 @@
         </div>
 
         <form class="notation fold" id="notation" autocomplete="off" aria-label="How the score is written">
-          <label class="field">
-            <span>Tempo</span>
-            <span class="stepper">
+          <div class="field">
+            <label for="set-bpm">Tempo</label>
+            <span class="stepper" role="group" aria-label="Tempo">
               <button type="button" data-tempo="0.5" title="Half as fast">½×</button>
               <input id="set-bpm" type="number" min="20" max="400" step="1" inputmode="numeric">
               <button type="button" data-tempo="2" title="Twice as fast">2×</button>
             </span>
-          </label>
+          </div>
           <label class="field">
             <span>Time</span>
             <select id="set-time">
@@ -321,14 +353,14 @@
           </label>
           <div class="field">
             <span>Bar lines</span>
-            <span class="stepper">
+            <span class="stepper" role="group" aria-label="Bar lines">
               <button type="button" data-shift="-1" title="Move bar lines one beat earlier">Earlier</button>
               <button type="button" data-shift="1" title="Move bar lines one beat later">Later</button>
             </span>
           </div>
           <div class="field">
             <span>Octave</span>
-            <span class="stepper">
+            <span class="stepper" role="group" aria-label="Octave">
               <button type="button" data-octave="-1" title="One octave lower">Down</button>
               <output id="octave-out">0</output>
               <button type="button" data-octave="1" title="One octave higher">Up</button>
@@ -363,6 +395,28 @@
           <svg class="icon"><use href="#i-up"/></svg>Back to the playhead</button>
       </section>
     </div>
+
+    <!-- To practise with (practice.js). -->
+    <section class="practice-bar" id="practice-bar" aria-label="Practice" hidden>
+      <div class="practice-choices">
+        <span class="practice-lead" id="practice-lead">You play</span>
+        <span class="choice practice-part" role="group" aria-labelledby="practice-lead">
+          <button type="button" id="part-L" class="left" data-part="L" aria-pressed="false">Left</button>
+          <button type="button" id="part-LR" data-part="LR" aria-pressed="false">Both</button>
+          <button type="button" id="part-R" class="right" data-part="R" aria-pressed="false">Right</button>
+        </span>
+        <button type="button" class="toggle" id="practice-wait" aria-pressed="true"
+                title="Off: the song keeps going, and you see afterwards what you hit">Wait for me</button>
+        <label class="check" id="practice-own" hidden><input type="checkbox" id="practice-silent"> My keyboard has its own sound</label>
+      </div>
+      <div class="practice-news">
+        <p id="practice-say" role="status"></p>
+        <button type="button" class="quiet-btn" id="practice-act" hidden></button>
+        <button type="button" class="link-btn" id="practice-whole" hidden>Back to the whole song</button>
+        <button type="button" class="link-btn" id="practice-midi" hidden>Use a MIDI keyboard</button>
+      </div>
+      <button type="button" class="link-btn" id="practice-done">Done</button>
+    </section>
 
     <footer class="transport" id="transport">
       <div class="transport-line">
@@ -399,6 +453,7 @@
         </label>
       </div>
     </footer>
+    <p class="waiting" id="studio-waiting" data-news="going" role="status"></p>
   </main>
 
   <!-- The name of the note under the pointer, in the roll or the score. -->
@@ -420,8 +475,48 @@
     <dl class="keys-list" id="keys-list"></dl>
     <form method="dialog"><button class="quiet-btn">Close</button></form>
   </dialog>
+
+  <!-- The music stand: the score alone, in pages to turn (stand.js). -->
+  <dialog class="stand" id="stand" aria-label="Music stand">
+    <div class="stand-screen" id="stand-screen">
+      <div class="stand-sheets" id="stand-sheets" tabindex="-1" autofocus>
+        <button type="button" class="stand-turn" id="stand-back" aria-label="Previous page"></button>
+        <button type="button" class="stand-turn" id="stand-on" aria-label="Next page"></button>
+        <p class="stand-status" id="stand-status" role="status"></p>
+      </div>
+      <div class="stand-tools" id="stand-tools" role="toolbar" aria-label="Music stand">
+        <button type="button" id="stand-close" aria-label="Close the music stand" title="Close (Esc)">
+          <svg class="icon"><use href="#i-close"/></svg></button>
+        <button type="button" id="stand-smaller" aria-label="Smaller notes" title="Smaller notes (−)">
+          <svg class="icon"><use href="#i-note"/></svg></button>
+        <button type="button" id="stand-larger" aria-label="Larger notes" title="Larger notes (+)">
+          <svg class="icon"><use href="#i-note"/></svg></button>
+        <output class="stand-number" id="stand-number"></output>
+        <button type="button" id="stand-dark" aria-pressed="false" aria-label="Dark paper" title="Dark paper (D)">
+          <svg class="icon"><use href="#i-paper"/></svg></button>
+        <button type="button" id="stand-play" aria-label="Play" title="Play (P)">
+          <svg class="icon"><path id="stand-play-icon" d="M7 4l14 8-14 8z" fill="currentColor"/></svg></button>
+      </div>
+      <!-- Where the score is engraved before it is cut into pages. -->
+      <div class="stand-strip" id="stand-strip" aria-hidden="true"><div id="stand-osmd"></div></div>
+    </div>
+  </dialog>
 </div>
 
-<script type="module" src="/static/js/main.js"></script>
+<script>
+  // Some of the page's files didn't arrive: the connection broke off, or a new version
+  // came out this very moment and took the old files' place. Starting over helps, once.
+  function startOver() {
+    try {
+      const last = Number(sessionStorage.getItem("started over") || 0);
+      sessionStorage.setItem("started over", String(Date.now()));
+      if (Date.now() - last > 60000) { location.reload(); return; }
+    } catch { /* nothing can be kept here, so it can't be told how often this happened */ }
+    document.getElementById("start-error-title").textContent = "This page didn't load completely.";
+    document.getElementById("start-error-body").textContent = "Check your connection and reload the page.";
+    document.getElementById("start-error").hidden = false;
+  }
+</script>
+<script type="module" src="/static/js/main.js" onerror="startOver()"></script>
 </body>
 </html>
