@@ -9,7 +9,7 @@ from src.pipeline import TranscriptionError, decode_video
 from tests.synth import score
 
 
-@pytest.mark.parametrize("name", ["synthesia", "one_colour", "small_keyboard", "neighbours"])
+@pytest.mark.parametrize("name", ["synthesia", "one_colour", "small_keyboard", "names", "outlines", "neighbours"])
 def test_every_note_is_found_and_nothing_is_invented(decoded, name):
     result, truth = decoded[name]
     s = score(truth, result.notes)
@@ -38,8 +38,9 @@ def test_scroll_speed_is_measured(decoded, videos):
     assert speed == pytest.approx(96.0, rel=0.03)
 
 
-def test_hands_follow_the_colours(decoded):
-    result, truth = decoded["synthesia"]
+@pytest.mark.parametrize("name", ["synthesia", "outlines"])
+def test_hands_follow_the_colours(decoded, name):
+    result, truth = decoded[name]
     tracks, method = assign_hands(result.notes)
     assert method == "colour"
     assert len(tracks) == 2

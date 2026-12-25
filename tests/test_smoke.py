@@ -146,6 +146,30 @@ def test_a_black_key_in_thin_smoke_is_no_doubt(midi, aside):
     assert not maybe and not any(n.unsure for n in notes)
 
 
+@pytest.mark.parametrize("midi, held", [(62, None), (62, 60), (62, 61), (62, 64), (61, None), (61, 60), (61, 62)])
+@pytest.mark.parametrize("hole", [10, 200])
+def test_blocks_are_read_whatever_is_dark_inside_them(midi, held, hole):
+    """A printed name, or all of a block drawn as an outline: its sides are neither notes beside it nor two short ones of its own."""
+    blocks = [TruthNote(midi, 3.0, 3.6), TruthNote(midi, 3.62, 4.4)]
+    beside = [TruthNote(held, 2.6, 5.0)] if held else []
+    roll = _paint(COMPANY + beside + blocks)
+    inside = slice(_columns(midi).start + (1 if midi == 61 else 2), _columns(midi).stop - (1 if midi == 61 else 2))
+    for n in blocks:
+        first, last = int(n.start * RATE) + 2, int(n.end * RATE) - 2
+        for look in (roll.activity, roll.confirm):
+            look[first:min(first + hole, last), inside] = 10
+    notes, maybe = _read(roll)
+    s = score(COMPANY + beside + blocks, notes)
+    assert (s.missed, s.extra, maybe) == ([], [], [])
+    assert s.onset_error < 0.01 and s.offset_error < 0.01
+
+
+@pytest.mark.parametrize("held", [(61, 63), (60, 62), (60, 64), (60, 63)])
+def test_two_keys_do_not_make_one_between_them(held):
+    notes, maybe = _read(_paint(COMPANY + [TruthNote(midi, 3.0, 4.0) for midi in held]))
+    assert [n.midi for n in notes if 55 < n.midi < 70] == list(held) and maybe == []
+
+
 def test_smoke_alone_is_no_note():
     roll = _paint(COMPANY)
     for look, later in ((roll.activity, 0.0), (roll.confirm, 0.4)):

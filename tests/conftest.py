@@ -37,6 +37,12 @@ VIDEOS = {
         Style(low=36, high=84, x_margin=0.08, width=1280, height=720, fall_seconds=2.0),
         lambda: demo_song(seconds=9, low=36, high=84),
     ),
+    # The notes' names on their blocks, in dark letters.
+    "names": (Style(low=36, high=96, width=1280, height=720, background=(12, 12, 14), guide_lines=False, fall_seconds=1.6,
+                    names=0.6), quick_song),
+    # Blocks with nothing inside.
+    "outlines": (Style(low=36, high=96, width=1280, height=720, background=(12, 12, 14), guide_lines=False, outline=0.14),
+                 quick_song),
     # Every pair of neighbouring keys, with black-key blocks as wide as white ones.
     "neighbours": (
         Style(width=1280, height=720, black_block=0.95, black_shade=0.75),

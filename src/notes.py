@@ -20,6 +20,11 @@ and titles make no notes. Where smoke is so thick that a block can hardly be
 told from it, the reader says so: a note that was read on thin evidence is
 marked ``unsure``, and a block that only shows on one of the scan lines, or
 only when it leaves, isn't a note but a doubt for people to look at.
+
+Many videos print the notes' names on the blocks, and in some the blocks are
+mere outlines. All that is left of a block then are its two sides, but that is
+enough: light along both sides of a lane, with none beyond one of them, can
+only be that key's block.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ import numpy as np
 
 from .edges import Edges, Steps, chunks, follow, follow_back
 from .keyboard import KeyboardLayout
-from .lanes import bend_roll, fit_lanes
+from .lanes import LaneFit, bend_roll, fit_lanes
 from .roll import Roll
 
 # Cost of switching a key on, in "columns of unexplained activity". A block is
@@ -276,6 +281,46 @@ def _lane(key, layout: KeyboardLayout, shape: _BlockShape, s: int, col_weight: n
                  visible=bool(col_weight[core].mean() >= 0.5))
 
 
+def _spans(key, n_white: int) -> list[tuple[int, int]]:
+    """The white keys' widths a key's block lies in, and its number in the footprints there."""
+    spans = [(key.index - 1, 2), (key.index, 8)] if key.is_black else [(key.index, 4)]
+    return [(span, bit) for span, bit in spans if 0 <= span < n_white]
+
+
+def _outline(key, footprints: np.ndarray) -> list[slice]:
+    """Five groups of columns: beside a key's block, along its left side, inside it, along its right side, beside it."""
+    n_white, _, s = footprints.shape
+    block = [span * s + column for span, bit in _spans(key, n_white) for column in np.flatnonzero(footprints[span, bit] >= 0.5)]
+    first, last = int(block[0]), int(block[-1]) + 1
+    side = 2 if last - first >= 6 else 1
+    return [slice(max(first - 2, 0), first), slice(first, first + side), slice(first + 1, max(last - 1, first + 1)),
+            slice(last - side, last), slice(last, min(last + 2, n_white * s))]
+
+
+def _fill_holes(light: np.ndarray, outlines: list[list[slice]], lo: float, hi: float) -> None:
+    """Light up what is dark inside the blocks, in place: names printed on them, or all of it if they are outlines.
+
+    Where a lane is lit along both of its sides, and dark beyond one of them,
+    there is that key's block: no other one, nor any two, would look like
+    that. So whatever is dark in between is inside it.
+    """
+    for rows, _, _ in chunks(len(light)):
+        part = light[rows]
+        for before, left, inside, right, after in outlines:
+            sides = np.minimum(part[:, left].max(axis=1), part[:, right].max(axis=1))
+            lit = np.flatnonzero(sides >= hi)
+            if not len(lit) or inside.start == inside.stop:
+                continue
+            level = sides[lit]
+            hole = part[lit, inside].min(axis=1) < 0.6 * level          # the rest is just a pattern on the block
+            # At its rounded front, half a block is dim as well: beyond the side it has to be really dark.
+            # Beyond the edge of the picture there is nothing, either.
+            alone = [part[lit, beside].min(axis=1) < np.minimum(lo, 0.25 * level) if beside.start < beside.stop else True
+                     for beside in (before, after)]
+            lit = lit[hole & np.logical_or(*alone)]
+            part[lit, inside] = np.maximum(part[lit, inside], sides[lit, None])
+
+
 def _agreed(roll: Roll) -> np.ndarray:
     """Activity that both scan lines saw.
 
@@ -309,6 +354,9 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
     seen = _agreed(roll)
     edges = follow(roll, seen)
     lo, hi = _thresholds(edges.light)
+    # Where the blocks are, and how wide, is measured on whole blocks: the usual width will do to fill them.
+    usual = _footprints(layout, _BlockShape(LaneFit.white_margin, LaneFit.black_half), roll.cols_per_white)
+    _fill_holes(edges.light, [_outline(key, usual) for key in layout.keys], lo, hi)
     fit = fit_lanes(roll, layout, edges.light, lo, hi)
     if fit.moved:
         del seen, edges
@@ -460,6 +508,7 @@ class _Reader:
         self.footprints = _footprints(layout, shape, s)
         self.weight = roll.coverage if roll.coverage is not None else np.ones(layout.n_white * s, np.float32)
         self.lanes = [(key, _lane(key, layout, shape, s, self.weight)) for key in layout.keys]
+        self.outlines = [_outline(key, self.footprints) for key in layout.keys]
 
     def _keys_on(
         self, light: np.ndarray, seen: np.ndarray, rows_per_second: float,
@@ -498,6 +547,7 @@ class _Reader:
         ``seen`` is all the light there is, whether it falls or not.
         """
         n_rows = len(seen)
+        _fill_holes(edges.light, self.outlines, self.lo, self.hi)
         white_on, black_on, busy = self._keys_on(edges.light, seen, roll.rows_per_second)
         cores = {key.midi: lane.core for key, lane in self.lanes}
         own = _OwnColumns(white_on, black_on, self.footprints, cores, self.sharp)
@@ -525,6 +575,15 @@ class _Reader:
                 profile = light(own.middle(key, row), first, last)
                 return first + _refine_edge(profile, max(a - first, 0), min(b, last) - first, direction, limit - first)
 
+            def colour(first: int, last: int) -> tuple[int, int, int]:
+                """What colour a block is in its middle, or if that is dark, where it is lit."""
+                pixels, bright = roll.rgb[first:last, lane.core], seen[first:last, lane.core]
+                if np.median(bright) < self.hi:
+                    lit = seen[first:last, lane.foot] >= self.hi
+                    pixels = roll.rgb[first:last, lane.foot][lit] if lit.any() else pixels
+                blue, green, red = np.median(pixels.reshape(-1, 3), axis=0)
+                return int(red), int(green), int(blue)
+
             previous_end = 0
             arrived_until = -10 ** 9            # end row of the last run on this key that came down the lane
             for r0, r1 in _steady_runs(on, lambda first, last: light(lane.foot, first, last)):
@@ -546,8 +605,10 @@ class _Reader:
                 else:
                     arrived_until = r1
                 bright = own.level(edges.light, key, r0, r1)
-                pieces = _split_at_seams(roll.rgb[r0:r1], light(lane.core, r0, r1), seen[r0:r1], lane, r0, max_seam,
-                                         lambda row: own.sides(key, row))
+                # It is brighter than it was seen only where a hole was filled.
+                filled = (edges.light[r0:r1, lane.core] > np.maximum(seen[r0:r1, lane.core], 1)).any(axis=1)
+                pieces = _split_at_seams(roll.rgb[r0:r1], light(lane.core, r0, r1), seen[r0:r1], edges.light[r0:r1], filled,
+                                         lane, r0, max_seam, lambda row: own.sides(key, row))
                 # Something very short is only a note when both of its edges are beyond doubt.
                 shortest = 3 if len(pieces) == 1 and min(came, left) >= CLEAR else min_rows
                 for index, (a, b) in enumerate(pieces):
@@ -557,13 +618,7 @@ class _Reader:
                     # sit on a seam are already exact.
                     start = edge(a, b, -1, previous_end) if index == 0 and not hidden else float(a)
                     end = edge(a, b, +1, n_rows) if index == len(pieces) - 1 else float(b)
-                    bgr = np.median(roll.rgb[a:b, lane.core].reshape(-1, 3), axis=0)
-                    note = Note(
-                        midi=key.midi,
-                        start=roll.row_time(start),
-                        end=roll.row_time(end),
-                        color=(int(bgr[2]), int(bgr[1]), int(bgr[0])),
-                    )
+                    note = Note(midi=key.midi, start=roll.row_time(start), end=roll.row_time(end), color=colour(a, b))
                     blocks.append(_Block(note, key.is_black, came, left, clear_ends, bright, touches,
                                          own.company(key, r0, r1), b - a < min_rows))
                     previous_end = b
@@ -591,23 +646,23 @@ class _OwnColumns:
         near = slice(max(row - 6, 0), row + 7)
         return sum(bit for bit, on in self._reaching(span) if on[near].any())
 
-    def _spans(self, key) -> list[tuple[int, int]]:
-        """The white keys' widths a block lies in, and its number in the footprints there."""
-        spans = [(key.index - 1, 2), (key.index, 8)] if key.is_black else [(key.index, 4)]
-        return [(span, bit) for span, bit in spans if 0 <= span < self.n_white]
-
     def of(self, key, row: int) -> tuple[np.ndarray, np.ndarray]:
         """The columns of a key's block, and which of them are its own around ``row``."""
         columns, alone = [], []
-        for span, bit in self._spans(key):
+        for span, bit in _spans(key, self.n_white):
             block = np.flatnonzero(self.footprints[span, bit] >= 0.5)
             columns.append(span * self.s + block)
             alone.append(self.footprints[span, self._around(span, row) & ~bit][block] <= 0.35)
         return np.concatenate(columns), np.concatenate(alone)
 
     def company(self, key, first: int, last: int) -> float:
-        """For how much of the time between two rows there is a block right beside this one."""
-        others = [on[first:last] for span, own in self._spans(key) for bit, on in self._reaching(span) if bit != own]
+        """For how much of the time between two rows there is a block right beside this one.
+
+        All of it if there is one at both ends: what is printed on a block may interrupt it.
+        """
+        if all(any(self._around(span, row) & ~bit for span, bit in _spans(key, self.n_white)) for row in (first, last)):
+            return 1.0
+        others = [on[first:last] for span, own in _spans(key, self.n_white) for bit, on in self._reaching(span) if bit != own]
         return float(np.any(others, axis=0).mean())
 
     def sides(self, key, row: int) -> tuple[bool, bool]:
@@ -640,9 +695,11 @@ class _OwnColumns:
 
         None if that can't be told, because the blocks beside it are in the way.
         """
-        columns = self.middle(key, row)
-        step = steps[max(row - 3, 0):row + 4, columns].max(axis=0).mean()
-        share = float(step) / max(float(np.median(seen[first:last, columns])), 40.0) / self.sharp
+        def share_of(columns: np.ndarray) -> float:
+            step = steps[max(row - 3, 0):row + 4, columns].max(axis=0).mean()
+            return float(step) / max(float(np.median(seen[first:last, columns])), 40.0) / self.sharp
+
+        share = max(share_of(self.middle(key, row)), share_of(self.alone(key, row)))    # letters may hide the middle
         return share if self.of(key, row)[1].any() or share >= CLEAR else None
 
 
@@ -742,8 +799,8 @@ def _faint_rise(arrive: np.ndarray) -> int:
 
 
 def _split_at_seams(
-    rgb: np.ndarray, core_activity: np.ndarray, seen: np.ndarray, lane: _Lane, r0: int, max_seam: int,
-    sides: Callable[[int], tuple[bool, bool]],
+    rgb: np.ndarray, core_activity: np.ndarray, seen: np.ndarray, light: np.ndarray, filled: np.ndarray, lane: _Lane,
+    r0: int, max_seam: int, sides: Callable[[int], tuple[bool, bool]],
 ) -> list[tuple[int, int]]:
     """Split one on-run where two blocks of the same key meet.
 
@@ -754,6 +811,10 @@ def _split_at_seams(
     darkens the middle, and at most one of the edges. ``sides`` tells whether
     the left and right edge can be seen around a row, or lie under a
     neighbour's block; where both can, both have to dim.
+
+    Where a hole in a block was ``filled``, only its sides can tell. If that is
+    most of it, it is a mere outline, whose colour says nothing about seams:
+    there its ``light`` counts, as if there was something inside.
     """
     n = len(core_activity)
     r1 = r0 + n
@@ -768,14 +829,15 @@ def _split_at_seams(
         ref = np.median(mean, axis=0)
         return np.sqrt(((mean - ref) ** 2).sum(axis=1)) / level
 
+    hollow = filled.mean() > 0.5
     left, right = deviation(lane.left), deviation(lane.right)
     middle = deviation(lane.core)
-    seam = (np.maximum(left, right) >= 0.45) & (middle >= 0.07)
+    seam = (np.maximum(left, right) >= 0.45) & (middle >= 0.07) & (not hollow)
     # Smoke, or the glow of the blocks, may fill a seam with light. What is left of it is a darker line right across.
-    block = seen[:, lane.foot]
-    filled = cv2.morphologyEx(block, cv2.MORPH_CLOSE, np.ones((2 * max_seam + 1, 1), np.uint8),
+    block = (light if hollow else seen)[:, lane.foot]
+    whole = cv2.morphologyEx(block, cv2.MORPH_CLOSE, np.ones((2 * max_seam + 1, 1), np.uint8),
                               borderType=cv2.BORDER_REPLICATE)
-    line = ((block <= 0.85 * filled) | (filled < 0.5 * level)).all(axis=1) & (filled.max(axis=1) >= 0.5 * level)
+    line = ((block <= 0.85 * whole) | (whole < 0.5 * level)).all(axis=1) & (whole.max(axis=1) >= 0.5 * level)
     seam |= line
     seam[:2] = False
     seam[-2:] = False
@@ -796,12 +858,13 @@ def _split_at_seams(
         core = core_activity[d0:d1]
         dark = _runs(core <= max(1.1 * level, 1.25 * core.min()))[0]
         d0, d1 = d0 + dark[0], d0 + dark[1]
-        across = line[d0:d1].any()
+        across = (line & ~filled)[d0:d1].any()
         if d1 - d0 > (2 * max_seam if across else max_seam):
             continue                      # too long to be a seam; leave it alone
-        if (not across and all(sides(r0 + (d0 + d1) // 2))
-                and not all(dims(cols, d0, d1) for cols in (lane.left, lane.right))):
-            continue
+        if not across:
+            visible = [cols for cols, there in zip((lane.left, lane.right), sides(r0 + (d0 + d1) // 2)) if there]
+            if (len(visible) == 2 or filled[d0:d1].any()) and not all(dims(cols, d0, d1) for cols in visible):
+                continue
         pieces.append((r0 + start, r0 + d0))
         start = d1
     pieces.append((r0 + start, r1))

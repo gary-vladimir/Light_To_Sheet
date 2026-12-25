@@ -4,8 +4,8 @@ Synthetic Synthesia-style videos with known ground truth.
 ``render_video`` draws falling blocks over a keyboard from a list of notes and
 encodes the result with FFmpeg, so the engine can be scored against exactly
 what was drawn. The style knobs cover the variation seen in real videos:
-keyboard size and position, block widths, colours, compression, labels,
-sparkles and title cards.
+keyboard size and position, block widths, colours, compression, names on
+the blocks, sparkles and title cards.
 """
 
 from __future__ import annotations
@@ -50,7 +50,8 @@ class Style:
     white_inset: float = 0.06        # gap each side of a white block, in white widths
     seam_px: float = 1.5             # gap left at the top of every block (frame px)
     corner: float = 0.25             # corner radius in white widths
-    labels: bool = False
+    names: float = 0.0               # how tall the notes' names on the blocks are, in white-key widths
+    outline: float = 0.0             # blocks are only lines this thick, in white-key widths, with nothing inside
     sparkles: bool = False
     title_card: bool = False
     crf: int = 26
@@ -145,6 +146,18 @@ def _rounded_rect(img, x0, y0, x1, y1, radius, color) -> None:
     cv2.rectangle(img, (x0, y0 + r), (x1, y1 - r), color, -1)
     for cx, cy in ((x0 + r, y0 + r), (x1 - r, y0 + r), (x0 + r, y1 - r), (x1 - r, y1 - r)):
         cv2.circle(img, (cx, cy), r, color, -1)
+
+
+def _print_name(img, midi: int, box: tuple[float, float, float, float], white_w: float, size: float) -> None:
+    """Write a note's name on its block in dark letters, close to the end that lands."""
+    name = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")[midi % 12]
+    font, thick = cv2.FONT_HERSHEY_SIMPLEX, max(2, round(0.07 * white_w))
+    scale = size * white_w * (0.75 if _is_black(midi) else 1.0) / 22        # letters of this font are 22 px tall
+    (width, height), _ = cv2.getTextSize(name, font, scale, thick)
+    x0, y_top, x1, y_bottom = box
+    if y_bottom - y_top > 1.4 * height:
+        place = int((x0 + x1 - width) / 2), int(y_bottom - 0.15 * height)
+        cv2.putText(img, name, place, font, scale, (10, 10, 10), thick, cv2.LINE_AA)
 
 
 class _Smoke:
@@ -284,9 +297,12 @@ def render_video(path: str, notes: list[TruthNote], style: Style | None = None, 
             _add_glow(img, geo, [(box, color) for _, box, color in falling])
         for n, (x0, y_top, x1, y_bottom), color in falling:
             _rounded_rect(img, x0, y_top, x1, y_bottom, style.corner * geo.white_w, color)
-            if style.labels and y_bottom - y_top > 14 * scale:
-                cv2.putText(img, "CDEFGAB"[n.midi % 7], (int(x0 + 2 * scale), int(y_bottom - 4 * scale)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.3 * scale, (20, 20, 20), scale)
+            if style.outline:
+                line = style.outline * geo.white_w
+                _rounded_rect(img, x0 + line, y_top + line, x1 - line, y_bottom - line, style.corner * geo.white_w - line,
+                              style.background)
+            if style.names:
+                _print_name(img, n.midi, (x0, y_top, x1, y_bottom), geo.white_w, style.names)
         if smoke:
             smoke.over(img, t, front=True)
         if style.sparkles:
