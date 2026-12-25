@@ -1,7 +1,7 @@
 // Corrections as data (static/js/edits.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FIRST_ADDED, History, add, asIn, asRead, copyOf, corrected, countEdits, describeEdits, difference, isAsRead, limitsOf, openDoubts,
+import { FIRST_ADDED, History, add, asIn, asRead, copyOf, corrected, countEdits, describeEdits, difference, isAsRead, limitsOf, neighbour, openDoubts,
   remove, removedNotes, reshape, sameEdits, settle } from "../../static/js/edits.js";
 
 /** A song of four notes, as the server sends it: an octave up, with nothing corrected. */
@@ -145,7 +145,9 @@ test("one note goes back to what another set says about it, the others stay", ()
 test("corrections are told in a few words", () => {
   assert.equal(describeEdits({}), "");
   assert.equal(describeEdits({ deleted: [1, 2], hands: { 3: "L", 4: "L" }, changed: { 4: { midi: 60 } }, added: [{ id: FIRST_ADDED }], dismissed: [0], kept: [7] }),
-    "1 added, 1 changed, 1 moved to the other hand, 2 removed, 2 checked");
+    "1 note added, 1 changed, 1 moved to the other hand, 2 removed, 2 places checked");
+  assert.equal(describeEdits({ deleted: [1, 2], kept: [7] }), "2 notes removed, 1 place checked");
+  assert.equal(describeEdits({ dismissed: [0] }), "1 place checked");
 });
 
 test("sets are compared by what they say, not by how they are written", () => {
@@ -194,7 +196,7 @@ test("doubts are open until somebody has settled them", () => {
   [edits, id] = settle(doc, edits, third, false);
   assert.deepEqual([edits.dismissed, id], [[0], null]);
   assert.deepEqual(open(edits), []);
-  assert.equal(countEdits(edits), 3);
+  assert.equal(countEdits(edits), 1, "the note that came in: whoever finds that all is well has corrected nothing");
 
   assert.deepEqual(settle(doc, {}, second, false)[0].deleted, [2], "a note in the song that isn't one is taken out");
   for (const shape of [{ midi: 80 }, { hand: "L" }]) {
@@ -209,6 +211,21 @@ test("a note that was confirmed is doubtful again when that is undone", () => {
   const open = (edits) => openDoubts(doc, edits, corrected(doc, edits)).map((d) => d.key);
   assert.ok(!open(doc.edits).includes("note:2"));
   assert.ok(open({}).includes("note:2"));
+});
+
+test("from note to note: in the order of the music, a chord from its lowest note up", () => {
+  const notes = [[7, 2, 64], [1, 1, 60], [3, 2, 60], [2, 1, 67], [9, 2, 72]].map(([id, when, midi]) => ({ id, when, midi }));
+  const walk = (from, direction) => {
+    const seen = [];
+    for (let at = neighbour(notes, from, direction); at; at = neighbour(notes, at, direction)) seen.push(at.id);
+    return seen;
+  };
+  assert.deepEqual(walk({ when: 0, midi: 0 }, 1), [1, 2, 3, 7, 9]);
+  assert.deepEqual(walk({ when: 9, midi: 0 }, -1), [9, 7, 3, 2, 1]);
+  // From one that isn't there any more, because it has been removed or moved.
+  assert.equal(neighbour(notes, { when: 2, midi: 62 }, 1).id, 7);
+  assert.equal(neighbour(notes, { when: 2, midi: 62 }, -1).id, 3);
+  assert.equal(neighbour([], { when: 0, midi: 0 }, 1), null);
 });
 
 test("undo and redo walk back and forth, and a new change forgets what was undone", () => {

@@ -85,6 +85,7 @@ export class Follower {
     this.wrap = wrap;
     this.back = back;
     this.following = true;
+    this.covered = 0;              // so much at the lower end lies under something
     this._held = false;            // a finger is on the paper
     this._target = null;           // where a glide is on its way to
     this._reset();
@@ -128,6 +129,17 @@ export class Follower {
     this._offer();
   }
 
+  /** How far there still is to scroll; 0 when it has come to rest. */
+  get ahead() { return this._target === null ? 0 : this._target - this.view.top; }
+
+  /** Something lies over the lower end, so many pixels of it: what is being read stays above that. */
+  cover(pixels) {
+    if (pixels === this.covered) return;
+    this.covered = pixels;
+    this.wrap.style.setProperty("--covered", `${pixels}px`);     // the last line has to get above it, too (edit.css)
+    if (this.view.height) this._measure();
+  }
+
   /** What is being read, before the score is laid out anew. bar is the one with the playhead. */
   mark(bar) {
     const view = this.view, i = lineInView(this.lines, this.line, view), line = this.lines[i];
@@ -162,7 +174,7 @@ export class Follower {
   }
 
   _measure() {
-    this.view.height = this.wrap.clientHeight;
+    this.view.height = Math.max(0, this.wrap.clientHeight - this.covered);
     this.view.end = Math.max(0, this.wrap.scrollHeight - this.wrap.clientHeight);
   }
 

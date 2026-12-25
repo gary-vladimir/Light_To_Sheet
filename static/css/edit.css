@@ -10,6 +10,8 @@
 
 .fixes { flex: none; position: relative; }
 .fixes .in-force { margin: 0 -4px; color: var(--ink-soft); font-size: 13.5px; }
+#fixes-number { display: none; }
+@container (max-width: 480px) { #fixes-text { display: none; } #fixes-number { display: inline; } }
 .fixes-panel {
   position: absolute; z-index: 8; top: calc(100% + 6px); left: -4px; width: max-content; max-width: min(280px, 90vw);
   padding: 6px;
@@ -24,8 +26,17 @@
 .fixes-panel button:hover { background: rgba(255, 255, 255, 0.09); }
 .fixes-steps { flex: none; display: inline-flex; margin: 0 -4px; }
 .fixes-steps .icon { width: 20px; height: 20px; }
-.fix-steps { display: inline-flex; gap: 12px; }
-.fix-steps button:disabled { opacity: 0.4; cursor: default; }
+/* With little room there is either the line or the arrows: these come in with the first correction. */
+@container (max-width: 450px) { .roll-bar .fixes-steps:not(:has([aria-disabled="false"])) { display: none; } }
+/* Where only the score shows. */
+.fix-bar:has(> .roll-line) > .fix-lead { display: none; }                /* the line says so, too */
+.fix-bar .fixes-panel { left: auto; right: -4px; }
+@container (max-width: 660px) { .sheet-bar .fixes { display: none; } }    /* beside the button that corrects the arrows will do, */
+@container (max-width: 520px) { .sheet-bar .fixes-steps [aria-disabled="true"] { display: none; } }       /* and those that can be pressed */
+@media (max-width: 1000px) and (max-height: 500px) {                      /* the bar is a rail at the side */
+  .sheet-bar .fixes { display: none; }
+  .sheet-bar .fixes-steps { flex-direction: column; margin: 0; }
+}
 
 /* One line that says what can be done. When it doesn't fit it is left out, not
    cut: its text wraps into a second line nobody sees. */
@@ -69,12 +80,16 @@
   .roll-bar:has(#doubts-open:not([hidden])) .short { display: inline; }
 }
 @container (max-width: 480px) {
-  .roll-bar { column-gap: 5px; }
+  .roll-bar, .fix-bar { column-gap: 5px; }
   .roll-bar .toggle { padding: 0 10px; }
   .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
   .fixes-steps { margin: 0; }
 }
-@container (max-width: 510px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
+@container (max-width: 526px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
+@container (max-width: 410px) or ((min-width: 526.1px) and (max-width: 580px)) {
+  .roll-bar:has(#doubts-open:not([hidden])) .more { display: none; }
+}
+@container (max-width: 340px) { .roll-bar .more { display: none; } }
 
 /* ---- the menu of the note that is picked ---- */
 .note-menu {
@@ -102,7 +117,7 @@
   background: none; border: 0; border-radius: 6px;
 }
 .note-actions button:hover, .note-actions button:focus-visible { background: rgba(255, 255, 255, 0.09); }
-.note-menu button:disabled { background: none; color: var(--ink-faint); opacity: 0.55; cursor: default; }
+.note-menu button[aria-disabled="true"] { background: none; color: var(--ink-faint); opacity: 0.55; cursor: default; }
 
 @media (pointer: coarse) {
   .fixes-steps .icon-btn { width: 40px; height: 40px; }
@@ -112,7 +127,20 @@
   .note-steps .stepper > * { height: 40px; }
 }
 
+/* ---- correcting in the score ---- */
+/* Around every head of the note that is picked. */
+.note-ring.picked { z-index: 3; opacity: 1; border-width: 2.5px; }
+/* Below the last line of the score, so that it can get out from under a menu at the bottom of the window (follow.js). */
+.paper-wrap::after { content: ""; display: block; height: var(--covered, 0px); }
+@media print { .paper-wrap::after { display: none; } }
+
 /* ---- asking about a place the engine wasn't sure of ---- */
+/* The line under the head. One line at a time: the other one waits. */
+.places { display: flex; align-items: center; min-height: 34px; padding: 0 calc(var(--edge-r) - 9px) 0 var(--edge-l); }
+.places p { margin: 0; padding: 4px 0; }
+.places .link-btn { margin-left: 4px; font-size: inherit; }
+.places .icon-btn { margin-left: auto; }
+.places:not([hidden]) + .heads-up { display: none; }
 .check-count { color: var(--ink-faint); font-size: 13px; }
 .check-what { margin: 0; padding: 0 8px 8px; color: var(--ink-soft); font-size: 13.5px; line-height: 1.4; }
 .check-card kbd { float: right; margin: 0; font-size: 12px; color: var(--ink-soft); }

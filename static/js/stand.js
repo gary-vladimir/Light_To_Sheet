@@ -464,10 +464,7 @@ function light(time) {
     if (note.start > time) break;
     if (note.end > time) sounding.set(note.id, note.hand);
   }
-  // Practising marks them in the studio's score. While notes are corrected, the marks there mean something else.
-  if ($("fix-mode").getAttribute("aria-pressed") !== "true") {
-    for (const [id, hand] of sheet.marks) if (hand !== "removed") sounding.set(id, hand);
-  }
+  for (const [id, hand] of sheet.marks.awaited) sounding.set(id, hand);
   for (const [id, heads] of lit) {
     if (sounding.has(id)) continue;
     for (const el of heads) delete el.dataset.lit;

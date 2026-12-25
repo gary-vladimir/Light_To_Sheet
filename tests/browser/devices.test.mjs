@@ -78,7 +78,7 @@ test("two tabs with the same song: nothing that was corrected in one is lost in 
   // Undoing is only about what was done in this tab.
   await other.key("z", { meta: true });
   await onServer([a.id]);
-  assert.equal(await other.eval(() => document.querySelector("#fixes-undo").disabled), true);
+  assert.equal(await other.eval(() => document.querySelector("#fixes-undo").getAttribute("aria-disabled")), "true");
 
   await remove(one, c);
   await onServer([a.id, c.id]);

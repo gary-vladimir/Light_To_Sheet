@@ -67,7 +67,7 @@ function open() {
 
   // One thing at a time: the video would play the part as well, and a small screen has no room for corrections.
   if (videoOpen()) $("original-open").click();
-  if (small.matches && isCorrecting()) $("fix-done").click();
+  if (small.matches && $("fix-mode").getAttribute("aria-pressed") === "true") $("fix-done").click();
   doneCorrecting();
   roll.showKeys(null);                 // however close somebody has been looking
   const { window: seconds } = roll, view = currentView();
@@ -107,7 +107,7 @@ function close() {
   for (const back of undo) back();
   player.mine = { L: false, R: false };
   player.setHold(null);
-  if (!isCorrecting()) sheet.setMarks(new Map());
+  sheet.setMarks(new Map(), "awaited");
   $("scene-studio").classList.remove("practising");
   const within = bar.contains(document.activeElement);
   bar.hidden = true;
@@ -133,7 +133,6 @@ on("song", (doc) => {
   follow();                            // go on with the notes and the bars as they are now
   if (summary) { summary = summed ? review() : recap(); refresh(); }
 });
-on("engraved", () => { marked = null; state.dirty = true; });
 
 // ============================================================
 // The part, and a go at it
@@ -177,6 +176,7 @@ function follow() {
   steps.setLoop(player.loop, player.time);
   steps.seek(player.time);
   player.mine = { L: part.includes("L"), R: part.includes("R") };
+  marked = null;
   noted();
   refresh();
 }
@@ -445,16 +445,14 @@ function moveKeys() {
 }
 
 // ---- in the score: the next notes in the colour of their hand ----
-let marked = null;                     // which ones are marked; null after somebody else has seen to the marks
-const isCorrecting = () => $("fix-mode").getAttribute("aria-pressed") === "true";
+let marked = null;                     // which ones are marked; null when the notes may be others by now
 
 function markScore() {
-  if (isCorrecting()) { marked = null; return; }           // that has marks of its own
   const next = wait ? steps.next : null;
   const now = next ? `${next.moment.ms} ${next.found.size}` : "";
   if (now === marked) return;
   marked = now;
-  sheet.setMarks(new Map(next ? awaited().map((n) => [n.id, n.hand]) : []));
+  sheet.setMarks(new Map(next ? awaited().map((n) => [n.id, n.hand]) : []), "awaited");
 }
 
 // ---- in words ----

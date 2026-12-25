@@ -673,15 +673,8 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
 
 /* Correcting notes one by one, in the score: a bar of its own in place of the usual one. */
 .sheet-pane:has(> .fix-bar:not([hidden])) > .sheet-bar { display: none; }
-.fix-bar { flex-wrap: wrap; }
 .choice button { height: 30px; padding: 0 11px; }
-.fix-count { color: var(--ink-faint); }
 #fix-done { margin-left: auto; }
-/* One line also where it is narrow: whoever has corrected a note knows how it is done. */
-@container (max-width: 520px) {
-  .fix-bar { column-gap: 11px; }
-  .fix-bar:has(#fix-clear:not([hidden])) .fix-lead, .fix-count, #fix-clear { display: none; }
-}
 
 .paper-wrap {
   flex: 1 1 0; min-height: 0; position: relative;

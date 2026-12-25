@@ -13,15 +13,16 @@
 // with two fingers, or by going on to the edge of the picture.
 
 import { $, clamp, isBlack, press } from "./util.js";
-import { correct, freeId, hint, noteOf, now, preview } from "./corrections.js";
+import { correct, freeId, noteOf, now, preview } from "./corrections.js";
 import { add, asRead, limitsOf, nameOf, reshape } from "./edits.js";
-import { shortcut } from "./keys.js";
-import { asSheet, closeMenu, inSight, lastKey, letGo, menuOpen, openMenu, pick, picked, sound, veilMenu } from "./notemenu.js";
+import { hint } from "./fixbar.js";
+import { escapeFrom, shortcut } from "./keys.js";
+import { asSheet, closeMenu, inSight, lastKey, letGo, menuOpen, openMenu, pick, picked, rollPane, sound, veilMenu } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { SHORTEST, gridOf, guessHand, lengthName, roomAt, snap, usualEnd } from "./snap.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
 import { hideTip, showTip } from "./tip.js";
-import { blockAt, handAt, showRoll, underneath } from "./underneath.js";
+import { blockAt, handAt, underneath } from "./underneath.js";
 import "./scorefix.js";
 
 // How exact a mouse and a finger are, in pixels.
@@ -179,7 +180,7 @@ function reshaping(note, part, pressed, e) {
     up() {
       over();
       if (shape) correct(reshape(now.doc, now.edits, note.id, shape));
-      if (shape || !menuOpen()) { if (!adding || !shape || asSheet.matches) openMenu(); } else closeMenu();
+      if (shape || !menuOpen()) { if (!adding || !shape || asSheet.matches) openMenu(rollPane); } else closeMenu();
     },
     cancel() { over(); preview(null); },
   };
@@ -258,7 +259,7 @@ function writing(pressed, e) {
       if (!shape) follow();
       over();
       correct(add(now.doc, now.edits, shape, id)[0]);
-      pick(noteOf(id), { menu: asSheet.matches });
+      pick(noteOf(id), { menu: asSheet.matches, at: rollPane });
     },
     cancel() { clearTimeout(timer); over(); preview(null); },
   };
@@ -278,7 +279,7 @@ function addHere() {
   const id = freeId();
   correct(add(now.doc, now.edits, noteFor(keys[0], t, { alt: false, by: MOUSE }), id)[0]);
   guide = null;
-  pick(noteOf(id), { menu: false });
+  pick(noteOf(id), { menu: false, at: rollPane });
   sound(keys[0]);
 }
 
@@ -295,8 +296,8 @@ roll.addTool({
     if (menuOpen() && !asSheet.matches) return { up: letGo };           // that was meant for the menu: away with it
     const there = roll.noteAt(point.x, point.y, by === FINGER ? 5 : 1);
     if (!there) { closeMenu(); return writing(point, e); }
-    if (there.removed) return { up() { correct(asRead(now.edits, there.id)); pick(noteOf(there.id), { menu: false }); sound(there.midi); } };
-    pick(there, { menu: false });
+    if (there.removed) return { up() { correct(asRead(now.edits, there.id)); pick(noteOf(there.id), { menu: false, at: rollPane }); sound(there.midi); } };
+    pick(there, { menu: false, at: rollPane });
     sound(there.midi);
     return reshaping(there, "body", point, e);
   },
@@ -390,6 +391,7 @@ let putBack = null;
 export function setAdding(on) {
   if (on === adding || (on && !currentDoc())) return;
   adding = on;
+  addEscape(on);
   $("add-notes").setAttribute("aria-pressed", String(on));
   over();
   if (on) {
@@ -406,12 +408,13 @@ export function setAdding(on) {
   }
   state.dirty = true;
 }
+const addEscape = escapeFrom(() => setAdding(false));
 export const isAdding = () => adding;
 
 $("add-notes").addEventListener("click", () => setAdding(!adding));
-shortcut("n", "Add notes", () => { if (adding && !inSight()) showRoll(); else setAdding(!adding); });
-shortcut("Enter", "Put one at the playhead, while adding", addHere, { when: () => adding && inSight() && roll.selected == null });
-shortcut("Escape", null, () => setAdding(false), { when: () => adding && roll.selected == null, anywhere: true });
+shortcut("n", "Add notes", () => setAdding(!adding));
+on("frame", () => { if (adding && !inSight()) setAdding(false); });              // somebody has gone over to the score
+shortcut("Enter", "Put one at the playhead, while adding", addHere, { when: () => adding && roll.selected == null });
 on("open", () => setAdding(false));
 on("leave", () => setAdding(false));
 
@@ -421,7 +424,7 @@ on("leave", () => setAdding(false));
 roll.onKey = (midi) => player.strike(midi);
 roll.onPick = (note) => {
   if (!note || note.id == null) { letGo(); return; }
-  pick(note);
+  pick(note, { at: rollPane });
   if (!note.removed) sound(note.midi);
 };
 roll.onHover = (note, event) => {

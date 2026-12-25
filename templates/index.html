@@ -291,6 +291,12 @@
       </div>
     </header>
 
+    <!-- Where notes may be missing or wrong. The bar above the piano roll has a button for it: this is for whoever has only the score in front of them. -->
+    <div class="heads-up places" id="places" hidden>
+      <p><span id="places-text"></span> <button type="button" class="link-btn" id="places-check"></button></p>
+      <button type="button" class="icon-btn" id="places-later" aria-label="Not now" title="Not now"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+
     <!-- What the engine wants to have said: one line, the rest unfolds. -->
     <details class="heads-up" id="heads-up" hidden>
       <summary><span class="heads-up-line" id="heads-up-line"></span><span class="heads-up-count" id="heads-up-count"></span>
@@ -312,22 +318,23 @@
         <div class="pane-bar roll-bar" id="roll-bar">
           <button type="button" class="toggle" id="add-notes" aria-pressed="false" title="Put in notes that were missed (N)">
             <svg class="icon"><use href="#i-plus"/></svg>Add notes</button>
+          <!-- Undo, redo, the count and the line: where only the score shows, they are above that (fixbar.js). -->
+          <span class="fixes-steps" id="fixes-steps" role="group" aria-label="Corrections">
+            <button type="button" class="icon-btn" id="fixes-undo" aria-label="Undo" title="Undo"><svg class="icon"><use href="#i-undo"/></svg></button>
+            <button type="button" class="icon-btn" id="fixes-redo" aria-label="Redo" title="Redo"><svg class="icon"><use href="#i-redo"/></svg></button>
+          </span>
           <button type="button" class="toggle" id="doubts-open" aria-pressed="false" hidden
-                  title="Blocks that may be notes, and notes that may be none"><span class="word" id="doubts-count"></span><span class="short" id="doubts-short"></span></button>
+                  title="The video wasn't clear there. Look, and say whether it is a note."><span class="word" id="doubts-count"></span><span class="short" id="doubts-short"></span></button>
           <div class="fixes" id="fixes" hidden>
             <button type="button" class="in-force" id="fixes-more" aria-expanded="false" aria-controls="fixes-panel">
-              <span id="fixes-text"></span><svg class="icon fold-sign"><use href="#i-fold"/></svg></button>
+              <span id="fixes-text"></span><span id="fixes-number"></span><svg class="icon fold-sign"><use href="#i-fold"/></svg></button>
             <div class="fixes-panel fold" id="fixes-panel">
               <p id="fixes-what"></p>
               <button type="button" id="fixes-clear">Undo all</button>
             </div>
           </div>
-          <span class="fixes-steps" id="fixes-steps" role="group" aria-label="Corrections" hidden>
-            <button type="button" class="icon-btn" id="fixes-undo" aria-label="Undo" title="Undo"><svg class="icon"><use href="#i-undo"/></svg></button>
-            <button type="button" class="icon-btn" id="fixes-redo" aria-label="Redo" title="Redo"><svg class="icon"><use href="#i-redo"/></svg></button>
-          </span>
           <p class="roll-line" id="roll-line" role="status"><span id="roll-line-text"></span></p>
-          <label class="check"><input type="checkbox" id="xray"> <span><span class="word">Video behind the notes</span><span class="short">Video behind</span></span></label>
+          <label class="check"><input type="checkbox" id="xray"> <span><span class="word">Video behind the notes</span><span class="short">Video<span class="more"> behind</span></span></span></label>
         </div>
         <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub, select a note to correct it."></canvas>
       </section>
@@ -346,7 +353,7 @@
           </button>
           <button type="button" class="link-btn" id="reset-notation" hidden>Back to how it was read</button>
           <button type="button" class="toggle" id="fix-mode" aria-pressed="false"
-                  title="Move single notes to the other staff, or remove them">
+                  title="Change a note's pitch, time, length or hand, or remove it">
             <svg class="icon"><use href="#i-pencil"/></svg><span class="word">Correct notes</span></button>
           <span class="note-size" role="group" aria-label="Size of the notes">
             <button type="button" class="icon-btn" id="notes-smaller" aria-label="Smaller notes" title="Smaller notes"><svg class="icon"><use href="#i-note"/></svg></button>
@@ -355,17 +362,7 @@
         </div>
         <!-- Takes the place of that bar while notes are being corrected. -->
         <div class="pane-bar fix-bar" id="fix-bar" hidden>
-          <span class="fix-lead">Select a note to</span>
-          <span class="choice" role="group" aria-label="What selecting a note does">
-            <button type="button" id="fix-hand" aria-pressed="true">change its hand</button>
-            <button type="button" id="fix-remove" aria-pressed="false">remove it</button>
-          </span>
-          <span class="fix-count" id="fix-count"></span>
-          <span class="fix-steps" id="fix-steps" hidden>
-            <button type="button" class="link-btn" id="fix-undo">Undo</button>
-            <button type="button" class="link-btn" id="fix-redo">Redo</button>
-          </span>
-          <button type="button" class="link-btn" id="fix-clear" hidden>Undo all</button>
+          <span class="fix-lead" id="fix-lead"></span>
           <button type="button" class="link-btn" id="fix-done">Done</button>
         </div>
 
@@ -558,7 +555,7 @@
   <dialog class="sheet-dialog help" id="help-dialog" aria-labelledby="help-title">
     <h2 id="help-title" tabindex="-1" autofocus>Help</h2>
     <p><span class="press">Click</span> a note in the piano roll to change its pitch, time, length or hand, or to remove it.</p>
-    <p><span class="press">Click</span> in the score to jump there.</p>
+    <p><span class="press">Click</span> in the score to jump there. While <b>Correct notes</b> is on, notes can be picked and changed there, too.</p>
     <p><b>Practice</b> waits until you have found the right keys. <b>Loop</b> repeats a few bars, <b>Speed</b> slows the song down.</p>
     <p>Corrections are saved with the song.</p>
     <div id="help-keys">

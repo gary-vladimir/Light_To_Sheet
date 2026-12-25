@@ -43,7 +43,7 @@ export function underneath(then = () => {}) {
 }
 
 /** Have the roll in sight. Below the original video a small screen has no room for the score as well. */
-export function showRoll() {
+function showRoll() {
   if (currentView() !== "sheet") return;
   const crowded = small.matches && $("benches").classList.contains("with-original");
   showView(crowded || $("tab-both").hidden ? "roll" : "both");
