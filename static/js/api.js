@@ -86,68 +86,100 @@ export async function getFile(jobId, name) {
   return response.blob();
 }
 
-function putChunk(url, blob, headers, onProgress, signal) {
+/**
+ * Send a piece of a file. Resolves to how much of the file the server has now.
+ * A connection can die without a word, in a tunnel for example: when nothing
+ * moves for as long as our patience lasts, that counts as an interruption too.
+ */
+function putChunk(url, blob, headers, onProgress, signal, patience) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();                          // it may have been called off between two pieces
     const xhr = new XMLHttpRequest();
+    let watch;
+    const interrupted = () => reject(new ApiError(0, { error: "The upload was interrupted.", error_type: "network" }));
+    const moves = () => {
+      clearTimeout(watch);
+      watch = setTimeout(() => { interrupted(); xhr.abort(); }, patience);
+    };
     xhr.open("PUT", url);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded); };
-    const interrupted = () => reject(new ApiError(0, { error: "The upload was interrupted.", error_type: "network" }));
+    xhr.upload.onprogress = (e) => { moves(); if (e.lengthComputable) onProgress(e.loaded); };
     xhr.onload = () => {
       let body = null;
       try { body = JSON.parse(xhr.responseText); } catch { /* not our server's words */ }
-      if (body && xhr.status !== 503) resolve({ status: xhr.status, body });
-      else interrupted();                              // it may work in a moment
+      if (!body || xhr.status === 503) interrupted();                         // it may work in a moment
+      else if (typeof body.received === "number") resolve(body.received);     // not always what we thought: go on from there
+      else reject(new ApiError(xhr.status, body));
     };
     xhr.onerror = interrupted;
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+    xhr.onloadend = () => clearTimeout(watch);
     if (signal) signal.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(blob);
+    moves();
   });
 }
 
 /**
  * Upload a file in pieces. Calls onProgress(fraction). Returns the upload id.
- * A failed piece is retried; if the server has a different idea of how much
- * it received, we resume from there.
+ * When the connection breaks it waits for the next one, however long that
+ * takes, and goes on from what has arrived. If that is gone, because the server
+ * has started anew in the meantime, it starts again. What has arrived of a file
+ * that isn't sent to the end is deleted there.
  */
-export async function uploadFile(file, onProgress, signal) {
-  const start = await json("/api/uploads", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ filename: file.name, size: file.size }),
-    signal,
-  });
-  const chunkBytes = start.chunk_bytes || 8 * 1024 * 1024;
-  let offset = 0;
-  let failures = 0;
-  while (offset < file.size) {
-    const piece = file.slice(offset, offset + chunkBytes);
-    const headers = await authHeaders({ "Content-Type": "application/octet-stream" });
-    let result;
-    try {
-      result = await putChunk(`/api/uploads/${start.upload_id}?offset=${offset}`, piece, headers,
-        (sent) => onProgress((offset + sent) / file.size), signal);
-    } catch (err) {
-      if (err.name === "AbortError" || ++failures > 3) throw err;
-      await new Promise((r) => setTimeout(r, 800 * failures));
-      continue;
+export async function uploadFile(file, onProgress, signal, { patience = 30000 } = {}) {
+  let upload = null, received = 0, broken = false;
+  let failures = 0, losses = 0;                      // in a row with nothing gained; how often it was gone
+  try {
+    while (!upload || received < file.size) {
+      try {
+        if (!upload) {
+          upload = await json("/api/uploads", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ filename: file.name, size: file.size }),
+            signal,
+          });
+          received = 0;
+        } else if (broken) {
+          await server.ready(signal);
+          const last = received;
+          ({ received } = await json(`/api/uploads/${upload.upload_id}`, { signal }));
+          if (received > last) failures = 0;
+        }
+        broken = false;
+        const begin = received;
+        received = await putChunk(`/api/uploads/${upload.upload_id}?offset=${begin}`, file.slice(begin, begin + upload.chunk_bytes),
+          await authHeaders({ "Content-Type": "application/octet-stream" }),
+          (sent) => onProgress((begin + sent) / file.size), signal, patience);
+        failures = 0;
+        server.answered();
+        onProgress(received / file.size);
+      } catch (err) {
+        if (err.type === "upload_gone" && ++losses < 3) {
+          upload = null;
+        } else if (err.type === "network" && ++failures < 8) {
+          broken = true;
+          server.disconnected();
+          await new Promise((r) => setTimeout(r, 500 * (failures - 1)));      // it isn't the connection, it seems
+        } else {
+          throw err;
+        }
+      }
     }
-    if (result.status === 200) {
-      offset = result.body.received;
-      failures = 0;
-    } else if (result.status === 409 && result.body && typeof result.body.received === "number") {
-      offset = result.body.received;                 // resume where the server is
-    } else {
-      throw new ApiError(result.status, result.body);
-    }
-    onProgress(offset / file.size);
+  } catch (err) {
+    if (upload) dropUpload(upload.upload_id);
+    throw err;
   }
-  return start.upload_id;
+  return upload.upload_id;
 }
 
-/** Forget an uploaded video. Best effort: the server tidies up by itself in the end. */
-export const dropUpload = (id) => request(`/api/uploads/${id}`, { method: "DELETE" }).catch(() => {});
+/**
+ * Forget a video on the server, and stop what is being done with it. Best effort:
+ * the server tidies up by itself in the end. It gets through even if the page is
+ * closed right away.
+ */
+export const dropUpload = (id) => request(`/api/uploads/${id}`, { method: "DELETE", keepalive: true }).catch(() => {});
 
 /** A picture from an uploaded video: query is "t=<seconds>" or "plate=1". */
 export async function getFrame(uploadId, query) {

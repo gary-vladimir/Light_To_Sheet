@@ -89,6 +89,56 @@ def test_whole_journey(client, videos):
     assert client.get("/api/jobs").get_json()["jobs"] == []
 
 
+def test_what_arrived_before_the_connection_broke_is_kept(client):
+    import io
+
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 10}).get_json()
+    url = f"/api/uploads/{upload['upload_id']}"
+    assert client.get(url).get_json() == {"received": 0}
+    client.put(f"{url}?offset=0", input_stream=io.BytesIO(b"1234567"), content_length=10)       # three are missing
+    assert client.get(url).get_json() == {"received": 7}
+    assert client.put(f"{url}?offset=7", data=b"890").get_json() == {"received": 10, "complete": True}
+
+
+def _put_slowly(client, url, first, meanwhile, second):
+    """Send a chunk whose second half comes only after something else has happened."""
+    class Body:
+        parts = [first, second, b""]
+
+        def read(self, size):
+            if len(self.parts) == 2:
+                meanwhile()
+            return self.parts.pop(0)
+
+    return client.put(url, environ_overrides={"wsgi.input": Body(), "CONTENT_LENGTH": str(len(first + second))})
+
+
+def test_only_one_request_at_a_time_adds_to_an_upload(client):
+    """A connection may be dead for long before the server knows it. The next one doesn't wait for that."""
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 6}).get_json()
+    url = f"/api/uploads/{upload['upload_id']}"
+
+    def go_on():
+        assert client.put(f"{url}?offset=2", data=b"cdef").get_json()["complete"] is True
+
+    late = _put_slowly(client, f"{url}?offset=0", b"ab", go_on, b"cd")
+    assert late.status_code == 409 and late.get_json() == {"received": 6}
+
+
+def test_an_upload_called_off_halfway_leaves_nothing(client):
+    import app as web
+
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 6}).get_json()
+    url = f"/api/uploads/{upload['upload_id']}"
+
+    def call_off():
+        assert client.delete(url).status_code == 200
+
+    assert _put_slowly(client, f"{url}?offset=0", b"ab", call_off, b"cd").get_json()["error_type"] == "upload_gone"
+    assert client.get(url).get_json()["error_type"] == "upload_gone"
+    assert os.listdir(web.WORK_DIR) == []
+
+
 def test_upload_resumes_from_where_the_server_is(client):
     upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 10}).get_json()
     url = f"/api/uploads/{upload['upload_id']}"
@@ -374,6 +424,7 @@ def test_one_person_cannot_look_at_anothers_video(signed_in):
     assert signed_in.get(f"{url}/frame?t=0", headers=ben).status_code >= 400
     assert signed_in.post(f"{url}/detect", json={"tilt": 0}, headers=ben).status_code >= 400
     assert signed_in.post("/api/inspect", json={"upload_id": upload["upload_id"]}, headers=ben).status_code >= 400
+    assert signed_in.get(url, headers=ben).get_json()["error_type"] == "upload_gone"
     signed_in.delete(url, headers=ben)
     assert os.path.exists(os.path.join(web.WORK_DIR, upload["upload_id"]))       # still Ana's
     assert signed_in.get(f"{url}/frame?t=0").status_code == 401

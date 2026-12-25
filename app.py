@@ -55,6 +55,7 @@ app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
+UPLOAD_BLOCK_BYTES = 256 * 1024
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
 
@@ -78,6 +79,9 @@ if not AUTH_ENABLED:
 
 class UploadGone(ValueError):
     """The uploaded video is no longer on this server; the browser may send it again."""
+
+    def __init__(self):
+        super().__init__("That video is no longer on the server. Please send it again.")
 
 
 def current_user() -> dict:
@@ -340,10 +344,26 @@ def _read_upload_meta(upload_id: str, uid: str) -> dict:
         with open(os.path.join(_upload_dir(upload_id), "upload.json"), encoding="utf-8") as f:
             meta = json.load(f)
     except (OSError, json.JSONDecodeError):
-        raise UploadGone("That video is no longer on the server. Please send it again.")
+        raise UploadGone()
     if meta.get("uid") != uid:
-        raise UploadGone("That video is no longer on the server. Please send it again.")
+        raise UploadGone()
     return meta
+
+
+def _received(upload_id: str) -> int:
+    """How many bytes of a video have arrived so far."""
+    try:
+        return os.path.getsize(os.path.join(_upload_dir(upload_id), "video"))
+    except OSError:
+        raise UploadGone()
+
+
+def _still_needed(upload_id: str) -> None:
+    """Keep a video from being cleaned up for another while."""
+    try:
+        os.utime(_upload_dir(upload_id))
+    except OSError:
+        pass
 
 
 def _uploaded_video(upload_id: str, uid: str) -> tuple[str, dict]:
@@ -354,10 +374,7 @@ def _uploaded_video(upload_id: str, uid: str) -> tuple[str, dict]:
         raise ValueError("The upload did not finish. Please try again.")
     if not _looks_like_video(path):
         raise ValueError("That file doesn't look like a video. MP4, MOV, WebM, MKV and AVI work.")
-    try:
-        os.utime(_upload_dir(upload_id))            # still in use: not to be cleaned up yet
-    except OSError:
-        pass
+    _still_needed(upload_id)
     return path, meta
 
 
@@ -391,32 +408,46 @@ def api_upload_start(user):
 
     upload_id = _new_upload({"uid": user["uid"], "size": size,
                              "filename": str(body.get("filename") or "video")[:255]})
+    open(os.path.join(_upload_dir(upload_id), "video"), "wb").close()        # nothing of it has arrived yet
     return jsonify({"upload_id": upload_id, "chunk_bytes": CHUNK_BYTES})
+
+
+@app.route("/api/uploads/<upload_id>", methods=["GET"])
+@api
+def api_upload_state(user, upload_id: str):
+    """How much of a file has arrived: where to go on after the connection broke."""
+    upload_id = valid_id(upload_id)
+    _read_upload_meta(upload_id, user["uid"])
+    return jsonify({"received": _received(upload_id)})
 
 
 @app.route("/api/uploads/<upload_id>", methods=["PUT"])
 @api
 def api_upload_chunk(user, upload_id: str):
-    """Append one chunk. ``?offset=`` must equal the bytes received so far."""
+    """Append one chunk. ``?offset=`` must equal the bytes received so far.
+
+    It is written while it comes in: if the connection breaks in the middle of a
+    chunk, what has arrived doesn't have to be sent again.
+    """
     upload_id = valid_id(upload_id)
     meta = _read_upload_meta(upload_id, user["uid"])
-    path = os.path.join(_upload_dir(upload_id), "video")
-    data = request.get_data(cache=False)
-    with _uploads_lock:
-        received = os.path.getsize(path) if os.path.exists(path) else 0
-        try:
-            offset = int(request.args.get("offset", "-1"))
-        except ValueError:
-            offset = -1
-        if offset != received:
-            # Tell the client where to resume from instead of failing.
-            return jsonify({"received": received}), 409
-        if received + len(data) > meta["size"]:
-            raise ValueError("More data was sent than announced.")
-        with open(path, "ab") as f:
-            f.write(data)
-        received += len(data)
-    return jsonify({"received": received, "complete": received == meta["size"]})
+    _still_needed(upload_id)
+    offset = request.args.get("offset", -1, type=int)
+    while True:
+        data = request.stream.read(UPLOAD_BLOCK_BYTES)
+        with _uploads_lock:
+            received = _received(upload_id)
+            if offset != received:
+                # Tell the client where to resume from instead of failing. (Or this is the
+                # rest of a chunk whose client has gone on with another one meanwhile.)
+                return jsonify({"received": received}), 409
+            if received + len(data) > meta["size"]:
+                raise ValueError("More data was sent than announced.")
+            with open(os.path.join(_upload_dir(upload_id), "video"), "ab") as f:
+                f.write(data)
+        offset += len(data)
+        if not data:
+            return jsonify({"received": offset, "complete": offset == meta["size"]})
 
 
 # Magic bytes of the containers FFmpeg will be asked to open.
@@ -444,7 +475,8 @@ def api_upload_delete(user, upload_id: str):
     """Forget a video that will not be transcribed after all."""
     upload_id = valid_id(upload_id)
     _read_upload_meta(upload_id, user["uid"])
-    shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
+    with _uploads_lock:                             # some of it may be coming in at this moment
+        shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
     return jsonify({"ok": True})
 
 
