@@ -318,7 +318,6 @@ function dress() {
   panel.title.hidden = audible;
   panel.title.textContent = duet && video.silent ? "This video has no sound" : "Original video";
   panel.outline.hidden = !(duet && outlines);
-  panel.section.classList.toggle("asking", !video);
   fit();
 }
 

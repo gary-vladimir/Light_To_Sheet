@@ -231,7 +231,7 @@ export class Duet {
   }
 
   _followVideo(time, dt) {
-    const { song, video } = this;
+    const { song } = this;
     this._run(song.rate);
     this.lostAt = null;
     if (time < song.start - 0.1) { song.setStalled(true); return; }     // still in its introduction

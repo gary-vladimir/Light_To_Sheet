@@ -10,7 +10,7 @@
 import { shortcut } from "./keys.js";
 import { onScene } from "./scenes.js";
 
-/** Returns { open(), close(), isOpen() }. */
+/** Returns { close() }. */
 export function fold(button, panel, { floating = false } = {}) {
   const isOpen = () => panel.classList.contains("open");
   let takeBack = null;                                 // its Escape, which it has while it is open
@@ -35,5 +35,5 @@ export function fold(button, panel, { floating = false } = {}) {
     panel.addEventListener("click", (e) => { if (e.target.closest("button")) close(); });
     onScene(() => set(false));
   }
-  return { open: () => set(true), close, isOpen };
+  return { close };
 }

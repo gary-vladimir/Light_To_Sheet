@@ -42,14 +42,11 @@ export function hideMessage() { $("start-error").hidden = true; }
 /** An error from the API, in words that say what to do next: [title, advice]. */
 export function explain(err) {
   const advice = {
-    no_keyboard: "It needs to show a piano keyboard with notes falling onto it. ",
+    no_keyboard: "It needs to show a piano keyboard with notes falling onto it.",
     no_notes: "Notes should fall onto the keys from above. Check that the line sits where they land.",
     not_piano: "This is built for Synthesia-style piano videos. If this is one, download it and upload the file instead.",
     download_failed: "YouTube sometimes blocks downloads. Download the video yourself, then choose the file here.",
-    too_long: "",
     bad_video: "Try another copy of the video, or convert it to MP4 first.",
-    rate_limited: "",
-    network: "",
   };
   return [err.message || "Something went wrong.", err.detail || advice[err.type] || ""];
 }

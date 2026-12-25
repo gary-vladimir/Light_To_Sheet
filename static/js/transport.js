@@ -82,7 +82,7 @@ export const loopedBars = () => (player.loop ? [loop.from - 1, loop.to - 1] : nu
  */
 export const loopedPassage = () => loop.passage;
 
-export function toggleLoop() {
+function toggleLoop() {
   if (loop.passage) return endLoop();
   // Four bars, starting with the one being played.
   const bar = currentDoc() ? barAt(barStarts(currentDoc()), player.time) + 1 : 1;

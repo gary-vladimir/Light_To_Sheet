@@ -198,7 +198,7 @@ let awaited = 0;                         // how many are waiting for the score: 
  * changed has been saved and the score on the page is the new one, to whether
  * that is so. Without a connection nobody is kept waiting.
  */
-export async function settled() {
+async function settled() {
   awaited++;
   try {
     let all, last;
