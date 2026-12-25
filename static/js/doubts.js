@@ -8,40 +8,47 @@ import { correct, freeId, hint, now, onCorrected, say } from "./corrections.js";
 import { nameOf, settle } from "./edits.js";
 import { isAdding, setAdding } from "./editor.js";
 import { shortcut } from "./keys.js";
-import { letGo, menuOpen, putBeside, sound } from "./notemenu.js";
+import { asSheet, letGo, menuOpen, newCard, rollPane, sound } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { gridOf, placeName } from "./snap.js";
 import { on, player, roll, state } from "./studio.js";
 import { underneath } from "./underneath.js";
 
+const TOO_MANY_MS = 1500;    // so soon after the last answer a Y or N is one too many, and not meant for anything else
+
 let checking = null;         // while checking: { list: keys of all there were at first, at: key of the one shown, putBack }
 let before = [];             // keys of those that were open until now
+let answered = -Infinity;    // when the last question was (performance.now)
 
+const card = newCard($("check-card"));
 const current = () => (checking && now.doubts.find((d) => d.key === checking.at)) || null;
 
 // ---- one after the other -------------------------------------------------------
-function start(first = null) {
+function start(first = null, { byKey = false } = {}) {
   if (checking || !now.doubts.length) return;
   setAdding(false);
   letGo();
   player.pause();
   const doubt = first || now.doubts.find((d) => d.end > player.time) || now.doubts[0];
-  checking = { list: now.doubts.map((d) => d.key), at: null, putBack: underneath(() => go(doubt)) };
+  checking = { list: now.doubts.map((d) => d.key), at: null, putBack: underneath(() => {
+    go(doubt);
+    if (byKey) $("check-yes").focus({ preventScroll: true });
+  }) };
   $("doubts-open").setAttribute("aria-pressed", "true");
   hint("");
 }
 
 function stopChecking() {
   if (!checking) return;
-  const { putBack } = checking;
+  const { putBack } = checking, inside = $("check-card").contains(document.activeElement);
   checking = null;
-  $("check-card").hidden = true;
-  roll.covered = 0;
+  card.hide();
   $("doubts-open").setAttribute("aria-pressed", "false");
   showButton();
   hint(null);
   putBack();
   state.dirty = true;
+  if (inside) [$("doubts-open"), roll.canvas, $("paper-wrap")].find((el) => el.clientWidth)?.focus({ preventScroll: true });
 }
 
 /** Correcting the roll is over for now, for something that needs the room: no adding, no checking, no note picked. */
@@ -53,8 +60,8 @@ export function doneCorrecting() {
 
 function go(doubt) {
   checking.at = doubt.key;
-  showCard();
   roll.reveal(doubt, true);
+  if (showCard()) card.show(current, rollPane, { stay: true });
   sound(doubt.midi);
 }
 
@@ -66,19 +73,22 @@ function next() {
     const doubt = now.doubts.find((d) => d.key === list[(from + i) % list.length]);
     if (doubt) { go(doubt); return; }
   }
+  answered = performance.now();
   stopChecking();
   say("All places are checked.", 4000);
 }
 
+/** Ask about the present one, unless the menu of a note is open. Says whether it does. */
 function showCard() {
-  const doubt = current(), card = $("check-card");
-  card.hidden = !doubt || menuOpen();
-  if (card.hidden) return;
+  const doubt = current();
+  if (!doubt || menuOpen()) { card.hide(); return false; }
   const place = placeName(gridOf(now.doc.music), now.doc.music.measure_times, doubt.start);
-  $("check-what").textContent = [`${nameOf(now.doc, doubt.midi)}, ${doubt.hand === "L" ? "left" : "right"} hand${place ? `, bar ${place.bar}` : ""}.`,
+  const what = [`${nameOf(now.doc, doubt.midi)}, ${doubt.hand === "L" ? "left" : "right"} hand${place ? `, bar ${place.bar}` : ""}.`,
     /\s/.test(doubt.why) ? doubt.why : ""].join(" ").trim();
+  if ($("check-what").textContent !== what) $("check-what").textContent = what;         // said aloud whenever it changes
   $("check-count").textContent = `${checking.list.indexOf(doubt.key) + 1} of ${checking.list.length}`;
-  putBeside(card, doubt);
+  if (card.open) card.follow(); else card.show(current, rollPane);
+  return true;
 }
 
 function reply(isNote) {
@@ -88,13 +98,14 @@ function reply(isNote) {
   next();
 }
 
-$("doubts-open").addEventListener("click", () => (checking ? stopChecking() : start()));
+$("doubts-open").addEventListener("click", (e) => (checking ? stopChecking() : start(null, { byKey: !e.detail })));
 $("check-yes").addEventListener("click", () => reply(true));
 $("check-no").addEventListener("click", () => reply(false));
 $("check-later").addEventListener("click", next);
 $("check-done").addEventListener("click", stopChecking);
 shortcut("y", "It's a note, while checking places", () => reply(true), { when: () => Boolean(current()) });
 shortcut("n", "Not a note, while checking places", () => reply(false), { when: () => Boolean(current()) });
+for (const key of ["y", "n"]) shortcut(key, null, () => {}, { when: () => performance.now() - answered < TOO_MANY_MS });
 shortcut("Escape", null, stopChecking, { when: () => Boolean(checking) && roll.selected == null, anywhere: true });
 
 function showButton() {
@@ -112,6 +123,7 @@ onCorrected((stepped) => {
   if (again) go(again); else if (checking) showCard();
 });
 on("frame", () => { if (checking) showCard(); });
+asSheet.addEventListener("change", () => card.place());
 on("open", stopChecking);
 on("leave", stopChecking);
 
