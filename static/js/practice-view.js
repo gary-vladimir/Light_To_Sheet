@@ -59,7 +59,7 @@ export function drawKeysToPress(ctx, geometry, next, strength, { low, high, keyC
     const middle = x + width / 2;
     if (middle < 0 || middle > w) { if (!found) sides.set(middle < 0 ? -1 : 1, hand); continue; }
     const height = black ? keysH * 0.62 : keysH - 1;
-    const r = clamp(width * 0.3, 3, 14), y = laneH + height - r - Math.max(5, height * 0.09) - (black ? 0 : labelRoom(width, r));
+    const r = Math.min(clamp(width * (black ? 0.42 : 0.3), 5, 14), width * 0.42), y = laneH + height - r - Math.max(5, height * 0.09) - (black ? 0 : labelRoom(width, r));
     ctx.globalAlpha = found ? 0.55 : strength;
     if (!found) {
       ctx.fillStyle = HAND_COLOR[hand];
