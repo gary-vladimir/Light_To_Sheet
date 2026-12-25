@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .notes import Note
-from .video import VideoInfo
+from .video import VideoInfo, run
 
 RATE = 11025                    # samples per second; plenty for fundamentals
 MAX_NOTES = 220                 # notes listened to, spread over the piece
@@ -54,7 +54,7 @@ def load_audio(info: VideoInfo, start: float, duration: float) -> np.ndarray | N
     cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{max(start, 0.0):.3f}", "-i", info.path,
            "-t", f"{duration:.3f}", "-vn", "-sn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"]
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=120)
+        out = run(cmd, 120)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
     samples = np.frombuffer(out.stdout[: len(out.stdout) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0

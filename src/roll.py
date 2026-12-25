@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 
 from .survey import Survey
-from .video import VideoError, VideoInfo, _base_cmd, grab_burst
+from .video import VideoError, VideoInfo, Watch, _base_cmd, grab_burst
 
 MAX_INTRO_SECONDS = 45.0  # how far to look for the keyboard when a video opens without it
 COLS_PER_WHITE = 8
@@ -385,6 +385,7 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
     except FileNotFoundError as e:
         raise VideoError("FFmpeg is not installed.") from e
 
+    watch = Watch(proc, 120)
     buffer = bytearray(frame_bytes)
     view = memoryview(buffer)
     frame = np.frombuffer(buffer, dtype=np.uint8).reshape(total_h, out_w, 3)
@@ -402,7 +403,9 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
                 break
             count += 1
             yield frame
+            watch.fed()
     finally:
+        watch.end()
         proc.stdout.close()
         if proc.poll() is None:
             proc.kill()
@@ -410,6 +413,8 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
             err = proc.stderr.read().decode("utf-8", "replace")
             proc.stderr.close()
         proc.wait()
+    if watch.lost:
+        raise VideoError("Reading the video got stuck. Please try again.")
     if count == 0:
         detail = err.strip().splitlines()[-1] if err.strip() else "no frames decoded"
         raise VideoError(f"The video could not be decoded ({detail}).")
