@@ -951,8 +951,10 @@ def api_job_file(user, job_id: str, filename: str):
 
     response = Response(data, mimetype=storage.CONTENT_TYPES.get(filename, "application/octet-stream"))
     # The pictures never change; the score and MIDI do whenever it is re-notated.
-    immutable = filename.endswith(".jpg")
-    response.headers["Cache-Control"] = "private, max-age=86400" if immutable else "no-store"
+    # What a browser keeps is for this sign-in only, not for whoever uses it next.
+    if filename.endswith(".jpg"):
+        response.headers["Cache-Control"] = "private, max-age=86400"
+        response.headers["Vary"] = "Authorization"
     if request.args.get("download"):
         name = _DOWNLOAD_NAMES[filename].format(title=storage.sanitize_filename(job.get("title") or "song"))
         ascii_name = name.encode("ascii", "ignore").decode() or "download"

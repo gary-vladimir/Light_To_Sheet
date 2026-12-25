@@ -285,6 +285,17 @@ def test_answers_are_never_stored_unless_they_say_so(client):
     assert client.get("/api/nothing").headers["Cache-Control"] == "no-store"
 
 
+def test_a_kept_picture_is_for_this_sign_in_only(client, monkeypatch):
+    import app as web
+
+    store = SimpleNamespace(get=lambda *_: {"title": "Song"}, read=lambda *_: b"data")
+    monkeypatch.setattr(web.storage, "get_store", lambda: store)
+    song = "/api/jobs/12345678-1234-4123-8123-123456789abc/files/"
+    picture = client.get(f"{song}roll.jpg").headers
+    assert (picture["Cache-Control"], picture["Vary"]) == ("private, max-age=86400", "Authorization")
+    assert client.get(f"{song}song.mid").headers["Cache-Control"] == "no-store"
+
+
 def test_our_own_errors_are_json(client, monkeypatch):
     """The page repeats a request that was answered with a web page: that is Google, while our server isn't there."""
     import app as web
