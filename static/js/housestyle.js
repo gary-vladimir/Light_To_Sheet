@@ -106,23 +106,25 @@ function mendWidths({ VexFlowMusicSheetCalculator: { prototype: calculator } }) 
 
 /**
  * Pedal lines keep a little away from the notes above them. They run on to the
- * bar line where a system ends, not just to its last note. And they stay level:
- * where an 8vb line begins, the library would let them bend out of its way,
- * though they have been given a place below it already.
+ * bar line where a system ends, not just to its last note. Under a rest that
+ * fills the bar they change where the bar begins, with the notes of the other
+ * hand. And they stay level: where an 8vb line begins, the library would let
+ * them bend out of its way, though they have been given a place below it already.
  */
 function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
   const place = calculator.calculatePedalSkyBottomLine, seen = new WeakSet();
   const level = (stave) => Object.create(stave, { options: { value: { ...stave.options, bottom_text_position: stave.options.num_lines } } });
-  const inPlace = (note) => Object.create(note, {
+  const inPlace = (note, entry) => Object.create(note, {
     getStave: { value: () => level(note.getStave()) },
-    getAbsoluteX: { value: () => (note.isCenterAligned() ? note.getStave().getNoteStartX() : note.getAbsoluteX()) },
+    getAbsoluteX: { value: () => (note.isCenterAligned() ? 10 * (entry.parentStaffEntry.PositionAndShape.AbsolutePosition.x - HALF_A_HEAD) : note.getAbsoluteX()) },
   });
   calculator.calculatePedalSkyBottomLine = function (start, end, pedal, staffLine) {
     const { getPedalMarking } = pedal, { BottomLine: bottom } = staffLine;
     pedal.getPedalMarking = () => {
       const marking = getPedalMarking.call(pedal), { BRACKET_OPEN_END, BRACKET_OPEN_BOTH } = marking.constructor.Styles;
       if ([BRACKET_OPEN_END, BRACKET_OPEN_BOTH].includes(marking.style)) Object.assign(marking, { EndsStave: true, endStaveAddedWidth: 0 });
-      marking.notes = marking.notes.map(inPlace);
+      const entries = [pedal.startVfVoiceEntry, pedal.endVfVoiceEntry];
+      marking.notes = marking.notes.map((note, i) => inPlace(note, entries[i]));
       return marking;
     };
     if (!seen.has(staffLine)) bottom.forEach((y, i) => { bottom[i] = y + ABOVE_PEDAL; });
@@ -133,7 +135,7 @@ function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
 
 const FONTS = "Times New Roman, STIXGeneral, Arial Unicode MS, Apple Symbols, Segoe UI Symbol, serif";
 // Distances are in staff spaces, the unit of an engraver and of the library.
-const ABOVE_PEDAL = 0.6;
+const ABOVE_PEDAL = 0.6, HALF_A_HEAD = 0.6;
 const BETWEEN_NAMES = 1;
 const BEFORE_NOTES = 0.5, AFTER_NOTES = 1;   // what the library leaves free in a bar
 const ON_SCREEN = {

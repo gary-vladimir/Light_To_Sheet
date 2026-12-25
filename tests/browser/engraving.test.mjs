@@ -18,7 +18,7 @@ after(() => browser.close());
 /**
  * A piece in 4/4 whose bars take turns: two long chord names, a short one in
  * the middle, the same notes without a name, and a name over a bar's rest. The
- * left hand is pedalled throughout, and dips below an 8vb line now and then.
+ * left hand is pedalled throughout; now and then it has an 8vb line, or rests.
  */
 function piece() {
   const long = ["B", -1, "major-seventh", "maj7", "F"], longToo = ["F", 1, "minor-seventh", "m7", "C"], short = ["G", 0, "diminished", "dim"];
@@ -39,11 +39,11 @@ function piece() {
   ];
   const middle = "<rest><display-step>D</display-step><display-octave>3</display-octave></rest>";
   const below = (bass) => note(2, bass, 2) + sound(2, middle, 1) + note(2, "A2", 1);
-  const left = (i) => (i % 8 === 5 ? octave("up") + below("C1") + octave("stop") : below(i % 8 ? "C3" : "F1"));
+  const left = { 0: below("F1"), 5: octave("up") + below("C1") + octave("stop"), 6: sound(2, '<rest measure="yes"/>', 4) };
   const start = `<attributes><divisions>1</divisions><key><fifths>-1</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>
     <clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>`;
   const bars = Array.from({ length: BARS }, (_, i) => `<measure number="${i + 1}">${i ? "" : start}${above[i % 4]}<backup><duration>4</duration></backup>
-    ${pedal(i ? "change" : "start")}${left(i)}${i === BARS - 1 ? pedal("stop") : ""}</measure>`);
+    ${pedal(i ? "change" : "start")}${left[i % 8] ?? below("C3")}${i === BARS - 1 ? pedal("stop") : ""}</measure>`);
   return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>Made up</work-title></work>
     <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${bars.join("")}</part></score-partwise>`;
 }
@@ -106,13 +106,15 @@ for (const [width, when] of [[1280, "as first drawn"], [820, "drawn again on nar
 test("rests stand where the score says, also in the bass clef", async () => {
   const off = await page.eval(() => {
     const { osmd } = window.video2notes.sheet, { top } = document.querySelector("#osmd svg").getBoundingClientRect();
-    return osmd.GraphicSheet.MeasureList.map(([, bar]) => {
-      const rest = bar.staffEntries.flatMap((entry) => entry.graphicalVoiceEntries).map((voice) => voice.vfStaveNote).find((note) => note.isRest());
-      const box = rest.getAttribute("el").getBoundingClientRect(), middle = top + bar.getVFStave().getYForLine(2) * osmd.zoom;
-      return Math.abs((box.top + box.bottom) / 2 - middle) / (10 * osmd.zoom);
+    return osmd.GraphicSheet.MeasureList.flatMap(([, bar]) => {
+      const notes = bar.staffEntries.flatMap((entry) => entry.graphicalVoiceEntries).map((voice) => voice.vfStaveNote);
+      return notes.filter((note) => note.isRest() && !note.isCenterAligned()).map((rest) => {
+        const box = rest.getAttribute("el").getBoundingClientRect(), middle = top + bar.getVFStave().getYForLine(2) * osmd.zoom;
+        return Math.abs((box.top + box.bottom) / 2 - middle) / (10 * osmd.zoom);
+      });
     });
   });
-  assert.equal(off.length, BARS);
+  assert.equal(off.length, BARS * 7 / 8);
   assert.ok(Math.max(...off) < 0.5, `${Math.max(...off)} spaces beside the middle line`);
 });
 
@@ -132,6 +134,20 @@ test("a pedal line runs below everything else, level, to the end of the line", a
     assert.ok(bent < 1, `line ${i + 1}: the pedal line is bent by ${bent}`);
     assert.ok(Math.abs(short) < 12, `line ${i + 1}: the pedal line ends ${short} too early`);
   });
+});
+
+test("the pedal changes under the notes that are struck then, also where the left hand rests", async () => {
+  const off = await page.eval(() => {
+    const { osmd } = window.video2notes.sheet, space = 10 * osmd.zoom, staves = document.querySelectorAll("#osmd .staffline");
+    return osmd.GraphicSheet.MeasureList.slice(1).map((bar) => {
+      const struck = bar.flatMap((staff) => staff.staffEntries[0].graphicalVoiceEntries).map((voice) => voice.vfStaveNote).find((note) => !note.isRest());
+      const head = struck.getAttribute("el").querySelector(".vf-notehead").getBoundingClientRect(), line = bar[1].ParentStaffLine.ParentMusicSystem.Id;
+      const strokes = [...staves[2 * line + 1].querySelectorAll(":scope > path")].map((stroke) => stroke.getBoundingClientRect());
+      const down = strokes.filter(({ width }) => Math.abs(width / space - 0.5) < 0.1);            // from the peak of a change
+      return Math.min(...down.map((stroke) => Math.abs(stroke.left - (head.left + head.right) / 2))) / space;
+    });
+  });
+  assert.ok(Math.max(...off) < 0.3, `bar ${off.indexOf(Math.max(...off)) + 2}: ${Math.max(...off)} spaces beside`);
 });
 
 test("there is more air between two lines of music than within one", async () => {
