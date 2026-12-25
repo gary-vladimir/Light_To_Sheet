@@ -9,6 +9,7 @@ export function mend(library) {
   mendText(library);
   mendRests(library);
   mendColumns(library);
+  mendWidths(library);
   mendPedal(library);
 }
 
@@ -52,7 +53,7 @@ function mendRests({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
  * What begins together stands in one column. The library loses two things on
  * the way: a chord name over a note that began earlier, and a rest that fills
  * the bar. That rest is drawn in the middle of the bar, but begins with it, and
- * so does what is written under it.
+ * so does what is written under and over it.
  */
 function mendColumns({ VexFlowMusicSheetCalculator: { prototype: calculator }, VexFlowStaffEntry: { prototype: column } }) {
   const inPlace = (entry) => entry.graphicalVoiceEntries.some(({ vfStaveNote: note }) => note && !note.isCenterAligned());
@@ -65,12 +66,41 @@ function mendColumns({ VexFlowMusicSheetCalculator: { prototype: calculator }, V
     calculateXPosition.call(other);
     this.PositionAndShape.RelativePosition.x = other.PositionAndShape.RelativePosition.x;
   };
-  calculator.calculateChordSymbols = function () {
-    calculateChordSymbols.call(this);
-    for (const entry of this.graphicalMusicSheet.MeasureList.flat().flatMap((measure) => measure?.staffEntries ?? [])) {
-      if (entry.graphicalVoiceEntries.length) continue;
-      for (const name of entry.graphicalChordContainers) name.PositionAndShape.RelativePosition.x = entry.PositionAndShape.RelativePosition.x;
+  // Such names belong to the bar for the library, and at a second drawing it may leave them where they were at the first.
+  const toColumn = (entry) => {
+    for (const { PositionAndShape: name } of entry.graphicalChordContainers) {
+      if (name.Parent !== entry.PositionAndShape) name.RelativePosition.x = entry.PositionAndShape.RelativePosition.x;
     }
+  };
+  calculator.calculateChordSymbols = function () {
+    const entries = this.graphicalMusicSheet.MeasureList.flat().flatMap((measure) => measure?.staffEntries ?? []);
+    entries.forEach(toColumn);
+    calculateChordSymbols.call(this);
+    entries.forEach(toColumn);
+  };
+}
+
+/**
+ * A bar is widened until its chord names have room. The library takes its notes
+ * to move apart evenly: one bar comes out twice as wide as it needs to be, and
+ * in another two names run into each other. In truth every note moves on by its
+ * share of the bar, the one in the middle half as far as the bar line.
+ */
+function mendWidths({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
+  calculator.calculateMeasureWidthFromStaffEntries = function (measures, least) {
+    const bars = measures.filter(Boolean), columns = bars.flatMap((bar) => bar.staffEntries);
+    const whole = bars[0].parentSourceMeasure.Duration.RealValue;
+    const names = columns.flatMap((column) => column.graphicalChordContainers.map(({ PositionAndShape: { BorderLeft, Size } }) => {
+      const left = column.PositionAndShape.RelativePosition.x + BorderLeft;
+      return { at: column.relInMeasureTimestamp.RealValue / whole, left, right: left + Size.width };
+    }));
+    // Here the notes stand as close as they can, and this is where the bar would end.
+    const ends = columns.flatMap((column) => column.graphicalVoiceEntries).map(({ vfStaveNote }) => vfStaveNote?.getTickContext())
+      .map((context) => (context ? (context.getX() + context.getWidth() - context.getMetrics().extraLeftPx) / 10 : 0));
+    const end = Math.max(...ends) + AFTER_NOTES;
+    names.push({ at: 1, left: end + BEFORE_NOTES + BETWEEN_NAMES });
+    const more = names.slice(1).map(({ at, left }, i) => (names[i].right + BETWEEN_NAMES - left) / (at - names[i].at));
+    return Math.max(least, ...more.map((extra) => end + extra));
   };
 }
 
@@ -84,7 +114,7 @@ function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
     const { getPedalMarking } = pedal, { BottomLine: bottom } = staffLine;
     pedal.getPedalMarking = () => {
       const marking = getPedalMarking.call(pedal), { BRACKET_OPEN_END, BRACKET_OPEN_BOTH } = marking.constructor.Styles;
-      if ([BRACKET_OPEN_END, BRACKET_OPEN_BOTH].includes(marking.style)) marking.EndsStave = true;
+      if ([BRACKET_OPEN_END, BRACKET_OPEN_BOTH].includes(marking.style)) Object.assign(marking, { EndsStave: true, endStaveAddedWidth: 0 });
       marking.notes = marking.notes.map((note) => (note.isCenterAligned()
         ? Object.create(note, { getAbsoluteX: { value: () => note.getStave().getNoteStartX() } }) : note));
       return marking;
@@ -98,6 +128,8 @@ function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
 const FONTS = "Times New Roman, STIXGeneral, Arial Unicode MS, Apple Symbols, Segoe UI Symbol, serif";
 // Distances are in staff spaces, the unit of an engraver and of the library.
 const ABOVE_PEDAL = 0.6;
+const BETWEEN_NAMES = 1;
+const BEFORE_NOTES = 0.5, AFTER_NOTES = 1;   // what the library leaves free in a bar
 const ON_SCREEN = {
   TitleTopDistance: 2,                       // on a screen the room is for the music
   VoiceSpacingMultiplierVexflow: 0.65,       // how far apart notes stand
