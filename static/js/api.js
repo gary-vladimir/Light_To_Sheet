@@ -225,7 +225,7 @@ export const dropUpload = (id) => json(`/api/uploads/${id}`, { method: "DELETE",
 /** A picture from an uploaded video: query is "t=<seconds>" or "plate=1". */
 export async function getFrame(uploadId, query) {
   const response = await request(`/api/uploads/${uploadId}/frame?${query}`);
-  if (!response.ok) throw new ApiError(response.status, null);
+  if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
   return response.blob();
 }
 
