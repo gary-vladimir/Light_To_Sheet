@@ -290,6 +290,20 @@ def test_turns_come_in_the_order_of_arrival_and_people_hear_how_many_are_ahead()
     assert said["c"] == [1, 0] and said["d"] == [2, 1, 0]
 
 
+def test_how_many_have_their_turn_at_once_may_change():
+    places, said = [2], []
+    turns = Turns(lambda: places[0])
+    with turns.turn(lambda: None, lambda ahead: pytest.fail("Nobody is ahead")):
+        places[0] = 1                               # whoever comes now has to wait, until there is room for two again
+
+        def tell(ahead):
+            said.append(ahead)
+            places[0] = 2
+
+        with turns.turn(lambda: None, tell):
+            assert said == [1, 0]
+
+
 def test_whoever_gives_up_waiting_leaves_the_line():
     turns, calls = Turns(1), []
 

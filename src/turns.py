@@ -17,8 +17,9 @@ from contextlib import contextmanager
 
 
 class Turns:
-    def __init__(self, at_once: int) -> None:
-        self._at_once = at_once
+    def __init__(self, at_once: int | Callable[[], int]) -> None:
+        """How many have their turn ``at_once``, at least one. If that depends on something, whoever comes next looks."""
+        self._at_once = at_once if callable(at_once) else lambda: at_once
         self._line: list[object] = []           # as they came; the first ones have their turn
         self._moved = threading.Condition()
 
@@ -54,4 +55,4 @@ class Turns:
     def _ahead_of(self, one: object) -> int:
         """How many have to finish before it is this one's turn."""
         with self._moved:
-            return max(0, self._line.index(one) - self._at_once + 1)
+            return max(0, self._line.index(one) - self._at_once() + 1)

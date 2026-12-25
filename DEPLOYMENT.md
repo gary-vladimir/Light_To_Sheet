@@ -258,7 +258,7 @@ gcloud run deploy light-to-sheet \
 | `--source .` | Builds the Docker image from your Dockerfile |
 | `--region us-central1` | Deploys to Iowa, USA (good free tier coverage) |
 | `--max-instances 1` | Keeps all requests on one server. Uploads arrive in 8 MB pieces and must all reach the instance that will process them |
-| `--memory 2Gi` | 2 GB RAM. Videos are held on the instance's in-memory disk while they are read. That is why one may have 500 MB and all together 600 (`ROOM_FOR_VIDEOS_BYTES` in `app.py`; those that were left behind make room for new ones). Finding the keyboard in one takes 0.2 to 0.9 GB more for some seconds (a phone's 4K recording the most), and videos take turns there. Reading the notes takes up to 0.6 GB, for two videos at a time |
+| `--memory 2Gi` | 2 GB RAM. Videos are held on the instance's in-memory disk while they are read. That is why one may have 500 MB and all together 600 (`ROOM_FOR_VIDEOS_BYTES` in `app.py`; those that were left behind make room for new ones). Besides, finding the keyboard in one takes up to 0.5 GB (a phone's 4K recording the most), and reading its notes up to 0.8 GB (15 minutes or more). Two are worked on at a time, or only one while the videos themselves take more than 300 MB (`TWO_AT_ONCE_BYTES`) |
 | `--cpu 2` | 2 CPU cores for FFmpeg; two videos can be decoded at once |
 | `--timeout 900` | Allows up to 15 minutes per request. A transcription keeps its request open and streams progress; most finish in under a minute |
 | `--allow-unauthenticated` | Lets anyone visit the page (Firebase handles login, not Cloud Run) |
@@ -677,8 +677,8 @@ Plus your **$300 free credit** covers the first 90 days regardless.
 
 1. **Give the one instance more room first.** It decodes two videos at a time
    and queues the rest. With `--cpu 4 --memory 4Gi` it can do about twice that,
-   once `app.py` says so too (`Turns(2)` and `ROOM_FOR_VIDEOS_BYTES`). This is
-   the cheapest step.
+   once `app.py` says so too (`_decoding`, `ROOM_FOR_VIDEOS_BYTES` and
+   `TWO_AT_ONCE_BYTES`). This is the cheapest step.
 
 2. **More instances need changes to the code.** Finished songs already live in
    Firestore and Cloud Storage, so they are visible from any instance. What

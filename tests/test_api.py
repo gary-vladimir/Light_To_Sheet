@@ -825,6 +825,17 @@ def test_when_there_is_no_room_people_are_told_to_come_back(client):
     assert _announce(client, 200).status_code == 200
 
 
+def test_two_are_read_at_once_only_if_the_videos_leave_memory_for_that(client, reading):
+    with reading.web._decoding.turn(lambda: None):                                      # somebody else's is being read
+        large = _announce(client, 320).get_json()["upload_id"]
+        heard = _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
+        assert heard[1] == {"event": "waiting", "ahead": 1} and reading.runs == 0
+        client.delete(f"/api/uploads/{large}")
+        reading.finish.set()
+        rest = _events(client.post("/api/process", json={**reading.ask, "after": 2}))
+        assert rest[0] == {"event": "waiting", "ahead": 0} and rest[-1]["event"] == "done"
+
+
 def test_a_video_on_a_slow_line_is_not_left_behind(client):
     """One piece of it may take minutes."""
     import app as web

@@ -75,16 +75,18 @@ app.request_class = _Request
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
-# All videos together. On Cloud Run this folder is in memory, and reading two of them needs the rest of it.
+# All videos together. On Cloud Run this folder is in memory, and reading them needs the rest of it:
+# up to 800 MB for each. So while they take more than the second number, one is read at a time.
 ROOM_FOR_VIDEOS_BYTES = 600 * 1024 * 1024
+TWO_AT_ONCE_BYTES = 300 * 1024 * 1024
 ROOM_AHEAD_BYTES = 50 * 1024 * 1024     # made each time when nobody says how much of a video there is to come
 LEFT_ALONE_SECONDS = 120                # after that, a video that nobody is busy with makes room for others
 UPLOAD_BLOCK_BYTES = 256 * 1024
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
 
-# Two videos at a time is what a 2-CPU instance decodes comfortably.
-_decoding = Turns(2)
+# Two videos at a time is what a 2-CPU instance decodes comfortably, if it has the memory for it.
+_decoding = Turns(lambda: 2 if sum(size for _, _, size in _videos_there()) <= TWO_AT_ONCE_BYTES else 1)
 works = Works()
 # Single frames for the alignment screen: quick, but a scrubbing finger asks for many.
 _peeking = threading.BoundedSemaphore(3)
@@ -433,21 +435,25 @@ def _uploaded_video(upload_id: str, uid: str) -> tuple[str, dict]:
     return path, meta
 
 
+def _videos_there() -> list[tuple[float, str, int]]:
+    """Every video in the work folder: when it was last touched, its id, and its size, whether all of it is there or not."""
+    there = []
+    for name in os.listdir(WORK_DIR) if os.path.isdir(WORK_DIR) else ():
+        try:
+            with open(os.path.join(WORK_DIR, name, "upload.json"), encoding="utf-8") as f:
+                there.append((os.path.getmtime(_upload_dir(name)), name, int(json.load(f)["size"])))
+        except (OSError, ValueError, KeyError):
+            continue                                # it is being deleted at this moment
+    return there
+
+
 def _make_room(size: int, upload_id: str) -> None:
     """Make sure that there is room for a video. (Call it with ``_uploads_lock``, and announce the video at once.)
 
     Those that were left behind go if need be and if it helps, the longest forgotten ones first.
     Should somebody come back to one of them after all, their page sends it once more.
     """
-    there = []
-    for name in os.listdir(WORK_DIR) if os.path.isdir(WORK_DIR) else ():
-        if name == upload_id:
-            continue
-        try:
-            with open(os.path.join(WORK_DIR, name, "upload.json"), encoding="utf-8") as f:
-                there.append((os.path.getmtime(_upload_dir(name)), name, int(json.load(f)["size"])))
-        except (OSError, ValueError, KeyError):
-            continue                                # it is being deleted at this moment
+    there = [video for video in _videos_there() if video[1] != upload_id]
     room = ROOM_FOR_VIDEOS_BYTES - sum(taken for _, _, taken in there)
     left_behind = [(name, taken) for touched, name, taken in sorted(there)
                    if time.time() - touched > LEFT_ALONE_SECONDS and not works.busy_with(name)]
