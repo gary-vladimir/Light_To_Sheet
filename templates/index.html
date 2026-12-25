@@ -4,8 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>video2notes — piano videos to sheet music</title>
-  <link rel="icon" type="image/jpeg" href="/static/favicon.jpg">
-  <link rel="apple-touch-icon" href="/static/favicon.jpg">
+  <link rel="icon" href="/static/icons/favicon.ico" sizes="32x32">
+  <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#07070b">
   <meta name="description" content="Turn a Synthesia-style piano video into sheet music, MIDI and a piano roll you can play back. Paste a YouTube link or upload a file.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -16,6 +18,8 @@
   <link rel="stylesheet" href="/static/css/stand.css">
   <link rel="stylesheet" href="/static/css/original.css">
   <link rel="stylesheet" href="/static/css/practice.css">
+  <!-- The server writes in here what the page should know without asking (src/page.py). -->
+  <script type="application/json" id="settings">{}</script>
 </head>
 <body>
 <!-- Signs for buttons without room for words: <svg class="icon"><use href="#i-back"/></svg> -->
