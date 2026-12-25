@@ -1032,11 +1032,22 @@ def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription)
         "sheet.musicxml": result.musicxml.encode("utf-8"),
         "song.mid": result.midi,
         # Last, because it says what the others were made from. If one of them can't be
-        # written, this is still the old one, and all of it is done again the next time.
+        # written, this is still the old one, and the others are made again from it: see _make_whole.
         "transcription.json": _as_stored(result.document),
     })
     store.update(uid, job_id, {"summary": _summary_for_card(result.document)})
     return result.document
+
+
+def _notate_again(store, uid: str, job_id: str, document: dict) -> dict:
+    """Make the score, MIDI and document of a song anew, from its notes. If that doesn't work, they stay as they are."""
+    try:
+        return _save_notation(store, uid, job_id, pipeline.reinterpret(document))
+    except LibraryUnavailable:
+        raise
+    except Exception:
+        log.exception("Job %s could not be notated again", job_id)
+        return document
 
 
 def _load_document(store, uid: str, job_id: str) -> dict | None:
@@ -1052,13 +1063,23 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
         # Written by an earlier version of the music half. The detected notes
         # are all it needs, so bring the score, MIDI and document up to date
         # together rather than showing a new document against an old score.
-        try:
-            document = _save_notation(store, uid, job_id, pipeline.reinterpret(document))
-        except LibraryUnavailable:
-            raise
-        except Exception:
-            log.exception("Job %s could not be brought up to date", job_id)
+        document = _notate_again(store, uid, job_id, document)
     return document
+
+
+@in_turn
+def _make_whole(user, job_id: str, version: str) -> None:
+    """Make a song's score anew if it isn't the ``version`` that the song says it has.
+
+    That is so when storage gave up in the middle of saving a change: the score
+    is the new one already, but the song is still the old one. If the song
+    says something else by now, it has been changed, and nothing is wrong.
+    """
+    store = storage.get_store()
+    document = _load_document(store, user["uid"], job_id)
+    if document and document.get("score_version") == version:
+        log.warning("Job %s was saved only half, so its score is made again", job_id)
+        _notate_again(store, user["uid"], job_id, document)
 
 
 @app.route("/api/jobs/<job_id>", methods=["GET"])
@@ -1184,6 +1205,11 @@ def api_job_file(user, job_id: str, filename: str):
     store = storage.get_store()
     job = store.get(user["uid"], job_id)
     data = store.read(user["uid"], job_id, filename) if job else None
+    if data and filename == "sheet.musicxml" and request.args.get("version") not in (None, score_version(data)):
+        busy = _make_whole(user, job_id, request.args["version"])
+        if busy:
+            return busy
+        data = store.read(user["uid"], job_id, filename)
     if data is None:
         return jsonify({"error_type": "not_found", "error": "File not found."}), 404
 

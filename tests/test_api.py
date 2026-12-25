@@ -8,6 +8,7 @@ import os
 import shlex
 import threading
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -400,28 +401,80 @@ def test_a_library_out_of_reach_is_not_an_empty_one(client, cloud, monkeypatch, 
     assert client.patch(song, json={"edits": {"deleted": [1]}}).status_code == 200
 
 
-@pytest.mark.parametrize("name", ["transcription.json", "sheet.musicxml", "song.mid"])
-def test_a_song_that_is_only_half_written_is_put_right_the_next_time(client, cloud, monkeypatch, name):
-    from google.api_core.exceptions import ServiceUnavailable
-    from src.pipeline import FORMAT_VERSION
+@pytest.fixture()
+def before_saving(monkeypatch):
+    """``with before_saving(name, first)``: ``first()`` is called whenever this file is about to be saved in the cloud."""
     from tests.test_storage import _Blob
 
-    job_id = _saved_song(version=2)                     # opening it brings it up to date
-    path = f"users/local-dev/jobs/{job_id}/"
-    cloud.files[path + "song.mid"] = b"stale", "audio/midi"
     upload = _Blob.upload_from_string
 
-    def stumble(blob, *args, **kwargs):
-        if blob._path == path + name:
-            raise ServiceUnavailable("Try again later")
-        upload(blob, *args, **kwargs)
+    @contextmanager
+    def patched(name, first):
+        def upload_from_string(blob, *args, **kwargs):
+            if blob._path.endswith("/" + name):
+                first()
+            upload(blob, *args, **kwargs)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(_Blob, "upload_from_string", stumble)
+        with monkeypatch.context() as patch:
+            patch.setattr(_Blob, "upload_from_string", upload_from_string)
+            yield
+
+    return patched
+
+
+def _fail():
+    from google.api_core.exceptions import ServiceUnavailable
+
+    raise ServiceUnavailable("Try again later")
+
+
+@pytest.mark.parametrize("name", ["transcription.json", "sheet.musicxml", "song.mid"])
+def test_a_song_that_is_only_half_written_is_put_right_the_next_time(client, cloud, before_saving, name):
+    from src.pipeline import FORMAT_VERSION
+
+    job_id = _saved_song(version=2)                     # opening it brings it up to date
+    cloud.files[f"users/local-dev/jobs/{job_id}/song.mid"] = b"stale", "audio/midi"
+    with before_saving(name, _fail):
         assert client.get(f"/api/jobs/{job_id}").status_code == 503
     assert client.get(f"/api/jobs/{job_id}").get_json()["transcription"]["version"] == FORMAT_VERSION
     assert b"<score-partwise" in client.get(f"/api/jobs/{job_id}/files/sheet.musicxml").data
     assert client.get(f"/api/jobs/{job_id}/files/song.mid").data.startswith(b"MThd")
+
+
+@pytest.mark.parametrize("name", ["transcription.json", "sheet.musicxml", "song.mid"])
+def test_a_change_that_was_only_half_saved_does_not_stay_in_the_score(client, cloud, before_saving, name):
+    song = f"/api/jobs/{_saved_song()}"
+    files = [f"{song}/files/{name}" for name in ("sheet.musicxml", "song.mid")]
+    before, as_they_were = client.get(song).get_json(), [client.get(file).data for file in files]
+    with before_saving(name, _fail):
+        assert client.patch(song, json={"settings": {"time_signature": "3/4", "transpose": 5}}).status_code == 503
+    assert client.get(song).get_json() == before
+    own = before["transcription"]["score_version"]
+    assert client.get(f"{files[0]}?version={own}").headers["Score-Version"] == own
+    assert [client.get(file).data for file in files] == as_they_were
+    assert client.get(song).get_json() == before
+
+
+def test_a_change_that_is_just_being_saved_is_not_taken_for_half_saved(client, cloud, before_saving):
+    """The score is the new one already, the song isn't yet: whoever asks for the score then has to wait."""
+    import app as web
+
+    job_id = _saved_song()
+    song, answers = f"/api/jobs/{job_id}", []
+    own = client.get(song).get_json()["transcription"]["score_version"]
+    asks = threading.Thread(target=lambda: answers.append(
+        web.app.test_client().get(f"{song}/files/sheet.musicxml?version={own}")))
+
+    def meanwhile():
+        asks.start()
+        _until(lambda: web._lines["local-dev", job_id].length == 2)
+
+    with before_saving("transcription.json", meanwhile):
+        changed = client.patch(song, json={"settings": {"time_signature": "3/4"}}).get_json()["transcription"]
+        asks.join(10)
+    assert changed["score_version"] != own
+    assert [answer.headers["Score-Version"] for answer in answers] == [changed["score_version"]]
+    assert client.get(song).get_json()["transcription"] == changed
 
 
 def test_a_song_without_a_score_does_not_blame_what_was_asked_for(client):

@@ -110,8 +110,8 @@ export function updateJob(id, body, { atOnce = false } = {}) {
   return atOnce ? ask() : inTurn(id, ask);
 }
 
-async function file(jobId, name) {
-  const response = await request(`/api/jobs/${jobId}/files/${encodeURIComponent(name)}`,
+async function file(jobId, name, query = "") {
+  const response = await request(`/api/jobs/${jobId}/files/${encodeURIComponent(name)}${query}`,
     { cache: name.endsWith(".jpg") ? "default" : "no-store" });
   if (!response.ok) throw new ApiError(response.status, null);
   return response;
@@ -120,9 +120,12 @@ async function file(jobId, name) {
 /** A job file as a Blob (the server needs the auth header, so no plain links). */
 export const getFile = async (jobId, name) => (await file(jobId, name)).blob();
 
-/** The score as it is now: { xml, version }. A song says which version is its own (score_version). */
-export async function getScore(jobId) {
-  const response = await file(jobId, "sheet.musicxml");
+/**
+ * The score as it is now: { xml, version }. A song says which version is its own (score_version).
+ * With that, the server can tell whether the score is only newer, or got lost in saving.
+ */
+export async function getScore(jobId, own) {
+  const response = await file(jobId, "sheet.musicxml", own ? `?version=${encodeURIComponent(own)}` : "");
   return { xml: await response.text(), version: response.headers.get("Score-Version") };
 }
 

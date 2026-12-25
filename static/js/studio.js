@@ -162,7 +162,7 @@ async function showScore(keepPlace, tries = 3) {
     if (state.job !== job) return;
   }
   try {
-    const { xml, version } = await api.getScore(job.job_id), { score_version: own, music } = job.transcription;
+    const { score_version: own, music } = job.transcription, { xml, version } = await api.getScore(job.job_id, own);
     if (state.job !== job) return;
     if (own && version && version !== own && tries > 1) {            // (songs from earlier releases don't say which is theirs)
       const newer = await api.getJob(job.job_id);
