@@ -657,12 +657,7 @@ class _OwnColumns:
         return np.concatenate(columns), np.concatenate(alone)
 
     def company(self, key, first: int, last: int) -> float:
-        """For how much of the time between two rows there is a block right beside this one.
-
-        All of it if there is one at both ends: what is printed on a block may interrupt it.
-        """
-        if all(any(self._around(span, row) & ~bit for span, bit in _spans(key, self.n_white)) for row in (first, last)):
-            return 1.0
+        """For how much of the time between two rows there is a block right beside this one."""
         others = [on[first:last] for span, own in _spans(key, self.n_white) for bit, on in self._reaching(span) if bit != own]
         return float(np.any(others, axis=0).mean())
 

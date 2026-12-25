@@ -95,6 +95,14 @@ def test_a_dim_block_right_behind_a_bright_one_is_read_too():
     assert not maybe
 
 
+def test_a_quick_run_in_a_dimmer_colour_is_not_the_shine_of_its_own_notes():
+    # Each of them has a block beside it when it comes and when it goes, but not in between.
+    run = [TruthNote(54 + i, 3 + 0.05 * i, 3.05 + 0.05 * i) for i in range(16)]
+    notes, maybe = _read(_over(_paint(COMPANY), _paint(run, light=110)))
+    s = score(COMPANY + run, notes, 0.02)
+    assert (s.missed, s.extra, maybe) == ([], [], [])
+
+
 def test_a_key_that_takes_over_from_the_ones_beside_it_is_no_doubt():
     # Black keys share their columns with their neighbours. Where one of those ends just
     # as the black key starts, it stays bright there, and nothing can be seen to come.
