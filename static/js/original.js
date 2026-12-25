@@ -2,9 +2,9 @@
 //
 // The server throws a video away once it is transcribed. So it comes from
 // YouTube if the song was made from a link, and otherwise from this device: the
-// file that was transcribed a moment ago, or one the person picks. YouTube is
-// not asked for anything before somebody opens the video, and a file is played
-// from where it is, never uploaded.
+// file that was transcribed a moment ago, or one the person picks (places.js
+// remembers where that is). YouTube is not asked for anything before somebody
+// opens the video, and a file is played from where it is, never uploaded.
 //
 // The Duet (duet.js) keeps the two in step, videos.js plays them, and here is
 // the place on the page: above the piano roll, so that a note falls in the same
@@ -18,6 +18,7 @@ import { shareAfter, shareAt } from "./views.js";
 import { Duet, sameLength, youtubeId } from "./duet.js";
 import { Outlines } from "./outlines.js";
 import { cutAt, heightOf, pictureOver } from "./picture.js";
+import { canKeep, chooseVideo, keepPlace, videoFrom } from "./places.js";
 import { FileVideo, YouTubeVideo } from "./videos.js";
 
 const SAMPLE = { name: "Ode to Joy (sample).mp4", address: "/static/sample/ode-to-joy.mp4" };
@@ -102,7 +103,8 @@ function build() {
     if (!carriesFile(e)) return;
     e.preventDefault();
     section.classList.remove("dropping");
-    if (e.dataTransfer.files[0]) choose(e.dataTransfer.files[0]);
+    const [file] = e.dataTransfer.files, [item] = e.dataTransfer.items;
+    if (file) choose(file, canKeep ? item.getAsFileSystemHandle().catch(() => null) : null);
   });
 
   bindEdge();
@@ -118,9 +120,8 @@ function open() {
   opener.setAttribute("aria-pressed", "true");
   const job = state.job;
   if (files.has(job.job_id)) showFile(files.get(job.job_id));
-  else if (job.source_filename === SAMPLE.name) showSample();
-  else if (job.source_type === "youtube" && youtubeId(job.source_url)) showYouTube(job.source_url);
-  else ask();
+  else if (job.source_filename === SAMPLE.name) bring(sample, "The sample couldn't be loaded.");
+  else bring(() => videoFrom(job.job_id));
 }
 
 function close() {
@@ -151,30 +152,50 @@ function closeByHand() {
 const toggle = () => (isOpen() ? closeByHand() : open());
 
 // ---- where the video comes from -------------------------------------------
-function showFile(file, { chosen = false } = {}) {
-  start(new FileVideo(file));
-  if (!chosen) return;
-  const mine = video;
-  mine.addEventListener("ready", () => {
+const showFile = (file) => start(new FileVideo(file));
+
+/** Show a file that takes a moment to get. If there is none, YouTube or the person may have the video. */
+async function bring(get, problem = "") {
+  drop();
+  wait(true);
+  const job = state.job, file = await get().catch(() => null);
+  if (state.job !== job || !isOpen() || video) return;             // something else has been opened meanwhile
+  if (file) choose(file);
+  else if (job.source_type === "youtube" && youtubeId(job.source_url)) showYouTube(job.source_url);
+  else ask(problem);
+}
+
+async function sample() {
+  const response = await fetch(SAMPLE.address);
+  return response.ok ? response.blob() : null;
+}
+
+async function pick() {
+  const job = state.job;
+  try {
+    const chosen = canKeep ? await chooseVideo() : undefined;
+    if (chosen === null || state.job !== job || !isOpen()) return;
+    if (chosen) { choose(chosen.file, chosen.place); return; }
+  } catch { /* not allowed here; the ordinary way is */ }
+  panel.input.value = "";
+  panel.input.click();
+}
+
+/** Show a file, and remember it for this song if it can be the right one. */
+function choose(file, place = null) {
+  showFile(file);
+  const mine = video, { job_id: id } = state.job;
+  mine.addEventListener("ready", async () => {
     const expected = currentDoc().video?.duration;
-    if (sameLength(mine.duration, expected)) { files.set(state.job.job_id, file); return; }
+    if (sameLength(mine.duration, expected)) {
+      files.set(id, file);
+      place = await place;
+      if (place) keepPlace(id, place);
+      return;
+    }
     say(`This one is ${clock(mine.duration)} long, the video these notes were read from ${clock(expected)}. Is it the same one?`,
       button("Choose another", pick));
   });
-}
-
-async function showSample() {
-  drop();
-  wait(true);
-  const job = state.job;
-  try {
-    const response = await fetch(SAMPLE.address);
-    if (!response.ok) throw new Error(String(response.status));
-    const blob = await response.blob();
-    if (state.job === job && isOpen() && !video) showFile(blob);
-  } catch {
-    if (state.job === job && isOpen() && !video) ask("The sample couldn't be loaded.");
-  }
 }
 
 function showYouTube(link) {
@@ -192,9 +213,6 @@ function showYouTube(link) {
     ask(...why);
   });
 }
-
-const pick = () => { panel.input.value = ""; panel.input.click(); };
-const choose = (file) => showFile(file, { chosen: true });
 
 /** Ask for the file. What went wrong before, and what else can be done about it, comes first. */
 function ask(problem = "", ...actions) {

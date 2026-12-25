@@ -43,7 +43,9 @@
   position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); margin: 0;
   padding: 0 16px; border-radius: 18px; line-height: 34px; white-space: nowrap; pointer-events: none;
   background: var(--night-3); font-size: 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  animation: original-wait 0s 0.25s backwards;                  /* what is there at once needs no such line */
 }
+@keyframes original-wait { from { visibility: hidden; } }
 
 /* ---- asking for the file ---- */
 .original-ask {

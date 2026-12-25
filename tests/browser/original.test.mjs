@@ -15,13 +15,16 @@ before(async () => {
 });
 after(() => browser.close());
 
-/** Let the open song come from somewhere else, and open its video. */
-async function open(source) {
+/** Turn the open song into another one, which comes from somewhere else, from a video as long as the sample. Open that. */
+let songs = 0;
+async function open(source, id = `song ${++songs}`) {
   await page.eval((source) => {
-    Object.assign(window.video2notes.state.job, source);
+    const { job } = window.video2notes.state;
+    Object.assign(job, source);
+    job.transcription.video.duration = 36.2;
     if (document.querySelector("#original-open").getAttribute("aria-pressed") === "true") document.querySelector("#original-open").click();
     document.querySelector("#original-open").click();
-  }, source);
+  }, { ...source, job_id: id });
 }
 const text = (selector) => page.eval((s) => { const el = document.querySelector(s); return el && el.offsetParent ? el.textContent : ""; }, selector);
 const play = (code) => page.eval((code) => { new Function("player", code)(window.video2notes.player); }, code);
@@ -71,22 +74,28 @@ test("the keys of the video stand over those of the roll", async () => {
 });
 
 test("it covers nothing, at any size", async () => {
+  // What is wrong with the way things lie, in words.
+  const complaints = () => page.eval(() => {
+    const box = (selector) => { const el = document.querySelector(selector); return el && el.offsetParent ? el.getBoundingClientRect() : null; };
+    const [panel, stage, picture, close] = ["#original", ".original-stage", ".original-stage video", ".original-close"].map(box), found = [];
+    const high = Math.min(stage.bottom, picture.bottom) - Math.max(stage.top, picture.top);
+    if (high < 120 || stage.width < 200 || stage.bottom > innerHeight + 1) found.push(`${stage.width} × ${high} of the picture show`);
+    if (close.right > panel.right || close.bottom - panel.top > 48) found.push("the bar is more than one line");
+    for (const name of ["#roll-pane", "#sheet-pane"]) {
+      const pane = box(name);
+      if (!pane) continue;
+      if (pane.right > panel.left + 1 && pane.left < panel.right - 1 && pane.bottom > panel.top + 1 && pane.top < panel.bottom - 1) found.push(`it covers ${name}`);
+      if (pane.height < 150 || pane.bottom > innerHeight + 1) found.push(`${pane.height} pixels are left for ${name}`);
+    }
+    return found.join(", ");
+  });
   for (const size of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 375, height: 812, mobile: true }, { width: 812, height: 375, mobile: true }]) {
     await page.size(size);
     for (const view of ["roll", "both", "sheet"]) {
       if (await page.eval((view) => { const tab = document.querySelector(`#tab-${view}`); if (tab.hidden) return true; tab.click(); return false; }, view)) continue;
-      await page.sleep(120);
-      const [stage, picture, close, video, ...panes] = await page.eval(() => [".original-stage", ".original-stage video", ".original-close", "#original", "#roll-pane", "#sheet-pane"]
-        .map((s) => document.querySelector(s)).filter((el) => el.offsetParent)
-        .map((el) => { const b = el.getBoundingClientRect(); return { name: el.id, l: b.left, t: b.top, r: b.right, b: b.bottom }; }));
-      const where = `${size.width} × ${size.height}, ${view}`;
-      const high = Math.min(stage.b, picture.b) - Math.max(stage.t, picture.t);
-      assert.ok(high >= 120 && stage.r - stage.l >= 200 && stage.b <= size.height, `${where}: ${stage.r - stage.l} × ${high} of the picture show`);
-      assert.ok(close.r <= video.r && close.b - video.t <= 48, `${where}: the bar is one line`);
-      for (const p of panes) {
-        assert.ok(p.r <= video.l + 1 || p.l >= video.r - 1 || p.b <= video.t + 1 || p.t >= video.b - 1, `${where}: it covers the ${p.name}`);
-        assert.ok(p.b - p.t >= 150 && p.b <= size.height + 1, `${where}: ${p.b - p.t} pixels are left for the ${p.name}`);
-      }
+      let wrong;
+      for (let i = 0; i < 20; i++) { await page.sleep(50); wrong = await complaints(); if (!wrong) break; }
+      assert.equal(wrong, "", `${size.width} × ${size.height}, ${view}`);
     }
   }
   await page.size({ width: 1280, height: 800 });
@@ -139,16 +148,42 @@ test("closed, it leaves nothing behind", async () => {
 
 test("without a source it asks for the file, and tells when it is another one", async () => {
   await open({ source_type: "upload", source_url: null, source_filename: "Something else.mp4" });
+  await page.waitFor(() => document.querySelector(".original-ask"));
   assert.match(await text(".original-ask"), /“Something else\.mp4”.*isn't uploaded/s);
   // The sample, but as if the song had been read from a longer video.
-  const length = await page.eval(() => { const { video } = window.video2notes.state.job.transcription, was = video.duration; video.duration = 200; return was; });
+  await page.eval(() => { window.video2notes.state.job.transcription.video.duration = 200; });
   await choose("other.mp4", () => fetch("/static/sample/ode-to-joy.mp4").then((r) => r.arrayBuffer()).then((all) => [all]));
   await page.waitFor(() => document.querySelector(".original-note:not([hidden])"));
   assert.match(await text(".original-note"), /0:36 long.*3:20/);
-  await page.eval((length) => { window.video2notes.state.job.transcription.video.duration = length; }, length);
   await choose("notes.mp4", () => ["this is no video"]);
   await page.waitFor(() => document.querySelector(".original-ask"));
   assert.match(await text(".original-ask"), /can't play that file/);
+});
+
+test("it finds the chosen file again the next time", async () => {
+  // A real file, in a folder that only the page sees. It stands in for what the browser's own dialogue brings.
+  await page.eval(async () => {
+    const folder = await navigator.storage.getDirectory(), place = await folder.getFileHandle("mine.mp4", { create: true });
+    const out = await place.createWritable(), sample = await fetch("/static/sample/ode-to-joy.mp4");
+    await out.write(await sample.blob());
+    await out.close();
+    window.showOpenFilePicker = async () => [place];
+    window.video2notes.state.job.transcription.video.duration = 36.2;
+  });
+  await page.click(".original-ask .quiet-btn");
+  await page.waitFor(() => document.querySelector(".original-stage video") && document.querySelector(".original-outline:not([hidden])"));
+  const id = await page.eval(() => window.video2notes.state.job.job_id);
+  const again = async () => {
+    await page.reload();
+    await page.waitFor(() => window.video2notes?.state.job && !document.querySelector("#original-open").hidden);
+    await open({ source_type: "upload", source_url: null, source_filename: "Something else.mp4" }, id);
+  };
+  await again();
+  await page.waitFor(() => document.querySelector(".original-outline:not([hidden])"));
+  await page.eval(async () => (await navigator.storage.getDirectory()).removeEntry("mine.mp4"));
+  await again();
+  await page.waitFor(() => document.querySelector(".original-ask"));
+  assert.match(await text(".original-ask"), /Choose that video/, "it was deleted, so it is asked for again");
 });
 
 // ---- YouTube -------------------------------------------------------------------
