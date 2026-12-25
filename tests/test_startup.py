@@ -69,11 +69,11 @@ class Nobody(credentials.Base):
         return AnonymousCredentials()
 
 begin = firebase_admin.initialize_app
-firebase_admin.initialize_app = lambda: begin(Nobody(), {"projectId": "demo"})
+firebase_admin.initialize_app = lambda options: begin(Nobody(), {**options, "projectId": "demo"})
 asked, internet = [], {"keys": {}}
 
-def request(session, method, url, **how):
-    asked.append(url)
+def request(session, method, url, timeout=None, **how):
+    asked.append([url, timeout])
     if "keys" not in internet:
         raise requests.ConnectionError("Google can't be reached")
     answer = requests.Response()
@@ -224,6 +224,37 @@ def test_a_library_that_does_not_answer_keeps_nobody_from_the_page(monkeypatch):
     assert waiting.acquire(timeout=0), "and whoever comes later may wait again"
 
 
+def test_nobody_waits_five_minutes_for_a_silent_library(fresh):
+    """That is what Google's libraries would do, with one of the eight threads each time."""
+    took = fresh("""
+        import json, os, socket, time
+        silent = socket.socket()                    # takes connections and never says a word
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(16)
+        address = "127.0.0.1:%d" % silent.getsockname()[1]
+        os.environ.update(FIRESTORE_EMULATOR_HOST=address, STORAGE_EMULATOR_HOST="http://" + address)
+
+        from google.auth.credentials import AnonymousCredentials
+        from google.cloud import firestore, storage as files
+        from src import storage
+
+        storage.PATIENCE_SECONDS = 1
+        google = {"project": "demo", "credentials": AnonymousCredentials()}
+        store = storage.CloudStore(firestore.Client(**google), files.Client(**google).bucket("songs"))
+        took = []
+        for ask in (lambda: store.list("ana"), lambda: store.get("ana", "1"), lambda: store.read("ana", "1", "song.mid")):
+            began, found = time.monotonic(), None
+            try:
+                found = ask()
+            except Exception as e:
+                print(type(e).__name__, e)
+            assert found is None
+            took.append(time.monotonic() - began)
+        print(json.dumps(took))
+    """)
+    assert max(took) < 30, took
+
+
 def test_somebody_may_ask_at_the_very_moment_it_begins(monkeypatch):
     warm_up = later.WarmUp(loading=[("engine", lambda: None)], meanwhile=[("library", lambda: None)])
 
@@ -281,7 +312,7 @@ def test_googles_keys_are_there_before_the_first_sign_in(fresh):
         signin.fetch_keys()
         print(json.dumps(asked))
     """))
-    assert asked == ["https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"]
+    assert asked == [["https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com", 10]]
 
 
 def test_only_who_is_not_signed_in_is_told_to_sign_in(fresh, tmp_path):

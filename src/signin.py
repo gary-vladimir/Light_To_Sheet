@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 
 import firebase_admin
 import google.auth.compute_engine       # noqa: F401 (else the first question to Google would import it)
@@ -20,7 +21,9 @@ from .errors import AuthError
 
 log = logging.getLogger(__name__)
 
-firebase_admin.initialize_app()
+# Google's keys are there in a moment or not at all. (It would wait for two minutes.)
+# Given options, the library doesn't look into FIREBASE_CONFIG any more, so whoever uses that says it there.
+firebase_admin.initialize_app(options=None if os.environ.get("FIREBASE_CONFIG") else {"httpTimeout": 10})
 
 
 def check(token: str) -> dict:
