@@ -7,6 +7,7 @@ import random
 import re
 import threading
 import time
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -281,6 +282,15 @@ def test_the_old_bars_go_on_for_notes_outside_them():
     assert _kept(before, before, [10.0], first=14.1, end=50.0) == list(range(14, 51, 2))    # the first bars are empty now
     meter = keep_bars(before, after, STARTS, STARTS == 0.0, 0.3, 60.0)
     assert [round(float(meter.beats[h]), 3) for h in meter.holds] == [20.5, 40.0]
+
+
+def test_the_bars_of_a_very_long_song_are_compared_without_much_memory():
+    half_an_hour = _counted(*np.arange(0, 1800.1, 0.3), bars=2)
+    tracemalloc.start()
+    assert len(_kept(half_an_hour, half_an_hour, [5.0], end=1800.0)) == 6001
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 20e6
 
 
 def _freely(truth, seed) -> list[Note]:
