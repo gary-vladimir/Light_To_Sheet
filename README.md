@@ -29,24 +29,36 @@ or shows only a few octaves, drag the edges onto the keyboard (**Snap to keys**
 does the last millimetre), straighten the picture, name the first key, and pick
 the part of the video to use.
 
-In the web app the result opens in a studio: the piano roll and the score side
-by side with one playhead through both and a built-in piano sound.
+In the web app the result opens in a studio: the piano roll and the score, side
+by side or one of them alone, with one playhead through both and a built-in
+piano. Its sound is computed, string by string, so nothing has to be loaded.
 
-- **Practise.** Slow it down, mute a hand, loop a few bars, switch on a
-  metronome that ticks on the detected beats.
-- **Check.** *Show the video underneath* draws the detected notes over the
-  strip from the video, so the transcription can be compared with its source.
-- **Read.** Point at any note, in the score or the piano roll, and its name
-  appears ("F♯, octave 4, right hand").
-- **Correct.** Switch on *Correct notes* and click a notehead in the score:
-  the note moves to the other staff (or is removed), and the score is
-  engraved again around it — rests, stems, beams, ties and ledger lines
-  included. Several clicks in a row are applied together. The same can be
-  done from the piano roll. Tempo, time signature, key, bar-line position,
-  octave and hand split are editable too. Where two readings of the bars fit
-  almost equally well (a freely played piece), the other one is offered as a
-  single click. The score, the MIDI file and playback follow every change.
-- **Print.** *Print or save PDF* lays the score out on A4 pages.
+- **Practise.** Connect a MIDI keyboard or tap the keys on the screen, choose a
+  hand, and the song waits at every chord until you have found it. Afterwards it
+  says which bars held you up and repeats them more slowly. Or play along: slow
+  it down, mute a hand, loop a few bars, switch on a metronome that ticks on the
+  detected beats.
+- **Read.** The *music stand* shows the score alone on the whole screen, in pages
+  that turn by themselves while the song plays, and otherwise with a tap or a
+  page-turning pedal. Point at any note, in the score or the piano roll, and its
+  name appears ("F♯, octave 4, right hand").
+- **Watch.** *Original video* plays the recording in step with the score, from
+  YouTube or from a file that never leaves your device. Outlines over its falling
+  notes show what was read, so a missed one stands out.
+- **Correct.** *Add notes* shows the video under the piano roll, and a click puts
+  in what was missed. Drag a note to move it or to make it longer or shorter.
+  Where smoke or other effects hid something, the app asks: "Is this a note?" In
+  the score, *Correct notes* moves a notehead to the other staff or removes it.
+  The score is engraved again around every change (rests, stems, beams, ties and
+  ledger lines included), and every change can be undone.
+- **Re-notate.** Tempo, time signature, key, bar-line position, octave and hand
+  split can be changed. Where two readings of the bars fit almost equally well (a
+  freely played piece), the other one is offered as a single click. The score,
+  the MIDI file and playback follow.
+- **Print.** *Print or save PDF* lays the score out on pages.
+
+When you come back, the page and your list of songs open at once, even while the
+server is still waking up or you are offline. It can be installed as an app.
 
 No video to hand? **Try it with a sample** on the start page runs a short
 bundled video through the whole pipeline.
@@ -93,12 +105,46 @@ pytest
 The suite renders its own Synthesia-style videos from known notes (see
 `tests/synth.py`), runs the engine on them, and checks what comes back against
 the truth — different keyboard sizes and positions, block styles, colours,
-sparkles and title cards. The musical half is tested on a dozen piano textures
+smoke, sparkles and title cards. The musical half is tested on a dozen piano textures
 with known bars (Alberti bass, stride, waltzes, 6/8, pickups, a drifting
 tempo), and the web API on sign-in, privacy between users, corrections,
 cancelling, and both library backends (the cloud one against in-memory
-stand-ins for Firestore and Cloud Storage). GitHub Actions runs it on every
-push (`.github/workflows/tests.yml`).
+stand-ins for Firestore and Cloud Storage).
+
+The page has tests of its own, which `pytest` runs too if Node and Chrome are
+there: the calculations in `tests/js/` (Node 22 or later), and the page itself,
+used in a real browser by mouse, finger and keyboard, in `tests/browser/`. They
+need no packages. GitHub Actions runs everything on every push
+(`.github/workflows/tests.yml`).
+
+
+### Checking the engine on real songs
+
+The tests draw their own clean videos. Real ones have smoke, glow and printed note names, so check a change to the
+engine on them too:
+
+```bash
+python tools/benchmark.py --save     # before the change: remember the numbers
+python tools/benchmark.py            # after it: what got better or worse, song by song
+```
+
+It reads every video in `downloaded_videos/` and compares the notes with the picture of the falling blocks, without
+asking the note reader. It counts blocks without a note (missed), notes without a block (invented) and notes that start
+or end elsewhere than their block (off). The exit code is 1 when something got worse. Places hidden by neighbouring
+blocks are not judged.
+
+- `--song NAME` reads only videos with this in their name, `--jobs N` sets how many are read at once.
+- `--pictures out/` draws every suspicious place, to judge by eye.
+
+To add a song, put its video into `downloaded_videos/`. If you have the printed sheet, put `<video name>.truth.json`
+next to it, and the score is compared with it as well:
+
+```json
+{"quarters_per_bar": 4, "notes": [[1, 0, "E2", "L"], [1, 1.5, "F#4", "R", 2]]}
+```
+
+Each note is the bar, the quarter notes after the bar line, the pitch, the hand and, if you like, the least length in
+quarter notes. `tools/truth.py` explains the details. Videos, sheets and results stay in that folder, which git ignores.
 
 ## How it works
 
@@ -195,9 +241,11 @@ sound track, no problem: then this step is skipped.
   down for notes that fall outside the key's scale, and each black-key note is
   spelled as that key would spell it. When a piece moves to another key for
   good, the signature changes there.
-- **Corrections** made by hand (a note removed, a note moved to the other
-  hand) are stored with the song and applied before any of the above, so they
-  survive every change of settings.
+- **Corrections** made by hand (a note removed, added, moved to the other hand,
+  or given another pitch, start or length) are stored with the song and applied
+  before any of the above, so they survive every change of settings. The bars
+  stay where they are (`src/steady.py`), except in a stretch where many notes
+  were put right.
 - **Score.** Onsets snap to sixteenths (or triplets where a beat clearly
   divides in three); the release of a long note only to the eighth, which is
   all a reader needs and keeps the page free of sixteenth rests. Each hand
@@ -209,21 +257,22 @@ sound track, no problem: then this step is skipped.
   clear. A staff changes clef when its hand moves into the other
   register for a while, and passages far above the staff are printed an
   octave lower under an 8va line.
-- **Every notehead is traceable.** The score records which detected note
-  each printed head stands for, which is what lets the page be pointed at
-  and corrected note by note.
+- **Every notehead is traceable.** The score records which note each printed
+  head stands for, which is what lets the page be pointed at, lit up while it
+  sounds, and corrected note by note.
 
 `src/musicxml.py` and `src/midi.py` write the files; `src/pipeline.py` ties it
 all together.
 
 ## Web API
 
-All endpoints except `/` and `/api/config` need `Authorization: Bearer <Firebase ID token>`
+All endpoints except `/api/config` and `/api/ready` need `Authorization: Bearer <Firebase ID token>`
 (not with `DEBUG=1`).
 
 | Endpoint | What it does |
 |---|---|
 | `GET /api/config` | Whether sign-in is required, upload limits. |
+| `GET /api/ready` | Answers when everything is loaded, or names what can't be. Useful after a deploy. |
 | `POST /api/uploads` → `PUT /api/uploads/<id>?offset=N` | Upload a file in 8 MB pieces (Cloud Run rejects bodies over 32 MB). A wrong offset answers 409 with how much the server has, so uploads resume. |
 | `POST /api/inspect` | Body `{upload_id \| youtube_url}`. Finds the keyboard without transcribing; the last event of the stream has the `inspection`: size, duration, and `found.alignment` (`null` when no keyboard was recognised). The video stays on the server for the calls below. |
 | `GET /api/uploads/<id>/frame?t=S` | A picture from the video; `?plate=1` for the scene without the notes. |
@@ -232,7 +281,7 @@ All endpoints except `/` and `/api/config` need `Authorization: Bearer <Firebase
 | `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Closing the connection stops the work. |
 | `GET /api/jobs` | Your songs, newest first. |
 | `GET /api/jobs/<id>` | One song with its full transcription. |
-| `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, and/or correct notes: `edits` is `{deleted: [note ids], hands: {note id: "L" \| "R"}}`. |
+| `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, and/or correct notes. `settings` and `edits` each replace what was there. `edits` is `{deleted: [ids], hands: {id: "L" \| "R"}, changed: {id: {midi?, start?, end?}}, added: [{id, midi, start, end, hand}], dismissed: [positions in maybe], kept: [ids]}`, every part optional. Ids are positions in `detected`; added notes count from 1,000,000. Times are seconds of the video, pitches as detected (before transposition). |
 | `DELETE /api/jobs/<id>` | Delete a song. |
 | `GET /api/jobs/<id>/files/<name>` | One of the files above (`?download=1` to save it under the song's name). |
 

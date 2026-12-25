@@ -84,6 +84,7 @@ test("it covers nothing, at any size", async () => {
     const high = Math.min(stage.bottom, picture.bottom) - Math.max(stage.top, picture.top);
     if (high < 120 || stage.width < 200 || stage.bottom > innerHeight + 1) found.push(`${stage.width} × ${high} of the picture show`);
     if (close.right > panel.right || close.bottom - panel.top > 48) found.push("the bar is more than one line");
+    if (panel.right - close.right > 24) found.push("the close button isn't in the corner");
     for (const name of ["#roll-pane", "#sheet-pane"]) {
       const pane = box(name);
       if (!pane) continue;
@@ -92,7 +93,8 @@ test("it covers nothing, at any size", async () => {
     }
     return found.join(", ");
   });
-  for (const size of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 375, height: 812, mobile: true }, { width: 812, height: 375, mobile: true }]) {
+  for (const size of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 375, height: 812, mobile: true }, { width: 812, height: 375, mobile: true },
+    { width: 932, height: 430, mobile: true }]) {
     await page.size(size);
     for (const view of ["roll", "both", "sheet"]) {
       if (await page.eval((view) => { const tab = document.querySelector(`#tab-${view}`); if (tab.hidden) return true; tab.click(); return false; }, view)) continue;
@@ -302,6 +304,33 @@ test("stopping it in YouTube's player stops the song, and starting it goes on", 
   await page.eval(() => window.youtube.playVideo());
   await page.waitFor(() => window.video2notes.player.playing);
   together(await watch(0.9, TUBE), "on again");
+});
+
+test("YouTube doesn't play on behind the music stand: the piano takes over until it is back", async () => {
+  const cover = (covered) => page.eval((covered) => { Object.assign(window.video2notes.state, { covered, dirty: true }); }, covered);
+  await cover(true);
+  await page.waitFor(() => !document.querySelector("#original iframe"));
+  assert.deepEqual(await page.eval(() => { const { player } = window.video2notes; return [player.playing, player.stalled, player.muted]; }), [true, false, false]);
+  await cover(false);
+  await page.waitFor(() => document.querySelector("#original iframe") && document.querySelector(".original-hear:not([hidden])"));
+  together(await watch(1, TUBE), "back again");
+  assert.equal(await page.eval(() => window.video2notes.player.muted), true, "and the original is heard again");
+});
+
+test("when YouTube can't be reached it can be tried again", async () => {
+  await page.eval(() => { window.YT = { Player: class { constructor() { throw new Error("no connection"); } } }; });
+  await open(LINK);
+  await page.waitFor(() => document.querySelector(".original-ask"));
+  assert.match(await text(".original-ask"), /couldn't be reached/);
+  await page.eval(madeUpYouTube, 0);
+  await page.eval(() => [...document.querySelectorAll(".original-ask button")].find((b) => b.textContent === "Try again").click());
+  await page.waitFor(() => document.querySelector(".original-hear:not([hidden])"));
+  const [high, corner] = await page.eval(() => {
+    const [player, button, panel] = ["#original iframe", ".original-close", "#original"].map((s) => document.querySelector(s).getBoundingClientRect());
+    return [player.height, panel.right - button.right];
+  });
+  assert.ok(high >= 200, `YouTube's player is ${high} pixels high`);
+  assert.ok(corner < 24, `the close button is ${corner} pixels from the corner`);
 });
 
 test("a video that may not be shown here gets a link", async () => {

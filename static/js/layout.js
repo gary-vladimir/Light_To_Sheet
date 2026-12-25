@@ -9,8 +9,8 @@ import { on, player, sheet, state } from "./studio.js";
 import { SHARE, nextView, shareAfter, shareAt, viewFor } from "./views.js";
 import { countOnsets, nextStep, zoomFor } from "./notesize.js";
 
-// Small: a phone, on its side or not, or a tablet held upright. (app.css asks the same questions.)
-const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
+// Small: a phone, on its side or not, or a tablet held upright. (The styles ask the same questions.)
+export const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
 export const small = window.matchMedia(`(max-width: 900px), ${lying.media}`);
 // A tablet held upright: small, but with room for one pane above the other.
 const upright = window.matchMedia("(min-width: 640px) and (min-height: 860px)");

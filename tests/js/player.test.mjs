@@ -140,3 +140,15 @@ test("asked to play twice while the sound wakes up, it starts once", async () =>
   run(1);
   assert.equal(struck.length, before);
 });
+
+test("the song sounds on while the page stands still", async () => {
+  await player.play();
+  run(0.3);
+  player.bridge(2);
+  ctx.currentTime += 1.9;                            // nothing on the page gets a turn meanwhile
+  run(0.2);
+  assert.equal(struck.length, 5);
+  struck.forEach((voice, i) => near(voice.when, 100.56 + i / 2, 0.001));
+  player.pause();
+  assert.equal(heard().length, 4, "what was to come after that doesn't");
+});

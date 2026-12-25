@@ -18,13 +18,16 @@ const MARK_COLOR = { L: "#1466b8", R: "#c4560d", removed: "#b9b3a4" };
 
 const KEPT = 3;                // drawings: with the piano roll beside it, alone, on a phone turned round
 const SETTLED = 250;           // milliseconds a new width has to last before it is engraved for
+const TO_BE_SAFE = 1.5;        // it may take this much longer than the last time
+let pace = 1e-6;               // seconds it took that time on this device, per character of MusicXML
 
 export class SheetView {
   /**
    * @param els { host, paper, wrap, status, playhead, barCursor, ring, back }
-   * @param on  { seek(time), pick(head) -> handled?, hover(head | null), drawn() }
+   * @param on  { seek(time), pick(head) -> handled?, hover(head | null), drawn(), standstill(seconds) }
    *            drawn is called whenever things have moved on the page: a new
-   *            score, another width, another size.
+   *            score, another width, another size. standstill comes before the
+   *            page stands still for about this long, because it is engraved.
    *            A head is { id, staff, midi, tied, el, x, y, w, h }: one notehead
    *            on the page and the id of the note it was written from.
    * @param options.zoom   how large to write when there is this much width (at 1 a staff is 40 pixels high)
@@ -176,13 +179,15 @@ export class SheetView {
   _engrave() {
     const width = this._width();
     if (!this.xml || !width) return;
-    const zoom = this.zoom(width);
+    const zoom = this.zoom(width), begun = performance.now();
+    if (this.on.standstill) this.on.standstill(this.xml.length * pace * TO_BE_SAFE);
     this._put(() => {
       this._draw((osmd) => toScreen(osmd, zoom));
       const drawing = { xml: this.xml, width, zoom, nodes: [...this.els.host.childNodes], ...this._measure() };
       if (!this.alone) this._kept = [drawing, ...this._kept].slice(0, KEPT);
       return drawing;
     });
+    pace = (performance.now() - begun) / 1000 / this.xml.length;
   }
 
   /** Have the engraver draw the newest notes, set by layOut; what is on the paper is taken off, but not destroyed. */

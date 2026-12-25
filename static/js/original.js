@@ -11,7 +11,7 @@
 // column in both and the score keeps its height.
 
 import { $, clock, recall, remember } from "./util.js";
-import { currentView } from "./layout.js";
+import { currentView, lying, small } from "./layout.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
 import { setSpeed } from "./transport.js";
@@ -24,8 +24,6 @@ import { FileVideo, YouTubeVideo } from "./videos.js";
 
 const SAMPLE = { name: "Ode to Joy (sample).mp4", address: "/static/sample/ode-to-joy.mp4" };
 const benches = $("benches"), opener = $("original-open");
-const small = window.matchMedia("(max-width: 900px)");
-const beside = window.matchMedia("(max-width: 900px) and (max-height: 520px)");     // a phone on its side
 
 const files = new Map();       // the videos of this visit: a song's id -> its File
 let panel = null;              // the parts of the panel, once it has been opened
@@ -34,6 +32,7 @@ let outlines = null;           // the notes, drawn over the picture of a file
 let sound = recall("original.sound", "original");       // what to hear: "original", "piano" or "both"
 let volume = null;             // how loud the video has been told to be
 let pulse = 0;                 // keeps the two in step while the page is in the background
+let aside = false;             // the video has been put away for the music stand, see makeWay
 
 /** Keep the file a song was made from, for as long as the page is open. */
 export function keepVideo(id, file) { files.set(id, file); }
@@ -128,6 +127,7 @@ function open() {
 
 function close() {
   if (!isOpen()) return;
+  aside = false;
   drop();
   panel.section.hidden = true;
   benches.classList.remove("with-original");
@@ -352,9 +352,9 @@ function fit() {
   const width = stage.clientWidth, room = benches.clientHeight;
   if (!width || !room) return;
   // Beside the score alone, or on a phone on its side, nothing stands below it.
-  const alone = beside.matches || (!small.matches && currentView() === "sheet");
+  const alone = lying.matches || (!small.matches && currentView() === "sheet");
   edge.hidden = !video || alone;
-  if (!video) { stage.style.height = ""; return; }
+  if (!video) { stage.style.height = fitted = ""; return; }
 
   const keyboard = currentDoc().keyboard, file = video.exact && video.el.videoWidth > 0;
   const ratio = file ? video.el.videoWidth / video.el.videoHeight : 16 / 9;
@@ -448,8 +448,24 @@ function loud() {
   video.setVolume(volume);
 }
 
+/**
+ * The music stand covers the whole page. A file can be heard behind it, but
+ * YouTube's player may not go on out of sight: the piano takes over until the
+ * page is back.
+ */
+function makeWay() {
+  if (state.covered && video && !video.exact) {
+    drop();
+    aside = true;
+  } else if (aside && !state.covered) {
+    aside = false;
+    showYouTube(state.job.source_url);
+  }
+}
+
 let keysShown = "";
 on("frame", () => {
+  makeWay();
   if (!duet) return;
   if (outlines && !player.playing) outlines.draw();      // something else has changed: a note, or which one is chosen
   if (video.state === "playing" && video.rates && !video.rates.includes(player.rate)) {
