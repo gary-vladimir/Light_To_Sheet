@@ -58,6 +58,8 @@ const text = (selector, on = page) => on.eval((s) => document.querySelector(s).t
 const shown = (selector, on = page) => on.eval((s) => document.querySelector(s).getClientRects().length > 0, selector);
 const added = (on = page) => on.eval(() => window.video2notes.roll.notes.filter((n) => n.id >= 1000000));
 const noteOf = (id, on = page) => on.eval((id) => window.video2notes.roll.notes.find((n) => n.id === id), id);
+/** What is ours to say about a note. (Its track and its colour in the video come from the server.) */
+const shape = ({ id, midi, start, end, hand }) => ({ id, midi, start, end, hand });
 const time = () => page.eval(() => window.video2notes.player.time);
 /** Wait until the server has these corrections and sends them back: test is asked about the document. */
 const saved = (test, on = page) => on.waitFor((test) => eval(test)(window.video2notes.state.job.transcription), { args: [String(test)], timeout: 60000 });
@@ -164,7 +166,7 @@ test("every step is undone and done again, up to undoing all", async () => {
   assert.ok(steps >= 6, `${steps} steps`);
   assert.equal(await shown("#fixes"), false);
   for (let i = 0; i < steps; i++) await page.key("z", { meta: true, shift: true });
-  assert.deepEqual((await added())[0], last);
+  assert.deepEqual((await added()).map(shape), [shape(last)]);
 
   await page.click("#fixes-more");
   await page.waitFor(() => document.querySelector("#fixes-what").textContent === "1 note added. Saved with the song.");
@@ -172,7 +174,7 @@ test("every step is undone and done again, up to undoing all", async () => {
   assert.equal((await added()).length, 0);
   assert.equal(await page.eval(() => document.activeElement.id), "fixes-undo", "the focus is on what takes that back");
   await page.click("#fixes-undo");
-  assert.deepEqual((await added())[0], last);
+  assert.deepEqual((await added()).map(shape), [shape(last)]);
   await page.click("#fixes-redo");
   await saved((doc) => doc.edits.added.length === 0);
 });
@@ -212,8 +214,7 @@ test("a block of the video that has no note gives it its shape", async () => {
 test("a note picked in the score has the same menu", async () => {
   await page.waitFor(() => document.querySelector("#paper-status").hidden && !window.video2notes.sheet.bars.some((b) => b && b.heads.some((h) => h.id >= 1000000)), { timeout: 60000 });
   await page.click("#fix-mode");
-  const shape = async (id) => { const { midi, start, end, hand } = await noteOf(id); return { midi, start, end, hand }; };
-  const head = await headSpot(), was = await shape(head.id);
+  const head = await headSpot(), was = shape(await noteOf(head.id));
   await page.click(head);
   assert.ok(await shown("#note-menu"));
   assert.equal(await rings(), 1);
@@ -227,7 +228,7 @@ test("a note picked in the score has the same menu", async () => {
   assert.deepEqual(await page.box("[data-step='pitch:1']"), plus);
   assert.equal(await rings(), 1);
   await page.click("#note-as-read");
-  assert.deepEqual(await shape(head.id), was);
+  assert.deepEqual(shape(await noteOf(head.id)), was);
 
   // Escape: first the menu, then the note, then correcting.
   const state = () => page.eval(() => [!document.querySelector("#note-menu").hidden, window.video2notes.roll.selected !== null, !document.querySelector("#fix-bar").hidden]);
