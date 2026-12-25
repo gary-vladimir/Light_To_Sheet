@@ -548,5 +548,8 @@ export class SheetView {
     }
     await new Promise((r) => setTimeout(r, 60));
     window.print();
+    // Many an app on a phone shows the page but can't print it, and then nobody says that it is
+    // over. Where printing only begins now, "beforeprint" lays the pages out again.
+    this._fromPages();
   }
 }
