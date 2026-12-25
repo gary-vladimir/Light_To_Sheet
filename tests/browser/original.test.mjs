@@ -84,6 +84,7 @@ test("it covers nothing, at any size", async () => {
     const high = Math.min(stage.bottom, picture.bottom) - Math.max(stage.top, picture.top);
     if (high < 120 || stage.width < 200 || stage.bottom > innerHeight + 1) found.push(`${stage.width} × ${high} of the picture show`);
     if (close.right > panel.right || close.bottom - panel.top > 48) found.push("the bar is more than one line");
+    if (panel.right - close.right > 24) found.push("the close button isn't in the corner");
     for (const name of ["#roll-pane", "#sheet-pane"]) {
       const pane = box(name);
       if (!pane) continue;
@@ -323,8 +324,12 @@ test("when YouTube can't be reached it can be tried again", async () => {
   await page.eval(madeUpYouTube, 0);
   await page.eval(() => [...document.querySelectorAll(".original-ask button")].find((b) => b.textContent === "Try again").click());
   await page.waitFor(() => document.querySelector(".original-hear:not([hidden])"));
-  const high = await page.eval(() => document.querySelector("#original iframe").getBoundingClientRect().height);
+  const [high, corner] = await page.eval(() => {
+    const [player, button, panel] = ["#original iframe", ".original-close", "#original"].map((s) => document.querySelector(s).getBoundingClientRect());
+    return [player.height, panel.right - button.right];
+  });
   assert.ok(high >= 200, `YouTube's player is ${high} pixels high`);
+  assert.ok(corner < 24, `the close button is ${corner} pixels from the corner`);
 });
 
 test("a video that may not be shown here gets a link", async () => {
