@@ -124,9 +124,9 @@ class Picture:
     def _outlines(self) -> dict[int, np.ndarray]:
         """For every key, how bright its block makes each column of the roll (0..1).
 
-        Taken from the blocks that light up alone, separately for the twelve
-        notes of the octave: black keys sit off-centre, and videos copy that
-        or not. Without examples, a block is taken to be as wide as its key.
+        Taken from the blocks that light up alone. White keys are all alike;
+        each black key of the octave sits off-centre in its own way, and videos
+        copy that or not. Without examples, a block is as wide as its key.
         """
         s, cols = self.scale, self.rise.shape[1]
         up = self.rise >= CLEAR
@@ -134,7 +134,11 @@ class Picture:
         fresh[1:] &= ~up[:-1]
         whites = {k.index: k for k in self.keys.values() if not k.is_black}
         blacks = {k.index: k for k in self.keys.values() if k.is_black}
-        examples: dict = {}
+        examples: dict[int | str, list[np.ndarray]] = {}
+
+        def kind(key) -> int | str:
+            return key.midi % 12 if key.is_black else "white"
+
         for row in np.flatnonzero(fresh.sum(axis=1) >= 3):
             at = min(row + SLACK + 1, len(up) - 1)
             for a, b in _runs(up[at]):
@@ -150,13 +154,10 @@ class Picture:
                 key = min(near, key=lambda k: abs(k.center - middle), default=None)
                 first = key.index * s - s if key else -1
                 if key and abs(key.center - middle) < 0.25 and first >= 0 and first + 3 * s <= cols:
-                    for group in ((key.is_black, key.midi % 12), (key.is_black, None)):
-                        examples.setdefault(group, []).append(np.minimum(line[first:first + 3 * s], 1.0))
+                    examples.setdefault(kind(key), []).append(np.minimum(line[first:first + 3 * s], 1.0))
         out = {}
         for midi, key in self.keys.items():
-            seen = examples.get((key.is_black, midi % 12), [])
-            if len(seen) < 5 and not key.is_black:
-                seen = examples.get((False, None), [])
+            seen = examples.get(kind(key), [])
             if len(seen) >= 5:
                 shape = np.median(np.array(seen), axis=0)
             else:
@@ -274,7 +275,7 @@ class Picture:
         It is unclear where the blocks beside it (``solid``) hide the place.
         """
         lane, row = self.lane(note.midi), self._row(note.start)
-        if not FAR < row < len(lane.on) - NEAR:
+        if not FAR < row < len(lane.on) - NEAR or len(self.columns(note.midi)) < 3:     # at the picture's edge
             return "unclear"
         near = slice(row - NEAR, row + NEAR + 1)
         start = int(lane.start[near].max())
@@ -313,9 +314,10 @@ def compare(picture: Picture, notes: list[Block]) -> Findings:
     found.invented = [n for j, n in enumerate(over) if j not in late.values() and picture.shows(n, solid) == "no"]
     for i, j in pairs.items():
         block, note = blocks[i], notes[j]
-        # Where another note starts inside the block, that one is the question, not this one's end.
+        # Where another block or note starts before the end, that one is the question, not this one's end.
+        begun, ended = max(block.start, note.start), max(block.end, note.end)
         if abs(block.end - note.end) > max(0.12, 0.25 * block.length) and not any(
-                n.midi == block.midi and note.start < n.start < block.end for n in notes):
+                other.midi == block.midi and begun < other.start < ended for other in blocks + notes):
             found.off.append((block, note))
     found.off.sort(key=lambda pair: pair[0].start)
     found.missed.sort(key=lambda b: b.start)

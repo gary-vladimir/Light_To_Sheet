@@ -80,16 +80,18 @@ def measure(path: str, pictures: str | None = None) -> dict:
     if pictures:
         draw(picture, notes, found, os.path.join(pictures, re.sub(r"[^\w-]+", "-", song_name(path)).strip("-")[:60]))
 
-    doubts = _as_blocks(document.get("maybe") or [])
+    maybe = _as_blocks(document.get("maybe") or [])
+    unsure = _as_blocks([n for n in document["detected"] if n.get("unsure")])
     out = {
         "notes": len(document["notes"]),
         "blocks": found.blocks,
         "missed": [_place(b) for b in found.missed],
         "invented": [_place(n) for n in found.invented],
         "off": [_place(b) for b, _ in found.off],
-        # What the engine asks about: places it left out but isn't sure of, and notes it isn't sure of.
-        "doubts": len(doubts) + sum(bool(n.get("unsure")) for n in document["detected"]),
-        "asked": sum(any(_same_place(b, d) for d in doubts) for b in found.missed),
+        # What the engine asks about itself: notes it left out or put in without being sure.
+        "doubts": len(maybe) + len(unsure),
+        "asked": sum(any(_same_place(b, m) for m in maybe) for b in found.missed)
+        + sum(n in unsure for n in found.invented),
         "bars": music["measures"],
         "tempo": music["bpm"],
         "steady": round(float(music["tempo_confidence"]), 3),
@@ -220,9 +222,20 @@ class Number:
     good: int = 0               # 1: the more the better, -1: the fewer the better, 0: just told
     slack: float = 0            # so much worse is put up with
     form: str = "{:g}"
+    out_of: Callable[[dict], float | None] = lambda result: None
+
+    def show(self, result: dict, before: dict | None = None) -> str:
+        """As it stands in the table: "3", "5->3 +", "638/645 ="."""
+        value, was = self.of(result), self.of(before) if before else None
+        if value is None:
+            return "-  "
+        text, total = self.form.format(value), self.out_of(result)
+        if was is not None and was != value:
+            text = f"{self.form.format(was)}->{text}"
+        return f"{text}{'' if total is None else f'/{total}'} {self.mark(was, value) or ' '}"
 
     def mark(self, before: float | None, now: float | None) -> str:
-        """"+" better, "!" worse, "~" a little worse, "=" the same, "" nothing to say."""
+        """A sign for the change: + better, ! worse, ~ a little worse, = the same; none where it isn't judged."""
         if not self.good or before is None or now is None:
             return ""
         gain = round((now - before) * self.good, 6)
@@ -233,8 +246,8 @@ def _sheet(key: str) -> Callable[[dict], float | None]:
     return lambda result: (result.get("sheet") or {}).get(key)
 
 
-def _long(length: str) -> Callable[[dict], float | None]:
-    return lambda result: ((result.get("sheet") or {}).get("long_enough") or {}).get(length, [None])[0]
+def _long(length: str, which: int) -> Callable[[dict], float | None]:
+    return lambda result: ((result.get("sheet") or {}).get("long_enough") or {}).get(length, [None, None])[which]
 
 
 NUMBERS = (
@@ -249,12 +262,12 @@ NUMBERS = (
     Number("seconds", lambda r: r["seconds"], form="{:.0f}"),
 )
 SHEET_NUMBERS = (
-    Number("found", _sheet("found"), 1, 1),
+    Number("found", _sheet("found"), 1, 1, out_of=_sheet("notes")),
     Number("extra", _sheet("extra"), -1, 1),
-    Number("in place", _sheet("exact"), 1, 2),
+    Number("exact place", _sheet("exact"), 1, 2),
     Number("wrong staff", _sheet("wrong_staff"), -1, 2),
-    Number("halves", _long("2"), 1, 2),
-    Number("wholes", _long("4"), 1, 2),
+    Number("long halves", _long("2", 0), 1, 2, out_of=_long("2", 1)),
+    Number("long wholes", _long("4", 0), 1, 2, out_of=_long("4", 1)),
 )
 
 
@@ -298,13 +311,7 @@ def table(numbers: tuple[Number, ...], results: dict[str, dict], saved: dict[str
         before = saved.get(name)
         if before and "error" in before:
             before = None
-        for number in numbers:
-            value, was = number.of(now), number.of(before) if before else None
-            text = "-" if value is None else number.form.format(value)
-            if value is not None and was is not None and value != was:
-                text = f"{number.form.format(was)}->{text}"
-            line.append(f"{text} {number.mark(was, value) or ' '}")
-        lines.append(line)
+        lines.append(line + [number.show(now, before) for number in numbers])
     widths = [max(len(line[i]) for line in lines) for i in range(len(lines[0]))]
     return "\n".join("  ".join([line[0].ljust(widths[0])] + [cell.rjust(w) for cell, w in zip(line[1:], widths[1:])]).rstrip()
                      for line in lines)
@@ -318,8 +325,7 @@ def report(results: dict[str, dict], saved: dict[str, dict]) -> str:
         parts.append(table(NUMBERS, read, saved))
     printed = {name: r for name, r in read.items() if r.get("sheet")}
     if printed:
-        parts.append("Compared with the printed sheet:\n" + table(SHEET_NUMBERS, printed, saved)
-                     + "\n" + "\n".join(f"  {name}: {_of_how_many(r['sheet'])}" for name, r in printed.items()))
+        parts.append("Compared with the printed sheet:\n" + table(SHEET_NUMBERS, printed, saved))
     for name, now in results.items():
         lines = _details(now, saved.get(name))
         if lines:
@@ -327,14 +333,6 @@ def report(results: dict[str, dict], saved: dict[str, dict]) -> str:
     if any(name in saved for name in results):
         parts.append(LEGEND)
     return "\n\n".join(parts)
-
-
-def _of_how_many(sheet: dict) -> str:
-    text = f"{sheet['notes']} notes printed"
-    for length, title in (("2", "half notes"), ("4", "whole notes")):
-        if length in sheet["long_enough"]:
-            text += f", {sheet['long_enough'][length][1]} of those found are {title}"
-    return text + (f", {sheet['octave']:+d} semitones away" if sheet["octave"] else "")
 
 
 def _details(now: dict, before: dict | None) -> list[str]:
@@ -351,8 +349,10 @@ def _details(now: dict, before: dict | None) -> list[str]:
             lines.append(f"{'now ' if compared else ''}{kind}: {listed}{more}")
         if compared and (gone := len(_news(before[kind], now[kind]))):
             lines.append(f"no longer {kind}: {gone}")
-    if now["asked"]:
-        lines.append(f"{now['asked']} of the {len(now['missed'])} missed are among its {now['doubts']} doubts")
+    if now["doubts"]:
+        lines.append(f"{now['asked']} of its {now['doubts']} doubts are about these places")
+    if (now.get("sheet") or {}).get("octave"):
+        lines.append(f"printed {now['sheet']['octave']:+d} semitones away")
     if compared:
         lines += [f"new warning: {w}" for w in now["warnings"] if w not in before["warnings"]]
     return lines
@@ -439,7 +439,8 @@ def main(arguments: list[str] | None = None) -> int:
 
     if not os.path.isdir(options.folder):
         parser.error(f"there is no folder {options.folder}")
-    paths = sorted(os.path.join(options.folder, f) for f in os.listdir(options.folder) if f.lower().endswith(VIDEOS))
+    paths = [os.path.join(options.folder, f) for f in sorted(os.listdir(options.folder), key=str.lower)
+             if f.lower().endswith(VIDEOS)]
     if options.song:
         paths = [p for p in paths if any(part.lower() in song_name(p).lower() for part in options.song)]
     if not paths:
