@@ -17,7 +17,7 @@ const CLOSEST = 9;                     // white keys that are left when looking 
 const FINGER = 14;                     // pixels a finger may miss a note by
 
 /** Number of white keys below this pitch. */
-function whiteIndex(midi) {
+export function whiteIndex(midi) {
   const octave = Math.floor(midi / 12), pc = ((midi % 12) + 12) % 12;
   return octave * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][pc];
 }
@@ -648,6 +648,7 @@ export class Overview {
     this.ctx = canvas.getContext("2d");
     this.player = player;
     this.bins = null;
+    this.lane = null;                  // a strip along the bottom for another feature: { height, draw(ctx, { w, y, h, xOf }) }
     new ResizeObserver(() => this.resize()).observe(canvas);
 
     let dragging = false;
@@ -690,9 +691,9 @@ export class Overview {
 
   draw() {
     const ctx = this.ctx;
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    if (!w || !h) return;
-    ctx.clearRect(0, 0, w, h);
+    const w = this.canvas.clientWidth, full = this.canvas.clientHeight, h = full - (this.lane ? this.lane.height : 0);
+    if (!w || !full) return;
+    ctx.clearRect(0, 0, w, full);
     if (!this.player.duration) return;
     if (!this.bins) this.bins = this._count(w);
     const { L, R, n, max } = this.bins;
@@ -723,7 +724,11 @@ export class Overview {
       ctx.fillRect(Math.round(a), 0, Math.max(b - a, 1), 1);
       ctx.fillRect(Math.round(a), h - 1, Math.max(b - a, 1), 1);
     }
+    if (this.lane) {
+      const { start, duration } = this.player;
+      this.lane.draw(ctx, { w, y: h, h: this.lane.height, xOf: (t) => clamp((t - start) / duration, 0, 1) * w });
+    }
     ctx.fillStyle = "#f4f4f8";
-    ctx.fillRect(Math.round(clamp(f, 0, 1) * (w - 2)), 0, 2, h);
+    ctx.fillRect(Math.round(clamp(f, 0, 1) * (w - 2)), 0, 2, full);
   }
 }

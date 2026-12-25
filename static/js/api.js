@@ -61,9 +61,8 @@ function inTurn(id, ask) {
   return turn;
 }
 
-export const getConfig = () => json("/api/config");
 export const listJobs = () => json("/api/jobs");
-export const getJob = (id) => inTurn(id, () => json(`/api/jobs/${id}`));
+export const getJob = (id, signal) => inTurn(id, () => json(`/api/jobs/${id}`, { signal }));
 export const deleteJob = (id) => json(`/api/jobs/${id}`, { method: "DELETE" });
 
 /**
