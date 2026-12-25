@@ -47,6 +47,7 @@ body {
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: a screen reader begins there (scenes.js) */
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* ---------- shell ---------- */

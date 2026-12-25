@@ -73,7 +73,7 @@
 
   <!-- ===================== Start ===================== -->
   <main class="start" id="scene-idle">
-    <h1 class="headline">Turn a piano video into sheet music</h1>
+    <h1 class="headline" tabindex="-1">Turn a piano video into sheet music</h1>
     <p class="lede">
       Paste a link or choose a video of notes falling onto a keyboard.
       You get a score you can correct, practise with and print, and a MIDI file.
@@ -120,7 +120,7 @@
 
   <!-- ===================== A song on its way ===================== -->
   <main class="working" id="scene-opening" hidden>
-    <h1 class="headline" id="opening-title">Opening your song</h1>
+    <h1 class="headline" id="opening-title" tabindex="-1">Opening your song</h1>
     <p class="waiting" id="opening-waiting" data-news="going" role="status"></p>
     <button type="button" class="link-btn" id="opening-back">Back to the start</button>
   </main>
@@ -142,7 +142,7 @@
     <header class="align-head">
       <button type="button" class="quiet-btn back" id="align-back">Back</button>
       <div>
-        <h1 class="align-title" id="align-title">Check the keyboard</h1>
+        <h1 class="align-title" id="align-title" tabindex="-1">Check the keyboard</h1>
         <p class="align-status" id="align-status" role="status"></p>
       </div>
       <button type="button" class="go" id="align-go">Transcribe</button>
@@ -204,7 +204,7 @@
 
   <!-- ===================== Working ===================== -->
   <main class="working" id="scene-working" hidden>
-    <h1 class="headline" id="work-title">Reading the video</h1>
+    <h1 class="headline" id="work-title" tabindex="-1">Reading the video</h1>
     <ol class="steps" id="steps">
       <li data-step="fetch"><span class="step-name" id="fetch-label">Upload the video</span><span class="step-note"></span></li>
       <li data-step="survey"><span class="step-name">Find the keyboard</span><span class="step-note"></span></li>
@@ -225,7 +225,7 @@
   <!-- ===================== Studio =====================
        One line of head, one line above each pane, one line to play with. Whatever
        else there is folds away behind a button (see fold.js and layout.js). -->
-  <main class="studio" id="scene-studio" hidden>
+  <main class="studio" id="scene-studio" tabindex="-1" aria-labelledby="song-title" hidden>
     <header class="studio-head">
       <button type="button" class="home" id="new-video" aria-label="Back to your songs" title="Back to your songs">
         <svg class="icon"><use href="#i-back"/></svg>
