@@ -20,19 +20,11 @@ import os
 from urllib.parse import urlparse, parse_qs, unquote
 
 import requests
-import yt_dlp
 
+from .errors import DownloadFailedError, NotPianoError
+from .later import Later
 
-# --- Custom Exceptions ---
-
-class NotPianoError(RuntimeError):
-    """The video does not appear to be piano-related."""
-    pass
-
-
-class DownloadFailedError(RuntimeError):
-    """The video download failed (network, proxy, yt-dlp)."""
-    pass
+yt_dlp = Later("yt_dlp")            # hundreds of files, and not needed when there is a proxy
 
 
 # --- Configuration ---
@@ -48,6 +40,12 @@ _PROXY_URL = os.environ.get("DOWNLOAD_PROXY_URL", "").rstrip("/")
 _PROXY_KEY = os.environ.get("PROXY_API_KEY", "")
 _PROXY_CONNECT_TIMEOUT = 30   # 30s to establish connection
 _PROXY_READ_TIMEOUT = 600     # 10 min for the full download stream
+
+
+def prepare() -> None:
+    """Load now what the first download would have to wait for."""
+    if not _PROXY_URL:
+        yt_dlp.load()
 
 
 def download_youtube_video(url: str, job_dir: str) -> tuple[str, str, str]:

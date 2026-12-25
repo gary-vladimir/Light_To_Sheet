@@ -4,7 +4,7 @@ opencv-python-headless>=4.8.0
 
 # The web app
 flask>=3.0.0
-gunicorn>=22.0.0
+gunicorn>=25.1.0
 firebase-admin>=6.0.0
 google-cloud-storage>=2.14.0
 
