@@ -780,6 +780,20 @@ def test_a_video_on_a_slow_line_is_not_left_behind(client):
     assert client.get(f"/api/uploads/{upload_id}").get_json() == {"received": 7}
 
 
+def test_a_video_that_could_not_be_read_stays_for_another_try(client, reading, monkeypatch):
+    """However long the first one took: people have only now heard how it went."""
+    def in_vain(*_, **__):
+        _forget(reading.web, reading.upload, 10)
+        raise reading.web.TranscriptionError("No notes were found.")
+
+    monkeypatch.setattr(reading.web.pipeline, "transcribe", in_vain)
+    monkeypatch.setattr(reading.web, "ROOM_FOR_VIDEOS_BYTES", 500 * MEGABYTE)
+    assert _events(client.post("/api/process", json=reading.ask))[-1]["error"] == "No notes were found."
+    _until(lambda: not reading.web.works.busy_with(reading.upload))
+    assert _announce(client, 500).get_json()["error_type"] == "busy"
+    assert client.get(f"/api/uploads/{reading.upload}").get_json() == {"received": len(VIDEO)}
+
+
 def test_a_video_that_is_being_read_stays_however_long_it_takes(client, reading):
     """The server stands still while a phone is locked, and then hours have gone by."""
     _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)

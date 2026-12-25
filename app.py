@@ -647,7 +647,7 @@ def _explain(name: str, e: Exception) -> dict:
             "detail": "Try a shorter section, or a different copy of the video."}
 
 
-def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = None, cleanup=lambda: None) -> Response:
+def _follow(work_id: str, uid: str, work_fn, first: dict, video: str, cleanup) -> Response:
     """Run ``work_fn(work, on_progress)`` in a thread; answer with its events as JSON lines.
 
     ``started`` comes first, with the fields of ``first``, and ``done`` or one
@@ -672,6 +672,7 @@ def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = No
             else:
                 work.say("error", **_explain(name, e))
         finally:
+            _still_needed(video)                # however long this took: people may want to try again
             cleanup()
 
     return _stream(works.start(work_id, uid, run, video, otherwise=cleanup).listen())
