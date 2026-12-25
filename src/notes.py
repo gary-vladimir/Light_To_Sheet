@@ -45,6 +45,7 @@ WHITE_PENALTY = 1.0
 BLACK_PENALTY = 0.45
 
 MIN_NOTE_SECONDS = 0.035   # anything shorter is a sparkle, not a note
+MIN_DOUBT_SECONDS = 0.07   # anything shorter isn't worth asking about
 MAX_SEAM_SECONDS = 0.045   # a gap longer than this is a rest, not a seam
 
 # How much of a block's light has to come and go with it. On a plain background
@@ -321,7 +322,7 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
     reader = _Reader(layout, shape, roll, lo, hi, edges.sharp)
     blocks, busy = reader.read(roll, edges, seen)
     usual = _usual_light(blocks)
-    real = [b for b in blocks if b.arrived and not b.is_shine(usual)]
+    real = [b for b in blocks if b.arrived and not b.is_shine(usual) and not b.is_crack]
     notes, rattles = _drop_rattles([b.note for b in real])
     notes.sort(key=lambda n: (n.start, n.midi))
     notes, strays = _drop_strays(notes)
@@ -329,7 +330,7 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
     doubtful = [b for b in blocks if b.only_left] + _look_again(reader, roll, edges, seen, busy)
     maybe = _worth_asking([b for b in doubtful if not (b.beside and b.light < 0.75 * usual[b.is_black])], notes)
     for b in real:
-        if not b.touches and max(b.came, b.left) < THIN:
+        if b.is_thin:
             b.note.unsure, b.note.why = True, "Hard to make out in the smoke"
     stats = {
         "threshold": [round(lo, 1), round(hi, 1)],
@@ -376,7 +377,7 @@ def _worth_asking(doubtful: list[_Block], notes: list[Note]) -> list[Note]:
     maybe: list[Note] = []
     for block in sorted(doubtful, key=lambda b: -min(b.came, b.left)):
         note = block.note
-        if note.duration < 2 * MIN_NOTE_SECONDS:
+        if note.duration < MIN_DOUBT_SECONDS:
             continue
         if not notes or not notes[0].start - 2.5 < note.start < notes[-1].end + 2.5:
             continue
@@ -412,6 +413,19 @@ class _Block:
     def only_left(self) -> bool:
         """Whether it was seen to go, but not to come. Beside another block that takes more to be believed."""
         return not self.arrived and self.left >= (THIN if self.beside else FAINT)
+
+    @property
+    def is_thin(self) -> bool:
+        """Whether little speaks for it."""
+        return not self.touches and max(self.came, self.left) < THIN
+
+    @property
+    def is_crack(self) -> bool:
+        """Whether it is only what the end of one block leaves open beside another.
+
+        That is very short, and the two hide where it would begin or end.
+        """
+        return self.is_thin and self.beside and not self.clear_ends and self.note.duration < MIN_DOUBT_SECONDS
 
     def is_shine(self, usual: dict[bool, float]) -> bool:
         """Whether it is only the edge of the block beside it, shining on smoke.
