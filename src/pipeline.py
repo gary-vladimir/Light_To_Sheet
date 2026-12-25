@@ -416,7 +416,8 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
 
     keys = keys or [(0, key)]
 
-    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names)
+    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names,
+                        dynamics=settings.dynamics)
     return Interpretation(notes=notes, tracks=tracks, hands_method=method,
                           meter=meter, key=key, score=score, keys=keys, auto_hands=auto_hands, was=was)
 

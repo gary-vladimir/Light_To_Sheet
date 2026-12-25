@@ -37,6 +37,8 @@ on("song", (doc) => {
   fillHands(music.hands_method === "fixed" ? "colour" : music.hands_method);
   $("set-split").value = settings.split_point ? String(settings.split_point) : "";
   for (const [id, [name, usual]] of Object.entries(MARKS)) $(id).checked = settings[name] ?? usual;
+  // Only sound tells how loud a note is and how long it rings.
+  $("set-dynamics").parentElement.hidden = !doc.notes.some((note) => note.velocity || note.ring);
   const changed = settings.bpm || settings.time_signature || settings.downbeat_shift || settings.key_fifths != null
     || settings.transpose || settings.split_point;
   $("reset-notation").hidden = !changed;
