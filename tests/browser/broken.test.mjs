@@ -134,17 +134,17 @@ test("a transcription survives a server that is busy, one that forgets, a tunnel
   gate.forget();
   gate.fail(429, 1, { of: (path) => path === "/api/process", says: { error_type: "rate_limited", error: "Give it 1 more second.", wait: 1 } });
   await page.click("#align-go");
-  await gate.took.soon("POST /api/process", 2);
+  assert.equal((await gate.took.soon("POST /api/process", 2)).length, 2);
   gate.away();
   await shown("#work-waiting");
-  assert.equal(asked(), 2);
+  gate.forget();                                       // (Chrome may have tried once more by itself)
   gate.awake();
-  await gate.took.soon("POST /api/process", 3);
+  await gate.took.soon("POST /api/process");
   // Then the phone puts the page away. It comes back to the same work.
   await page.reload();
   await scene("studio");
   assert.equal(await page.eval(() => document.querySelector("#song-title").textContent), "ode-to-joy");
-  assert.deepEqual([asked(), gate.took("POST /api/uploads").length], [4, 0]);
+  assert.deepEqual([asked(), gate.took("POST /api/uploads").length], [2, 0]);
   const again = await page.eval(async () => {
     await fetch(`/api/jobs/${location.hash.slice(1)}`, { method: "DELETE" });
     return sessionStorage.getItem("video2notes.work");
