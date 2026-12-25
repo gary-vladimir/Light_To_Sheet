@@ -122,17 +122,25 @@ def test_a_part_that_is_broken_is_reported_and_holds_nothing_up(monkeypatch, cap
     import app as web
 
     monkeypatch.setattr(later, "stand_ins", [])
-    done = []
-    warm_up = later.WarmUp(
+    done, reachable = [], []
+
+    def connect():
+        if not reachable:
+            raise ConnectionError("nobody there")
+
+    monkeypatch.setattr(web, "warm_up", later.WarmUp(
         loading=[("engine", later.Later("no_such_module").load), ("downloads", lambda: done.append("downloads"))],
-        meanwhile=[("library", lambda: 1 / 0), ("FFmpeg", lambda: done.append("FFmpeg"))])
-    monkeypatch.setattr(web, "warm_up", warm_up)
+        meanwhile=[("library", connect), ("FFmpeg", lambda: done.append("FFmpeg"))]))
     answer = web.app.test_client().get("/api/ready")
-    assert sorted(done) == ["FFmpeg", "downloads"]
     assert answer.status_code == 503
-    assert answer.get_json()["ready"] is False and sorted(answer.get_json()["failed"]) == ["engine", "library"]
-    errors = [r for r in caplog.records if r.levelname == "ERROR"]
-    assert len(errors) == 2 and "no_such_module" in caplog.text and "ZeroDivisionError" in caplog.text
+    assert answer.get_json() == {"ready": False, "missing": ["engine", "library"]}
+    assert sorted(done) == ["FFmpeg", "downloads"]
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 2
+    assert "no_such_module" in caplog.text and "nobody there" in caplog.text
+
+    reachable.append(True)                          # a failure is not for good, and what is done stays done
+    assert web.app.test_client().get("/api/ready").get_json()["missing"] == ["engine"]
+    assert sorted(done) == ["FFmpeg", "downloads"]
 
 
 def test_who_needs_the_engine_meanwhile_waits_for_it(fresh, tmp_path, monkeypatch):

@@ -248,6 +248,7 @@ def api_config():
 # ---------------------------------------------------------------------------
 
 # In the order in which people need it: first their songs, then the engine.
+# (A lambda where naming the function alone would already load its module.)
 warm_up = WarmUp(
     loading=[
         *([("sign-in", signin.load)] if AUTH_ENABLED else []),
@@ -272,16 +273,16 @@ def _then_warm_up(response):
 
 @app.route("/api/ready")
 def api_ready():
-    """Answers when the slow parts are loaded, and says so if one of them can't be.
+    """Answers when the slow parts are loaded, and names those that can't be.
 
     The page asks this right away and doesn't wait for it. What counts is that
     a request is open: Cloud Run hardly gives the app any processor time
     otherwise, and the warm-up would stand still until somebody needs it.
     """
     warm_up.start()
-    done = warm_up.wait(60)
-    if not done or warm_up.failed:
-        return jsonify({"ready": False, "failed": warm_up.failed}), 503
+    missing = warm_up.wait(60)
+    if missing:
+        return jsonify({"ready": False, "missing": missing}), 503
     return jsonify({"ready": True})
 
 
@@ -803,7 +804,7 @@ def api_jobs(user):
     })
 
 
-def _save_notation(store, uid: str, job_id: str, result) -> dict:
+def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription) -> dict:
     """Store a re-notated transcription; returns its document."""
     store.write(uid, job_id, {
         "transcription.json": json.dumps(result.document, ensure_ascii=False,

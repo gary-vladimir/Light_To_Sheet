@@ -58,48 +58,48 @@ class Later:
 
 
 class WarmUp:
-    """Runs the slow steps in the background, once. Each is a name and a function.
+    """Gets slow steps done in the background. Each is a name and a function.
 
     Importing keeps Python busy, so the ``loading`` is done one after the
     other. What only waits for others, for the network above all, goes on
     ``meanwhile``; if it needs something that isn't loaded yet, it waits for it.
 
-    A step that fails is logged and the others go on. Nothing is lost by it:
-    whoever needs that part loads it then, or is told what is wrong with it.
+    Nothing is lost if a step fails. That is logged, the others go on, and
+    whoever needs that part tries again then, or is told what is wrong with it.
     """
 
     def __init__(self, loading: Sequence[Step], meanwhile: Sequence[Step] = ()) -> None:
-        # Not daemons: a program that ends in the middle of loading a library may crash.
-        self._threads = [threading.Thread(target=self._run, args=(steps,), name="warm-up")
-                         for steps in (loading, meanwhile)]
+        self._to_do = [list(loading), list(meanwhile)]
+        self._threads: list[threading.Thread] = []
         self._starting = threading.Lock()
-        self._started = False
-        self.failed: list[str] = []
 
     def start(self) -> None:
-        """Begin, unless it already has. Does not wait."""
+        """Do what is still to do, unless that is going on already. Returns at once."""
         with self._starting:
-            if not self._started:
-                self._started = True
+            if not any(thread.is_alive() for thread in self._threads):
+                # Not daemons: a program that ends while it is loading a library may crash.
+                self._threads = [threading.Thread(target=self._run, args=(steps,), name="warm-up")
+                                 for steps in self._to_do if steps]
                 for thread in self._threads:
                     thread.start()
 
-    def wait(self, seconds: float) -> bool:
-        """Wait for the end of it, and say whether it was reached."""
+    def wait(self, seconds: float) -> list[str]:
+        """Wait until it is over, but not longer than this. Returns what is not done by then."""
         until = time.monotonic() + seconds
         for thread in self._threads:
             thread.join(max(until - time.monotonic(), 0))
-        return not any(thread.is_alive() for thread in self._threads)
+        return [name for steps in self._to_do for name, _ in steps]
 
-    def _run(self, steps: Sequence[Step]) -> None:
+    def _run(self, steps: list[Step]) -> None:
         took = []
-        for name, step in steps:
+        for step in list(steps):
+            name, do = step
             began = time.monotonic()
             try:
-                step()
+                do()
+                steps.remove(step)
+                took.append(f"{name} {time.monotonic() - began:.2f} s")
             except Exception:
-                self.failed.append(name)
-                log.exception("Warming up: %s failed", name)
-            took.append(f"{name} {time.monotonic() - began:.2f} s")
+                log.exception("Warming up: %s failed; it is tried again when somebody needs it", name)
             time.sleep(0.001)               # lets a request go first that is waiting to load something
-        log.info("Warmed up: %s", ", ".join(took))
+        log.info("Warmed up: %s", ", ".join(took) or "nothing")
