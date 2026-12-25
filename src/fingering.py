@@ -26,6 +26,8 @@ from functools import lru_cache
 
 import numpy as np
 
+from .score import BASS, TREBLE
+
 COSTS = {
     # The thumb reaches outwards easily, up to four keys further than it lies ...
     "out": .06, "far_out": .4,
@@ -38,7 +40,7 @@ COSTS = {
     # On black keys the short fingers pull the hand forward, and next to a white key back again.
     "thumb_black": .10, "fifth_black": .04, "thumb_forward": .5, "fifth_forward": .1,
     # Moving the hand: per white key, and for letting go of the keys.
-    "move": .10, "let_go": 1.0,
+    "move": .05, "pivot": .5, "let_go": 1.0, "leap": .10,
     "after_chord": .4, "between_chords": .05,      # the share of letting go when chords are involved
     # The thumb passing a finger; easier under one that is up on a black key.
     "cross": .9, "cross_black2": .8, "cross_black": .5, "cross_wide": .15, "cross_whole": .08, "cross_onto_black": .4, "cross5": 2.0,
@@ -51,7 +53,7 @@ COSTS = {
     "held": .5, "drop_ending": .3, "drop": 1.4, "swap": 2.5,
     "skip": 8.0, "skip_top": 4.0,                  # a note nobody plays, and more if it is the highest
     # Between equals: the thumb on the key note, as scales are practised, and a passage alike each time it comes.
-    "tonic": .08, "habit": .4,
+    "practised": .3, "habit": .4,
     # Time to move: a gap this long, or this long between two notes, halves what letting go costs.
     "gap": .12, "slow": 1.2,
 }
@@ -69,6 +71,8 @@ _FIVE = np.arange(5)
 _REACH = 60                                        # the springs are tabled this far to both sides
 _NOWHERE = 999
 _NEVER = 1e6
+
+_FORGOTTEN = 4 * 48                                # ticks after which a number is worth repeating: four bars of 4/4
 
 
 @dataclass
@@ -188,8 +192,9 @@ class Player:
         def strikes(finger, also=True):
             return ((ways == finger) & struck & also).sum(1)
         cost += (strikes(0) * c["skip"] + (ways[:, np.nonzero(struck)[0][-1]] == 0) * c["skip_top"]
-                 + strikes(4) * c["weak4"] + strikes(5) * c["weak5"]
-                 + strikes(1, black) * c["thumb_black"] + strikes(5, black) * c["fifth_black"])[:, None]
+                 + strikes(4) * c["weak4"] + strikes(5) * c["weak5"])[:, None]
+        if struck.sum() == 1:
+            cost += (strikes(1, black) * c["thumb_black"] + strikes(5, black) * c["fifth_black"])[:, None]
         width = np.where(ways > 0, place, -99).max(1) - np.where(ways > 0, place, 99).min(1)
         return cost + np.interp(width, [14, 16, 18, 20, 21, 40], [0, c["ninth"], c["tenth"], c["eleventh"], 30, 400])[:, None]
 
@@ -222,13 +227,13 @@ class Player:
         name = (a.keys, b.keys, b.origin - a.origin)
         if name not in self.moves:
             self.moves[name] = self._move(self.shape(a.keys), self.shape(b.keys), b.origin - a.origin)
-        in_touch, let_go, far, always = self.moves[name]
+        in_touch, let_go, distance, always = self.moves[name]
         hurry = 1 / (1 + max(b.gap, 0) / c["gap"] + ((b.time - a.time) / c["slow"]) ** 2)
-        return np.minimum(in_touch, let_go * hurry + far * (.3 + .7 * hurry)) + always
+        return np.minimum(in_touch, let_go * hurry + distance * c["leap"] * (.3 + .7 * hurry)) + always
 
     def _move(self, a: Shape, b: Shape, shift: int) -> tuple:
         c = self.costs
-        far = c["move"] * np.abs(b.hand + shift - a.hand[:, None]) / 2
+        distance = np.abs(b.hand + shift - a.hand[:, None]) / 2
 
         # What depends on the fingers alone.
         pairs = (len(a.ways), len(b.ways))
@@ -256,8 +261,8 @@ class Player:
         still = np.where(a.strikes[:, None], self._pull(a.at, b.hands + shift), _NEVER).min(2)[a.way][:, b.which]
         already = np.where(b.strikes[:, None], self._pull(b.at + shift, a.hands), 0).sum(2)[b.way][:, a.which].T
         both = np.ix_(a.way, b.way)
-        in_touch = np.minimum(still, already) + far
-        in_touch[(far == 0) & same[both]] = 0
+        in_touch = np.minimum(still * c["pivot"], already) + distance * c["move"]
+        in_touch[(distance == 0) & same[both]] = 0
         always += c["third_low"] * (self._beside(a, b, shift) + self._beside(b, a, -shift).T)
         in_touch += (self._crossing(b, a, shift).T + self._crossing(a, b, -shift))[both]
         # One finger can't be on two keys in a row and stay in touch, but a chord hides some of that.
@@ -268,7 +273,7 @@ class Player:
             in_touch[elsewhere[both]] = _NEVER
             let_go = let_go + c["hop"] * hops
             always += self._forward(a, b) + self._forward(b, a).T
-        return tuple(m.astype(np.float32) for m in (in_touch, let_go[both], far, always[both]))
+        return tuple(m.astype(np.float32) for m in (in_touch, let_go[both], distance, always[both]))
 
     def _forward(self, one: Shape, two: Shape) -> np.ndarray:
         """The thumb or the little finger of one alone on a black key, with the other on a white one."""
@@ -305,8 +310,8 @@ class Player:
             return []
         shapes = [self.shape(m.keys) for m in moments]
         moves = [self.move(a, b) for a, b in zip(moments, moments[1:])]
-        costs = [s.cost - self.costs["tonic"] * ((s.ways[:, 0] == 1) & (m.origin % _OCTAVE == tonic))[s.way]
-                 for m, s in zip(moments, shapes)]
+        costs = [s.cost - self.costs["practised"] * (s.ways[:, 0] == finger)[s.way] if finger else s.cost
+                 for s, finger in zip(shapes, _practised(moments, tonic))]
         extra = self._habits(moments, shapes, costs, moves)
         line = _cheapest([cost + more for cost, more in zip(costs, extra)], moves)
         return [s.ways[s.way[state]] for s, state in zip(shapes, line)]
@@ -354,6 +359,21 @@ class Player:
         return extra
 
 
+def _practised(moments: list[Moment], tonic: int | None) -> list[int]:
+    """The finger that practice puts on a key in the middle of a scale: the thumb
+    on the key note, and going by semitones the third on the black keys. 0: any."""
+    found = [0] * len(moments)
+    for i, (a, b, c) in enumerate(zip(moments, moments[1:], moments[2:]), 1):
+        if len(a.keys) == len(b.keys) == len(c.keys) == 1:
+            before, after = sorted((abs(b.origin - a.origin), abs(c.origin - b.origin)))
+            if (b.origin - a.origin) * (c.origin - b.origin) > 0 and after <= 3:
+                if b.origin % _OCTAVE == tonic:
+                    found[i] = 1
+                elif before == after == 1 and b.keys[0][1] == BLACK:
+                    found[i] = 3
+    return found
+
+
 def _cheapest(costs: list, moves: list) -> list[int]:
     """The cheapest way through: one state per moment."""
     total, came_from = costs[0], []
@@ -381,44 +401,42 @@ def finger_notes(notes, key=None) -> dict[int, int]:
     return fingers
 
 
-_SILENCE = 1.2                                     # seconds after which a reader looks for the hand anew
-_REMEMBERED = 12.0                                 # seconds for which a number that was printed needn't be again
-
-
-def worth_printing(notes, fingers: dict[int, int]) -> dict[int, int]:
-    """The numbers that belong on the page. As in printed editions, that is not every one.
+def write_fingers(score, fingers: dict[int, int]) -> None:
+    """Put the numbers that belong on the page into the score. As in printed editions, that is not every one.
 
     A reader knows from the last number where the hand lies and goes on from
     there, a finger for each key of the scale. A number is wanted where that
     goes wrong: at the start, after a rest, where the thumb passes or the hand
-    moves, and on chords that aren't played with the usual fingers.
+    moves, and on chords that aren't played with the usual fingers. What was
+    printed in the last bars isn't said again.
     """
-    printed: dict[int, int] = {}
-    for hand in "RL":
+    for staff, hand in ((TREBLE, "R"), (BASS, "L")):
         lying: list = []                           # (place, finger) of the notes just played
-        lately: dict = {}                          # what was printed -> when
-        for m in moments_of(notes, hand):
-            played = [(m.origin + place, fingers[ids[0]], ids)
-                      for (place, _, how), ids in zip(m.keys, m.ids) if how == STRUCK and ids[0] in fingers]
-            if not played:
-                continue
-            what = tuple((place - played[0][0], finger) for place, finger, _ in played)
-            if len(played) == 1:
-                place, finger, _ = played[0]
-                near = min(lying, key=lambda key: abs(key[0] - place), default=None)
-                known = near is not None and abs(near[1] + (place - near[0]) / 2 - finger) <= .5
-                what = (place % _OCTAVE, near and place - near[0], near and near[1], finger)
-            else:
-                known = _usual(what) or all((place, finger) in lying for place, finger, _ in played)
-            if not known and m.time - lately.get(what, -_REMEMBERED) >= _REMEMBERED or not lying or m.gap > _SILENCE:
-                printed.update((i, finger) for _, finger, ids in played for i in ids)
-                lately[what] = m.time
-            lying = [(place, finger) for place, finger, _ in played]
-    return printed
+        until, lately = 0, {}                      # when they end; what was printed, and when
+        for bar, measure in enumerate(score.measures):
+            together: dict[int, list] = {}
+            for segment in (s for voice in measure.voices(staff) for s in voice):
+                if not segment.is_rest and not segment.tie_in:
+                    together.setdefault(segment.start, []).append(segment)
+            for start, segments in sorted(together.items()):
+                played = sorted((_place(midi, hand), fingers.get(i, 0)) for s in segments for midi, i in zip(s.pitches, s.ids))
+                now = bar * score.measure_ticks + start
+                rested, until = now - until >= 2 * score.beat_ticks, now + max(s.ticks for s in segments)
+                what, expected = _expected(played, lying)
+                if not lying or rested or not (expected or now - lately.get(what, -_FORGOTTEN) < _FORGOTTEN):
+                    lately[what] = now
+                    for segment in segments:
+                        segment.fingers = tuple(fingers.get(i, 0) for i in segment.ids)
+                lying = played
 
 
-def _usual(chord: tuple) -> bool:
-    """Whether everybody plays the chord with these fingers: a finger for each key of the scale, or thumb and little finger."""
-    if len(chord) == 2 and chord[1][0] >= 10:
-        return (chord[0][1], chord[1][1]) == (1, 5)
-    return all(abs((b[0] - a[0]) / 2 - (b[1] - a[1])) <= .5 for a, b in zip(chord, chord[1:]))
+def _expected(played: list, lying: list) -> tuple:
+    """What a note or chord is to a reader's hand, and whether the reader would play it with these fingers unasked."""
+    if len(played) == 1 and lying:
+        (place, finger), near = played[0], min(lying, key=lambda key: abs(key[0] - played[0][0]))
+        return (place % _OCTAVE, place - near[0], near[1], finger), abs(near[1] + (place - near[0]) / 2 - finger) <= .5
+    what = tuple((place - played[0][0], finger) for place, finger in played)
+    if len(what) == 2 and what[1][0] >= 10:        # a sixth or more: thumb and little finger
+        return what, (what[0][1], what[1][1]) == (1, 5)
+    in_order = all(abs((b[0] - a[0]) / 2 - (b[1] - a[1])) <= .5 for a, b in zip(what, what[1:]))
+    return what, in_order or set(played) <= set(lying)

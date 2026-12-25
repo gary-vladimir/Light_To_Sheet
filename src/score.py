@@ -695,13 +695,11 @@ def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: in
 
 
 def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitled",
-                keys: list[tuple[int, Key]] | None = None, chord_names: bool = False,
-                fingers: dict[int, int] | None = None) -> Score:
+                keys: list[tuple[int, Key]] | None = None, chord_names: bool = False) -> Score:
     """Notate ``notes`` (which must already have hands assigned).
 
     ``keys`` lists changes of key signature as ``(first bar, key)``; without
-    it ``key`` holds throughout. ``fingers`` has the finger numbers to print,
-    by the id of the note.
+    it ``key`` holds throughout.
     """
     beat_ticks = 18 if meter.compound else 12
     measure_ticks = beat_ticks * meter.beats_per_bar
@@ -727,8 +725,6 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
                         continue
                     seg.rolled = len(seg.pitches) > 1 and sum(n in rolled for n in seg.ids) > 1
                     seg.fermata = i * measure_ticks + seg.start in pauses
-                    if fingers:
-                        seg.fingers = tuple(fingers.get(n, 0) for n in seg.ids)
 
     # Clefs and octave lines are chosen for everything on the staff.
     both = {staff: [a + b for a, b in zip(staves[staff], held[staff])] for staff in (TREBLE, BASS)}

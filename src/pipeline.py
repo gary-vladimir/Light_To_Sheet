@@ -29,7 +29,7 @@ import numpy as np
 
 from .corrections import FIRST_ADDED, Edits
 from .hands import Track, assign_hands
-from .fingering import finger_notes, worth_printing
+from .fingering import finger_notes, write_fingers
 from .harmony import Key, detect_key, key_from_fifths, key_regions
 from .keyboard import Alignment, KeyboardNotFound, alignment_of
 from .listen import find_octave, follow_notes, load_audio
@@ -420,9 +420,10 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
 
     keys = keys or [(0, key)]
 
+    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names)
     fingers = finger_notes(notes, key) if settings.fingering else {}
-    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names,
-                        fingers=worth_printing(notes, fingers))
+    if fingers:
+        write_fingers(score, fingers)
     return Interpretation(notes=notes, tracks=tracks, hands_method=method, meter=meter, key=key, score=score,
                           keys=keys, auto_hands=auto_hands, was=was, fingers=fingers)
 
