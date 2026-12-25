@@ -53,6 +53,17 @@ def test_tempo_and_metre_can_be_set_by_hand():
     assert meter.time_signature == (3, 4)
 
 
+@pytest.mark.parametrize("beats", [1, 2, 4, 7])
+@pytest.mark.parametrize("signature", ["4/4", "3/4", "2/4", "6/8", "9/8", "12/8"])
+def test_what_is_set_by_hand_counts_for_the_shortest_song_too(beats, signature):
+    """There is nothing to judge in less than three bars, but that is no reason to ignore what a person chose."""
+    notes = as_notes([TruthNote(60 + k, k * 0.6, k * 0.6 + 0.5, "R") for k in range(beats)], jitter=0.0)
+    for bpm in (None, 50, 100, 77, 200):
+        meter = interpret(notes, Settings.from_dict({"time_signature": signature, "bpm": bpm})).meter
+        assert "/".join(map(str, meter.time_signature)) == signature
+        assert bpm is None or meter.bpm == pytest.approx(bpm, rel=0.09)
+
+
 def test_key_detection():
     assert detect_key(as_notes(demo_song(seconds=30))).fifths == 0          # C major / A minor
     up_a_fifth = as_notes(demo_song(seconds=30))
