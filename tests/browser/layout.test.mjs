@@ -120,6 +120,20 @@ describe("on a desk", () => {
     await again();
     assert.equal(await share(), 58);
   });
+
+  test("the space bar plays, also after a click on a button", async () => {
+    const now = () => page.eval(() => [window.video2notes.player.playing, document.querySelector("#loop").getAttribute("aria-pressed")]);
+    await page.click("#loop");
+    await page.key(" ");
+    await page.waitFor(() => window.video2notes.player.playing);
+    assert.deepEqual(await now(), [true, "true"]);
+    await page.key(" ");
+    assert.deepEqual(await now(), [false, "true"]);
+    await page.key("Tab");
+    await page.key("Tab", { shift: true });
+    await page.key(" ");
+    assert.deepEqual(await now(), [false, "false"], "but it presses the button one has gone to with Tab");
+  });
 });
 
 describe("on a phone", () => {

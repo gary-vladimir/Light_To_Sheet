@@ -45,7 +45,7 @@ let dark = recall("stand.dark", false) === true;
 
 const score = new SheetView({
   host: $("stand-osmd"), paper: $("stand-strip"), wrap: $("stand-strip"), status: $("stand-status"), playhead, barCursor,
-}, {}, { zoom: () => plan.zoom, title: false, alone: true });
+}, { standstill: (seconds) => player.bridge(seconds) }, { zoom: () => plan.zoom, title: false, alone: true });
 
 // ============================================================
 // Laying out the pages
@@ -85,15 +85,11 @@ async function layOutOnce() {
     if (!ready) return;                             // it is on its way: "engraved" comes back here
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));      // let the empty paper be seen
     if (!dialog.open || !ready) return;
-    // Engraving takes the whole machine for a moment; music that plays meanwhile would stumble.
-    const playing = player.playing;
-    if (playing) player.pause();
     $("stand-osmd").style.width = `${plan.width}px`;
     if (score.xml === sheet.xml && score.osmd) score.engrave();
     else await score.show(sheet.xml, currentDoc().music);
     cut();
     engraved = `${plan.width} ${plan.zoom}`;
-    if (playing) player.play();
   }
   setPages(width, height);
 }
