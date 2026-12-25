@@ -560,7 +560,7 @@ on("leave", () => {
   ready = false;
 });
 $("stand-open").addEventListener("click", open);
-shortcut("s", "Put the score on the music stand", open);
+shortcut("s", "Music stand", open);
 
 // ============================================================
 // The tools at the foot of the page
