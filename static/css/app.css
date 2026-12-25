@@ -1004,7 +1004,7 @@ html.printing #osmd { width: 794px; }
   html { color-scheme: light; }          /* or else the margins come out black */
   html, body, .app { height: auto !important; overflow: visible !important; background: #fff !important; }
   .topbar, .stage, .waiting, .studio-head, .heads-up, .roll-pane, .divider, .pane-bar, .notation, .transport,
-  .bar-cursor, .loop-mark, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
+  .bar-cursor, #loop-marks, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
   .studio, .benches, .sheet-pane, .paper-wrap, .paper {
     display: block !important; overflow: visible !important; height: auto !important; container-type: normal !important;
     background: #fff !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; border: 0 !important;
