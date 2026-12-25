@@ -66,6 +66,9 @@ const said = (page) => page.eval(() => document.querySelector("#said").textConte
 /** What went wrong, except for the answer that says another device was faster. */
 const problems = (page) => page.problems.filter((problem) => !/ answered 409$/.test(problem));
 
+/** Until the page knows that everything is saved, and has nothing left over on this device. */
+const settled = (page) => page.waitFor((key) => !Object.keys(localStorage).some((name) => name.includes(key)), { args: [`corrections.${SONG_ID}`] });
+
 const clear = () => fetch(SONG, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ edits: {} }) });
 before(async () => {
   await clear();
@@ -93,6 +96,7 @@ test("two tabs with the same song: nothing that was corrected in one is lost in 
 
   await remove(one, c);
   await onServer([a.id, c.id]);
+  await settled(one);
   assert.deepEqual([...problems(one), ...problems(other)], []);
   await one.close();
   await other.close();
@@ -106,6 +110,7 @@ test("a correction outlives whatever comes back in place of the server's answer"
   await page.waitFor(() => /They are kept here/.test(document.querySelector("#said").textContent));
   await remove(page, b);
   await onServer([a.id, b.id].sort((x, y) => x - y));
+  await settled(page);
   assert.deepEqual([await has(page, a.id), await has(page, b.id), await page.eval(() => window.strange.length)], [false, false, 0]);
   assert.deepEqual(problems(page), []);
   await page.close();
@@ -124,6 +129,6 @@ test("what couldn't be sent is kept, and laid over what has been corrected since
   assert.deepEqual([await has(again, a.id), await has(again, b.id)], [false, false]);
   assert.match(await said(again), /^This song was also corrected/);
   await onServer([a.id, b.id].sort((x, y) => x - y));
-  await again.waitFor((key) => !Object.keys(localStorage).some((name) => name.includes(key)), { args: [`corrections.${SONG_ID}`] });
+  await settled(again);
   assert.deepEqual(problems(again), []);
 });
