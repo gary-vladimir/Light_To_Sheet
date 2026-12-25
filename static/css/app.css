@@ -184,6 +184,7 @@ button { cursor: pointer; }
   margin: 0 auto;
   padding: clamp(20px, 6vh, 64px) clamp(18px, 4vw, 28px) calc(46vh + 24px);
 }
+.working { padding-bottom: 28px; }                          /* all of it at once, rather than room to scroll it clear of the keys */
 /* Notes fall behind these screens. Words without a box have a ground of their own, out of which the notes come softly.
    It is just dark enough for the faintest of them to be read on the white keys (4.5:1). */
 .lede, .fineprint, .library, .steps, .working > .link-btn, :is(.start, .working) > .waiting:not(:empty) {
@@ -317,7 +318,7 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
 }
 .align-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 20px; }
 .align-title { font-family: var(--display); font-weight: 480; font-size: 1.7rem; line-height: 1.15; letter-spacing: -0.015em; margin: 0; }
-.align-status { margin: 3px 0 0; color: var(--ink-soft); min-height: 1.5em; }
+.align-status { margin: 3px 0 0; padding-left: 16px; color: var(--ink-soft); min-height: 1.5em; text-indent: -16px; }
 .align-status::before {
   content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
   background: var(--ink-faint); transform: translateY(-1px);
@@ -890,7 +891,7 @@ kbd {
    share one row, and the score's own bar stands at its left edge. */
 @media (max-width: 1000px) and (max-height: 500px) {
   .stage { display: none; }                                /* it would play behind the words */
-  .start, .working { padding-bottom: 28px; }
+  .start { padding-bottom: 28px; }
   /* Whoever has songs finds them beside the rest, and so do the steps stand while one waits: there is no room below. */
   .start.returning, #scene-working {
     display: grid; grid-template: repeat(4, auto) 1fr / repeat(2, minmax(0, 1fr)); column-gap: 28px;
