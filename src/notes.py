@@ -15,14 +15,23 @@ short dynamic program along the keyboard.
 
 Rows are then chained in time into notes, repeated notes are split at the
 seam between their blocks, and each note keeps the colour it was drawn in.
+
+Only light that came down the lanes counts (see ``edges.py``), so smoke, glow
+and titles make no notes. Where smoke is so thick that a block can hardly be
+told from it, the reader says so: a note that was read on thin evidence is
+marked ``unsure``, and a block that only shows on one of the scan lines, or
+only when it leaves, isn't a note but a doubt for people to look at.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Callable
 
+import cv2
 import numpy as np
 
+from .edges import Edges, follow, follow_back
 from .keyboard import KeyboardLayout
 from .roll import Roll
 
@@ -38,6 +47,13 @@ BLACK_PENALTY = 0.45
 MIN_NOTE_SECONDS = 0.035   # anything shorter is a sparkle, not a note
 MAX_SEAM_SECONDS = 0.045   # a gap longer than this is a rest, not a seam
 
+# How much of a block's light has to come and go with it. On a plain background
+# that is nearly all; what the block hides, or shares with its neighbours, isn't.
+CLEAR = 0.6                # surely a block
+THIN = 0.45                # below this at both ends, someone should have a look
+FAINT = 0.25               # below this, nothing came or went
+SHARP = 0.75               # how much comes at the edge of a sharp block; if edges are softer, less will do above
+
 
 @dataclass
 class Note:
@@ -51,6 +67,7 @@ class Note:
     id: int = -1          # position among the detected notes; -1 until numbered
     ring: float = 0.0     # seconds it goes on sounding after the key is let go (pedal)
     unsure: bool = False  # it may not be a note at all: worth a look
+    why: str = ""         # what makes it doubtful, in a few words for people
 
     @property
     def duration(self) -> float:
@@ -71,6 +88,8 @@ class Note:
             out["ring"] = round(self.ring, 2)
         if self.unsure:
             out["unsure"] = True
+            if self.why:
+                out["why"] = self.why
         if self.id >= 0:
             out["id"] = self.id
         return out
@@ -96,10 +115,10 @@ def _thresholds(activity: np.ndarray) -> tuple[float, float]:
     return lo, hi
 
 
-def _coverage(lo: float, hi: float, cols: int) -> np.ndarray:
-    """Fraction of each of ``cols`` unit-wide cells covered by the interval [lo, hi]."""
+def _coverage(lo, hi, cols: int) -> np.ndarray:
+    """Fraction of each of ``cols`` unit-wide cells covered by the interval [lo, hi], or by many of them ``(n, 1)``."""
     left = np.arange(cols, dtype=np.float64)
-    return np.clip(np.minimum(hi, left + 1) - np.maximum(lo, left), 0.0, 1.0)
+    return np.maximum(np.minimum(np.minimum(hi, left + 1) - np.maximum(lo, left), 1.0), 0.0)
 
 
 def _footprints(layout: KeyboardLayout, shape: _BlockShape, s: int) -> np.ndarray:
@@ -112,21 +131,18 @@ def _footprints(layout: KeyboardLayout, shape: _BlockShape, s: int) -> np.ndarra
     """
     n = layout.n_white
     m = shape.white_margin * s
-    white = _coverage(m, s - m, s)
-    from_previous = _coverage(m - s, -m, s)           # the block one key to the left, seen from here
-    from_next = _coverage(s + m, 2 * s - m, s)
-    out = np.zeros((n, 32, s), dtype=np.float32)
-    for i in range(n):
-        parts = [from_previous, np.zeros(s), white, np.zeros(s), from_next]
-        for slot, boundary in ((1, i), (3, i + 1)):
-            if layout.has_black_at(boundary):
-                c = (shape.black_center(layout, boundary) - i) * s
-                parts[slot] = _coverage(c - shape.black_half * s, c + shape.black_half * s, s)
-        for combo in range(32):
-            for bit, part in zip((16, 8, 4, 2, 1), parts):
-                if combo & bit:
-                    out[i, combo] = np.maximum(out[i, combo], part)
-    return out
+    parts = np.zeros((n, 5, s), dtype=np.float32)
+    parts[:, 0] = _coverage(m - s, -m, s)             # the block one key to the left, seen from here
+    parts[:, 2] = _coverage(m, s - m, s)
+    parts[:, 4] = _coverage(s + m, 2 * s - m, s)
+    black = [b for b in range(n + 1) if layout.has_black_at(b)]
+    centers = np.array([shape.black_center(layout, b) for b in black])
+    for slot, span in ((1, np.array(black, dtype=int)), (3, np.array(black, dtype=int) - 1)):
+        inside = (span >= 0) & (span < n)
+        c = (centers[inside] - span[inside])[:, None] * s
+        parts[span[inside], slot] = _coverage(c - shape.black_half * s, c + shape.black_half * s, s)
+    on = (np.arange(32)[:, None] >> np.arange(4, -1, -1)) & 1             # (combination, block)
+    return (parts[:, None] * on[:, :, None].astype(np.float32)).max(axis=2)
 
 
 def _explain_rows(
@@ -135,17 +151,17 @@ def _explain_rows(
 ) -> tuple[np.ndarray, np.ndarray] | np.ndarray:
     """Per-row optimal on/off state of every key.
 
-    ``soft`` is ``(rows, cols)`` in [0, 1]. Returns boolean arrays
-    ``(white_on[rows, n_white], black_on[rows, n_white + 1])`` where the black
-    array is indexed by boundary. With ``cost_only``, returns instead how
-    badly each row is explained even by the best answer.
+    ``soft`` is ``(rows, cols)`` in [0, 1]. ``col_weight`` says how much each
+    column counts, for all rows ``(cols,)`` or for each ``(rows, cols)``.
+    Returns boolean arrays ``(white_on[rows, n_white], black_on[rows, n_white
+    + 1])`` where the black array is indexed by boundary. With ``cost_only``,
+    returns instead how badly each row is explained even by the best answer.
     """
     n_rows = soft.shape[0]
     n_white, _, s = footprints.shape
     a = soft.reshape(n_rows, n_white, s)
-    w = col_weight.reshape(n_white, s)
-    wf = footprints * w[:, None, :]
-    size = (footprints * wf).sum(axis=2)                        # (n_white, 32)
+    w = np.broadcast_to(col_weight, soft.shape).reshape(n_rows, n_white, s)
+    squares = footprints ** 2
 
     inf = np.float32(1e9)
     # What is known on entering white span i: (white i-1, black i, white i).
@@ -155,7 +171,8 @@ def _explain_rows(
     back = np.zeros((n_white, n_rows, 2, 2, 2), dtype=np.int8)
     for i in range(n_white):
         # cost[r, combo] = sum_x w * (a - f)^2
-        cost = (a[:, i] ** 2 @ w[i])[:, None] - 2.0 * (a[:, i] @ wf[i].T) + size[i][None]
+        wa = w[:, i] * a[:, i]
+        cost = (wa * a[:, i]).sum(axis=1)[:, None] - 2.0 * (wa @ footprints[i].T) + w[:, i] @ squares[i].T
         total = state[:, :, :, :, None, None] + cost.reshape(n_rows, 2, 2, 2, 2, 2)
         # -> (rows, [white i-1, black i], white i, black i+1, white i+1)
         flat = total.reshape(n_rows, 4, 2, 2, 2)
@@ -273,113 +290,323 @@ def _agreed(roll: Roll) -> np.ndarray:
     return np.minimum(roll.activity, near)
 
 
-def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], dict, Roll]:
+def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[Note], dict, Roll]:
     """Turn the roll into a list of notes (hands not yet assigned).
 
-    Also returns some statistics, and the roll with its lanes moved to where
-    the blocks turned out to be (see ``lanes.py``).
+    Also returns what was left out although it may well be a note, some
+    statistics, and the roll with its lanes moved to where the blocks turned
+    out to be (see ``lanes.py``).
     """
     from .lanes import bend_roll, fit_lanes
 
-    s = roll.cols_per_white
-    n_white = layout.n_white
-    n_rows = roll.rows
-    lo, hi = _thresholds(roll.activity)
+    seen = _agreed(roll)
+    edges = follow(roll, seen)
+    lo, hi = _thresholds(edges.light)
+    fit = fit_lanes(roll, layout, edges.light, lo, hi)
+    if fit.moved:
+        del seen, edges                 # hundreds of megabytes in a long video
+        roll = bend_roll(roll, layout, fit)
+        seen = _agreed(roll)
+        edges = follow(roll, seen)
 
-    fit = fit_lanes(roll, layout, _agreed(roll), lo, hi)
-    roll = bend_roll(roll, layout, fit)
-    evidence = _agreed(roll)
     shape = _BlockShape(fit.white_margin, fit.black_half, fit.black_offset)
-    footprints = _footprints(layout, shape, s)
-    col_weight = roll.coverage if roll.coverage is not None else np.ones(n_white * s, np.float32)
-
-    white_on = np.zeros((n_rows, n_white), dtype=bool)
-    black_on = np.zeros((n_rows, n_white + 1), dtype=bool)
-    busy = np.zeros(n_rows, dtype=bool)
-    chunk = 4096
-    for r0 in range(0, n_rows, chunk):
-        act = evidence[r0:r0 + chunk].astype(np.float32)
-        soft = np.clip((act - lo) / (hi - lo), 0.0, 1.0)
-        # A flash or fade lights up the whole width at once; no chord does.
-        busy[r0:r0 + chunk] = (soft > 0.5).mean(axis=1) > 0.4
-        w_on, b_on = _explain_rows(soft, layout, footprints, col_weight,
-                                   white_penalty=WHITE_PENALTY, black_penalty=BLACK_PENALTY)
-        white_on[r0:r0 + chunk] = w_on
-        black_on[r0:r0 + chunk] = b_on
-    rps = roll.rows_per_second
-    busy |= _unplayable_rows(white_on, black_on, layout, rps)
-    white_on[busy] = False
-    black_on[busy] = False
-
-    min_rows = max(2, int(round(MIN_NOTE_SECONDS * rps)))
-    max_seam = max(4, int(round(MAX_SEAM_SECONDS * rps)))
-    sticky = int(round(0.25 * rps))
-
-    notes: list[Note] = []
-    rejected = 0
-    for key in layout.keys:
-        on = black_on[:, key.index] if key.is_black else white_on[:, key.index]
-        if not on.any():
-            continue
-        lane = _lane(key, layout, shape, s, col_weight)
-        if not lane.visible:
-            continue
-
-        core_activity = evidence[:, lane.core].mean(axis=1)
-        foot_activity = evidence[:, lane.foot].mean(axis=1)
-        second = roll.confirm[:, lane.core].mean(axis=1) if roll.confirm is not None else None
-        previous_end = 0
-        confirmed_until = -10 ** 9          # end row of the last confirmed run on this key
-        rejected_until = -10 ** 9           # a rejected run casts doubt on what follows
-        for r0, r1 in _steady_runs(on, foot_activity):
-            if second is not None:
-                static = False
-                if r0 <= rejected_until:
-                    # Still inside something painted on the screen: the edge
-                    # of a static graphic flickers in and out of the lane.
-                    ok, static = False, True
-                elif r0 - confirmed_until <= max_seam + 1:
-                    # Follows a confirmed block across a seam-sized gap: it is
-                    # that block's repeat, and the second line may not resolve
-                    # so thin a gap.
-                    ok = True
-                else:
-                    ok, static = _scrolls(roll, lane, core_activity, second, r0, r1, (lo + hi) / 2)
-                if not ok:
-                    rejected += 1
-                    if static:
-                        rejected_until = r1 + sticky
-                    continue
-                confirmed_until = r1
-            pieces = _split_at_seams(roll.rgb[r0:r1], core_activity[r0:r1], lane, r0, max_seam)
-            for index, (a, b) in enumerate(pieces):
-                if b - a < min_rows:
-                    continue
-                # Only the outer ends of a run border on background; ends that
-                # sit on a seam are already exact.
-                start = _refine_edge(core_activity, a, b, -1, previous_end) if index == 0 else float(a)
-                end = _refine_edge(core_activity, a, b, +1, n_rows) if index == len(pieces) - 1 else float(b)
-                bgr = np.median(roll.rgb[a:b, lane.core].reshape(-1, 3), axis=0)
-                notes.append(Note(
-                    midi=key.midi,
-                    start=roll.row_time(start),
-                    end=roll.row_time(end),
-                    color=(int(bgr[2]), int(bgr[1]), int(bgr[0])),
-                ))
-                previous_end = b
-
-    notes, rattles = _drop_rattles(notes)
+    reader = _Reader(layout, shape, roll, lo, hi, edges.sharp)
+    blocks, busy = reader.read(roll, edges, seen)
+    usual = _usual_light(blocks)
+    real = [b for b in blocks if b.arrived and not b.is_shine(usual)]
+    notes, rattles = _drop_rattles([b.note for b in real])
     notes.sort(key=lambda n: (n.start, n.midi))
     notes, strays = _drop_strays(notes)
+
+    doubtful = [b for b in blocks if b.only_left] + _look_again(reader, roll, edges, seen, busy)
+    maybe = _worth_asking([b for b in doubtful if not (b.beside and b.light < 0.75 * usual[b.is_black])], notes)
+    for b in real:
+        if not b.touches and max(b.came, b.left) < THIN:
+            b.note.unsure, b.note.why = True, "Hard to make out in the smoke"
     stats = {
         "threshold": [round(lo, 1), round(hi, 1)],
-        "lanes": fit.to_dict(n_white),
-        "discarded_seconds": round(float(busy.sum()) / rps, 2),
-        "not_scrolling": rejected,
+        "lanes": fit.to_dict(layout.n_white),
+        "discarded_seconds": round(float(busy.sum()) / roll.rows_per_second, 2),
+        "not_scrolling": len(blocks) - len(real),
         "rattles": rattles,
         "strays": strays,
     }
-    return notes, stats, roll
+    return notes, maybe, stats, roll
+
+
+def _look_again(reader: _Reader, roll: Roll, edges: Edges, seen: np.ndarray, busy: np.ndarray) -> list[_Block]:
+    """Blocks that something bright hides from one of the scan lines, or at their beginning.
+
+    They can only be where there is light as bright as a block, several
+    columns wide, that wasn't seen to come down the lanes. Rows that are too
+    ``busy`` to be music stay out of it.
+    """
+    if roll.confirm is None:
+        return []
+    stray = reader.stray(edges, seen).sum(axis=1) >= 3
+    near = np.convolve(stray & ~busy, np.ones(int(roll.rows_per_second)), mode="same") > 0.5
+    found: list[_Block] = []
+    for first, last in _runs(near):
+        part, lit, skip = roll.part(first, last), seen[first:last], busy[first:last]
+        for look, other in ((part.activity, part.confirm), (part.confirm, part.activity)):
+            # Where the other line is dark there is no block. Where it is lit, it may just be covered.
+            alone = follow(replace(part, activity=look, confirm=None), look)
+            alone.light[cv2.dilate(other, np.ones((5, 1), np.uint8)) < reader.hi] = 1
+            alone.light[skip] = 0
+            found += [b for b in reader.read(part, alone, look)[0] if b.clear_ends and min(b.came, b.left) >= THIN]
+        leaving = follow_back(part, lit)
+        leaving.light[skip] = 0
+        found += [b for b in reader.read(part, leaving, lit)[0] if b.only_left]
+    return found
+
+
+def _worth_asking(doubtful: list[_Block], notes: list[Note]) -> list[Note]:
+    """The blocks to ask about, in order of time: none twice, none that is a note already or far from the music."""
+    taken: list[Note] = list(notes)
+    maybe: list[Note] = []
+    for block in sorted(doubtful, key=lambda b: -min(b.came, b.left)):
+        note = block.note
+        if note.duration < 2 * MIN_NOTE_SECONDS:
+            continue
+        if not notes or not notes[0].start - 2.5 < note.start < notes[-1].end + 2.5:
+            continue
+        near = [n for n in taken if n.midi == note.midi
+                and n.start < note.end + MAX_SEAM_SECONDS and note.start < n.end + MAX_SEAM_SECONDS]
+        if len(near) > 1 or any(n.start < note.end and note.start < n.end for n in near):
+            continue                    # it is a note already, or just the gap between two
+        note.why = "Half hidden by smoke" if block.came >= FAINT else "Its beginning is hidden by smoke"
+        taken.append(note)
+        maybe.append(note)
+    return sorted(maybe, key=lambda n: (n.start, n.midi))
+
+
+@dataclass
+class _Block:
+    """Something that was read as a note, and what speaks for it."""
+    note: Note
+    is_black: bool
+    came: float         # how much of its light came at its start, and left at its end (0..1)
+    left: float
+    clear_ends: bool    # both could be judged: the blocks beside it weren't in the way
+    light: float        # how bright it is where nothing else shines, without the smoke behind it
+    touches: bool       # it follows another block of its key without a rest
+    beside: bool        # there is a block right beside it
+    tiny: bool          # shorter than notes usually are
+
+    @property
+    def arrived(self) -> bool:
+        """Whether it came down the lane, as every block does."""
+        return self.touches or self.came >= FAINT
+
+    @property
+    def only_left(self) -> bool:
+        """Whether it was seen to go, but not to come. Beside another block that takes more to be believed."""
+        return not self.arrived and self.left >= (THIN if self.beside else FAINT)
+
+    def is_shine(self, usual: dict[bool, float]) -> bool:
+        """Whether it is only the edge of the block beside it, shining on smoke.
+
+        That comes and goes with the block, but its light is much weaker than
+        that of other blocks on such keys.
+        """
+        return (self.beside and not self.touches and self.light < 0.55 * usual[self.is_black]
+                and (self.tiny or max(self.came, self.left) < CLEAR))
+
+
+def _usual_light(blocks: list[_Block]) -> dict[bool, float]:
+    """How bright blocks on white and on black keys are, judged by those that are beyond doubt."""
+    usual = {}
+    for black in (False, True):
+        lights = [b.light for b in blocks if b.is_black == black and max(b.came, b.left) >= CLEAR]
+        usual[black] = float(np.percentile(lights, 75)) if lights else 0.0
+    return usual
+
+
+class _Reader:
+    """Reads blocks off the light in a roll, once it is known where the lanes are and how bright blocks are."""
+
+    def __init__(self, layout: KeyboardLayout, shape: _BlockShape, roll: Roll, lo: float, hi: float,
+                 sharp: float) -> None:
+        s = roll.cols_per_white
+        self.layout, self.lo, self.hi = layout, lo, hi
+        self.sharp = min(1.0, sharp / SHARP)
+        self.footprints = _footprints(layout, shape, s)
+        self.weight = roll.coverage if roll.coverage is not None else np.ones(layout.n_white * s, np.float32)
+        self.lanes = [(key, _lane(key, layout, shape, s, self.weight)) for key in layout.keys]
+
+    def _keys_on(
+        self, light: np.ndarray, stray: np.ndarray, rows_per_second: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Which white and which black keys sound in every row, and which rows can't be music."""
+        n_rows, n_white = len(light), self.layout.n_white
+        white_on = np.zeros((n_rows, n_white), dtype=bool)
+        black_on = np.zeros((n_rows, n_white + 1), dtype=bool)
+        busy = np.zeros(n_rows, dtype=bool)
+        lit = np.flatnonzero((light >= (self.lo + self.hi) / 2).any(axis=1))        # no key is on in the others
+        for at in range(0, len(lit), 4096):
+            rows = lit[at:at + 4096]
+            soft = np.clip((light[rows].astype(np.float32) - self.lo) / (self.hi - self.lo), 0.0, 1.0)
+            # A flash or fade lights up the whole width at once; no chord does.
+            busy[rows] = (soft > 0.5).mean(axis=1) > 0.4
+            unknown = stray[rows]
+            weight = np.where(unknown, np.float32(0), self.weight) if unknown.any() else self.weight
+            white_on[rows], black_on[rows] = _explain_rows(
+                soft, self.layout, self.footprints, weight, white_penalty=WHITE_PENALTY, black_penalty=BLACK_PENALTY)
+        busy |= _unplayable_rows(white_on, black_on, self.layout, rows_per_second)
+        white_on[busy] = False
+        black_on[busy] = False
+        return white_on, black_on, busy
+
+    def stray(self, edges: Edges, seen: np.ndarray) -> np.ndarray:
+        """Where it is as bright as a block, but nothing came down the lane.
+
+        There may be a block in it or not, so these places don't count when rows are explained.
+        """
+        stray = seen >= self.hi
+        stray &= edges.light == 0
+        return stray
+
+    def read(self, roll: Roll, edges: Edges, seen: np.ndarray) -> tuple[list[_Block], np.ndarray]:
+        """Every block in the light that falls, and the rows that were skipped because they can't be music.
+
+        ``seen`` is all the light there is, whether it falls or not.
+        """
+        n_rows = len(seen)
+        stray = self.stray(edges, seen)
+        white_on, black_on, busy = self._keys_on(edges.light, stray, roll.rows_per_second)
+        own = _OwnColumns(white_on, black_on, self.footprints, self.sharp)
+        min_rows = max(2, int(round(MIN_NOTE_SECONDS * roll.rows_per_second)))
+        max_seam = max(4, int(round(MAX_SEAM_SECONDS * roll.rows_per_second)))
+
+        blocks: list[_Block] = []
+        for key, lane in self.lanes:
+            on = black_on[:, key.index] if key.is_black else white_on[:, key.index]
+            if not on.any() or not lane.visible:
+                continue
+
+            def light(cols, first: int, last: int) -> np.ndarray:
+                """How bright the lane is, row by row."""
+                rows = slice(first, last)
+                # Where a block passes over another one's end, some of its columns were lit before it came.
+                covered = stray[rows][:, cols] & on[rows, None]
+                return np.where(covered, seen[rows][:, cols], edges.light[rows][:, cols]).mean(axis=1)
+
+            def edge(a: int, b: int, direction: int, limit: int) -> float:
+                """Where a block really starts (-1) or ends (+1), judged by what only it lights up."""
+                row = a if direction < 0 else b
+                first, last = max(row - 40, 0), min(row + 40, n_rows)
+                columns, alone = own.of(key, row)
+                # The middle of a block tells best: its corners may be rounded.
+                middle = alone & (columns >= lane.core.start) & (columns < lane.core.stop)
+                columns = columns[middle if middle.any() else alone if alone.any() else ~alone]
+                profile = light(columns, first, last)
+                return first + _refine_edge(profile, max(a - first, 0), min(b, last) - first, direction, limit - first)
+
+            previous_end = 0
+            arrived_until = -10 ** 9            # end row of the last run on this key that came down the lane
+            for r0, r1 in _steady_runs(on, lambda first, last: light(lane.foot, first, last)):
+                came = own.change(edges.arrive, seen, key, r0, r0, min(r0 + 12, r1))
+                left = own.change(edges.leave, seen, key, r1, max(r1 - 12, r0), r1)
+                clear_ends = came is not None and left is not None
+                if came is None and left is None:
+                    # At least it has to be seen on its own in between.
+                    came = left = THIN if own.of(key, (r0 + r1) // 2)[1].any() else 0.0
+                # Where only one end can be judged, it speaks for both.
+                came = left if came is None else came
+                left = came if left is None else left
+                # What follows a block across a seam-sized gap is its repeat; the
+                # second line may not resolve so thin a gap.
+                touches = r0 - arrived_until <= max_seam + 1
+                hidden = came < FAINT and not touches
+                if hidden:
+                    r0 = _faint_rise(edges.arrive[:, own.alone(key, r0)], r0, r1 - min_rows)
+                else:
+                    arrived_until = r1
+                bright = own.level(edges.light, key, r0, r1)
+                pieces = _split_at_seams(roll.rgb[r0:r1], light(lane.core, r0, r1), seen[r0:r1], lane, r0, max_seam,
+                                         lambda row: own.sides(key, row))
+                # Something very short is only a note when both of its edges are beyond doubt.
+                shortest = 3 if len(pieces) == 1 and min(came, left) >= CLEAR else min_rows
+                for index, (a, b) in enumerate(pieces):
+                    if b - a < shortest:
+                        continue
+                    # Only the outer ends of a run border on background; ends that
+                    # sit on a seam are already exact.
+                    start = edge(a, b, -1, previous_end) if index == 0 and not hidden else float(a)
+                    end = edge(a, b, +1, n_rows) if index == len(pieces) - 1 else float(b)
+                    bgr = np.median(roll.rgb[a:b, lane.core].reshape(-1, 3), axis=0)
+                    note = Note(
+                        midi=key.midi,
+                        start=roll.row_time(start),
+                        end=roll.row_time(end),
+                        color=(int(bgr[2]), int(bgr[1]), int(bgr[0])),
+                    )
+                    blocks.append(_Block(note, key.is_black, came, left, clear_ends, bright, touches,
+                                         own.beside(key, r0), b - a < min_rows))
+                    previous_end = b
+        return blocks, busy
+
+
+class _OwnColumns:
+    """The columns of the roll that show one key's block and nothing of the blocks beside it."""
+
+    def __init__(self, white_on: np.ndarray, black_on: np.ndarray, footprints: np.ndarray, sharp: float) -> None:
+        self.white_on, self.black_on, self.footprints, self.sharp = white_on, black_on, footprints, sharp
+        self.n_white, _, self.s = footprints.shape
+
+    def _around(self, span: int, row: int) -> int:
+        """Which blocks reach into a white key's width around this row, numbered like the footprints."""
+        near = slice(max(row - 6, 0), row + 7)
+        found = 0
+        for bit, keys, index in ((16, self.white_on, span - 1), (8, self.black_on, span), (4, self.white_on, span),
+                                 (2, self.black_on, span + 1), (1, self.white_on, span + 1)):
+            if 0 <= index < keys.shape[1] and keys[near, index].any():
+                found += bit
+        return found
+
+    def _spans(self, key) -> list[tuple[int, int]]:
+        """The white keys' widths a block lies in, and its number in the footprints there."""
+        spans = [(key.index - 1, 2), (key.index, 8)] if key.is_black else [(key.index, 4)]
+        return [(span, bit) for span, bit in spans if 0 <= span < self.n_white]
+
+    def of(self, key, row: int) -> tuple[np.ndarray, np.ndarray]:
+        """The columns of a key's block, and which of them are its own around ``row``."""
+        columns, alone = [], []
+        for span, bit in self._spans(key):
+            block = np.flatnonzero(self.footprints[span, bit] >= 0.5)
+            columns.append(span * self.s + block)
+            alone.append(self.footprints[span, self._around(span, row) & ~bit][block] <= 0.35)
+        return np.concatenate(columns), np.concatenate(alone)
+
+    def beside(self, key, row: int) -> bool:
+        return any(self._around(span, row) & ~bit for span, bit in self._spans(key))
+
+    def sides(self, key, row: int) -> tuple[bool, bool]:
+        """Whether a block's left and right edge can be seen."""
+        _, alone = self.of(key, row)
+        return bool(alone[0]), bool(alone[-1])
+
+    def alone(self, key, row: int) -> np.ndarray:
+        """The columns that show only this key's block around ``row``, or all of its columns if there are none."""
+        columns, alone = self.of(key, row)
+        return columns[alone] if alone.any() else columns
+
+    def level(self, image: np.ndarray, key, first: int, last: int) -> float:
+        """How bright a block is between two rows."""
+        middle = slice(first, last) if last - first < 24 else slice(first, last, (last - first) // 12)
+        return float(np.median(image[middle][:, self.alone(key, (first + last) // 2)]))
+
+    def change(self, steps: np.ndarray, seen: np.ndarray, key, row: int, first: int, last: int) -> float | None:
+        """How much of the light of a block (rows ``first`` to ``last``) came or went at ``row``.
+
+        None if that can't be told, because the blocks beside it are in the way.
+        """
+        columns, alone = self.of(key, row)
+        if alone.any():
+            columns = columns[alone]
+        step = steps[max(row - 3, 0):row + 4, columns].max(axis=0).mean()
+        share = float(step) / max(float(np.median(seen[first:last, columns])), 40.0) / self.sharp
+        return share if alone.any() or share >= CLEAR else None
 
 
 def _drop_rattles(notes: list[Note]) -> tuple[list[Note], int]:
@@ -441,13 +668,14 @@ def _drop_strays(notes: list[Note]) -> tuple[list[Note], int]:
     return kept, lead + tail
 
 
-def _steady_runs(on: np.ndarray, foot_activity: np.ndarray) -> list[tuple[int, int]]:
+def _steady_runs(on: np.ndarray, light: Callable[[int, int], np.ndarray]) -> list[tuple[int, int]]:
     """On-runs of one key, with flicker removed.
 
     The per-row decision can waver when something only half fills a key's
     footprint (the edge of a title, a glow). If the picture under the
-    footprint did not actually dim during a short "off" stretch, the key never
-    went off: the stretch is bridged. A real gap or seam always dims.
+    footprint (``light`` between two rows) did not actually dim during a short
+    "off" stretch, the key never went off: the stretch is bridged. A real gap
+    or seam always dims.
     """
     runs = _runs(on)
     if len(runs) < 2:
@@ -455,71 +683,40 @@ def _steady_runs(on: np.ndarray, foot_activity: np.ndarray) -> list[tuple[int, i
     merged = [runs[0]]
     for r0, r1 in runs[1:]:
         p0, p1 = merged[-1]
-        gap = r0 - p1
-        if gap <= 6:
-            level = float(np.median(foot_activity[p0:p1]))
-            if level > 0 and float(foot_activity[p1:r0].min()) >= 0.8 * level:
+        if r0 - p1 <= 6:
+            level = float(np.median(light(p0, p1)))
+            if level > 0 and float(light(p1, r0).min()) >= 0.8 * level:
                 merged[-1] = (p0, r1)
                 continue
         merged.append((r0, r1))
     return merged
 
 
-def _scrolls(
-    roll: Roll, lane: _Lane, first: np.ndarray, second: np.ndarray,
-    r0: int, r1: int, threshold: float,
-) -> tuple[bool, bool]:
-    """Did the second scan line see this block arrive when the first one did?
-
-    Something that scrolls reaches the upper scan line, then the lower one a
-    fixed time later; after alignment both show the block starting on the same
-    row. Something painted on the screen (a title, a logo) lights both lines
-    at the same instant instead, and a sparkle only ever touches one.
-
-    "Arriving" means the picture under the block's footprint actually changes
-    at its first row — from background, or from a neighbouring block it is
-    drawn over.
-
-    Returns ``(scrolls, static)``; ``static`` is set when the second line was
-    lit all along, i.e. the thing is sitting still on the screen.
-    """
-    if r0 < 5:
-        return False, False                   # nothing before it to compare with
-
-    def arrives(activity: np.ndarray, level: float) -> bool:
-        # Give or take a few rows: the two lines sample the block's soft
-        # leading edge at different phases, and its glow runs ahead of it.
-        before = activity[r0 - 5:r0, lane.foot].astype(np.float32)
-        after = activity[r0:min(r0 + 9, r1), lane.foot].astype(np.float32)
-        brighter = after.max(axis=0) - before.min(axis=0)
-        darker = before.max(axis=0) - after.min(axis=0)
-        return bool((np.maximum(brighter, darker) >= 0.35 * level).mean() >= 0.3)
-
-    # A lane that was already lit like this before the key "switched on" is
-    # not a block arriving.
-    if not arrives(roll.activity, float(np.median(first[r0:r1]))):
-        return False, True
-    # The block must be there on the second line...
-    check = min(r1 - r0, max(roll.confirm_shift, 3))
-    if (second[r0:r0 + check] >= threshold).mean() < 0.6:
-        return False, False
-    # ...and must arrive there at the same moment. (Its own brightness is what
-    # counts: the lower line may be brighter, sitting in the keyboard's glow.)
-    if arrives(roll.confirm, float(np.median(second[r0:r0 + check]))):
-        return True, False
-    return False, True
+def _faint_rise(arrive: np.ndarray, first: int, last: int) -> int:
+    """The row where the light in some columns rises most, however little: a block that comes in smoke."""
+    rise = arrive[first:max(last, first)].mean(axis=1)
+    if len(rise) < 2 or rise.max() < 5:
+        return first
+    # An edge is felt for a few rows on either side of it.
+    a = b = int(np.argmax(rise))
+    while b + 1 < len(rise) and rise[b + 1] >= 0.9 * rise[a]:
+        b += 1
+    return first + (a + b + 1) // 2
 
 
 def _split_at_seams(
-    rgb: np.ndarray, core_activity: np.ndarray, lane: _Lane, r0: int, max_seam: int,
+    rgb: np.ndarray, core_activity: np.ndarray, seen: np.ndarray, lane: _Lane, r0: int, max_seam: int,
+    sides: Callable[[int], tuple[bool, bool]],
 ) -> list[tuple[int, int]]:
     """Split one on-run where two blocks of the same key meet.
 
     Repeated notes are separate blocks with rounded ends. Even when the gap
     between them is thinner than one roll row, the block's outer edges change
     colour at the seam (to the background, or to whatever lies underneath)
-    while the middle dims a little. A printed note name does the opposite —
-    it darkens the middle and leaves the edges alone — so it is not a seam.
+    while the middle dims a little. A printed note name does the opposite: it
+    darkens the middle, and at most one of the edges. ``sides`` tells whether
+    the left and right edge can be seen around a row, or lie under a
+    neighbour's block; where both can, both have to dim.
     """
     n = len(core_activity)
     r1 = r0 + n
@@ -534,20 +731,39 @@ def _split_at_seams(
         ref = np.median(mean, axis=0)
         return np.sqrt(((mean - ref) ** 2).sum(axis=1)) / level
 
-    edge = np.maximum(deviation(lane.left), deviation(lane.right))
+    left, right = deviation(lane.left), deviation(lane.right)
     middle = deviation(lane.core)
-    seam = (edge >= 0.45) & (middle >= 0.07)
+    seam = (np.maximum(left, right) >= 0.45) & (middle >= 0.07)
+    # Smoke, or the glow of the blocks, may fill a seam with light. What is left of it is a darker line right across.
+    block = seen[:, lane.foot]
+    filled = cv2.morphologyEx(block, cv2.MORPH_CLOSE, np.ones((2 * max_seam + 1, 1), np.uint8),
+                              borderType=cv2.BORDER_REPLICATE)
+    line = ((block <= 0.85 * filled) | (filled < 0.5 * level)).all(axis=1) & (filled.max(axis=1) >= 0.5 * level)
+    seam |= line
     seam[:2] = False
     seam[-2:] = False
     if not seam.any():
         return [(r0, r1)]
 
+    def dims(cols: slice, d0: int, d1: int) -> bool:
+        edge = seen[max(d0 - 6, 0):d1 + 6, cols].mean(axis=1)
+        d0, d1 = d0 - max(d0 - 6, 0), d1 - max(d0 - 6, 0)
+        return bool(edge[max(d0 - 1, 0):d1 + 1].min() <= 0.75 * min(np.median(edge[:d0]), np.median(edge[d1:])))
+
     pieces: list[tuple[int, int]] = []
     start = 0
     for d0, d1 in _runs(seam):
-        if d1 - d0 > max_seam:
-            continue                      # too long to be a seam; leave it alone
         if d0 - start < 3 or n - d1 < 3:
+            continue
+        # The bright front of the next block, or its outline, stands out as well: the seam is the darker part before it.
+        core = core_activity[d0:d1]
+        dark = _runs(core <= max(1.1 * level, 1.25 * core.min()))[0]
+        d0, d1 = d0 + dark[0], d0 + dark[1]
+        across = line[d0:d1].any()
+        if d1 - d0 > (2 * max_seam if across else max_seam):
+            continue                      # too long to be a seam; leave it alone
+        if (not across and all(sides(r0 + (d0 + d1) // 2))
+                and not all(dims(cols, d0, d1) for cols in (lane.left, lane.right))):
             continue
         pieces.append((r0 + start, r0 + d0))
         start = d1

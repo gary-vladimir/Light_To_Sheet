@@ -78,3 +78,14 @@ export function forget(name) {
 export function inForce(music) {
   return [music.time_signature_name, `${Math.round(music.bpm)} BPM`, music.key && music.key.name].filter(Boolean).join(", ");
 }
+
+/** What there is to say about a song at a glance: "2 min 21 s, 850 notes". The keyboard is only worth a word when keys are missing. */
+export function factsOf({ summary, music, keyboard }, seconds) {
+  const keys = music.keys || [], size = (keyboard && keyboard.n_keys) || 88;
+  return [
+    duration(Math.floor(seconds)),                       // the clock of the player leaves the rest of a second out, too
+    `${summary.notes} notes`,
+    keys.length > 1 && keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then "),
+    size < 88 && `read from a keyboard of ${size} keys`,
+  ].filter(Boolean).join(", ");
+}

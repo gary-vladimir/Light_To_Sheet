@@ -12,8 +12,8 @@
 // The song still moves under all this: with the wheel, by dragging on the keys,
 // with two fingers, or by going on to the edge of the picture.
 
-import { $, clamp, isBlack, press, recall, remember } from "./util.js";
-import { correct, freeId, hint, noteOf, now, preview, say } from "./corrections.js";
+import { $, clamp, isBlack, press } from "./util.js";
+import { correct, freeId, hint, noteOf, now, preview } from "./corrections.js";
 import { add, asRead, limitsOf, nameOf, reshape } from "./edits.js";
 import { shortcut } from "./keys.js";
 import { asSheet, closeMenu, inSight, lastKey, letGo, menuOpen, openMenu, pick, picked, sound, veilMenu } from "./notemenu.js";
@@ -397,12 +397,7 @@ export function setAdding(on) {
     player.pause();
     // The video shows where a note is missing, also before the first one and after the last.
     putBack = underneath();
-    const how = `${press()} where a note is missing. Drag up for a longer one.`;
-    const told = recall("adding.told", 0);
-    if (!hint(how) && told < 3) {                        // no room in the bar: said over the roll, until it is known
-      say(how, 5000);
-      remember("adding.told", told + 1);
-    }
+    hint(`${press()} where a note is missing. Drag up for a longer one.`);
     roll.canvas.focus({ preventScroll: true });          // for the keys: the button would take Enter for itself
   } else {
     if (putBack) putBack();
@@ -414,7 +409,7 @@ export function setAdding(on) {
 export const isAdding = () => adding;
 
 $("add-notes").addEventListener("click", () => setAdding(!adding));
-shortcut("n", "Add notes that were missed", () => { if (adding && !inSight()) showRoll(); else setAdding(!adding); });
+shortcut("n", "Add notes", () => { if (adding && !inSight()) showRoll(); else setAdding(!adding); });
 shortcut("Enter", "Put one at the playhead, while adding", addHere, { when: () => adding && inSight() && roll.selected == null });
 shortcut("Escape", null, () => setAdding(false), { when: () => adding && roll.selected == null, anywhere: true });
 on("open", () => setAdding(false));
