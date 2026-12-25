@@ -15,7 +15,9 @@
 const { version, files } = self.PAGE;
 const MINE = `page-${version}`;
 const OTHERS = "others";                 // fonts, the notation renderer, the sign-in library
-const PATIENCE = 600;                    // ms for the network, before the kept page is shown
+// ms for the network, before the kept page is shown. A server that is awake and
+// not too far away makes it, and then a new version shows at once.
+const PATIENCE = 350;
 
 // Addresses on other servers that give the same file for ever …
 const LASTING = [/^https:\/\/cdn\.jsdelivr\.net\/npm\/[^/]+@\d+\.\d+\.\d+\//,

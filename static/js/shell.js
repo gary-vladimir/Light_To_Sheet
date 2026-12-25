@@ -20,12 +20,12 @@ const NEWS = {
   waking: {
     start: "The server is waking up, which takes a few seconds. You can choose a video already.",
     songs: "The server is waking up",
-    going: "The server is waking up, a few seconds more.",
+    going: "The server is waking up. One moment.",
   },
   offline: {
     start: "You're offline. Everything is back as soon as you're connected again.",
     songs: "You're offline",
-    going: "You're offline. This goes on once you're back.",
+    going: "You're offline, so this has to wait.",
   },
   lost: {
     start: "The server isn't answering at the moment. This page keeps trying.",
