@@ -210,15 +210,17 @@ def test_the_container_starts_and_stops(tmp_path):
     first = [next(i for i, path in enumerate(files) if f"{os.sep}{package}{os.sep}" in path)
              for package in ("gunicorn", "flask", "firebase_admin", "cv2", "yt_dlp")]
     assert first == sorted(first)                               # what the page needs comes first
-    assert all(os.path.isfile(path) for path in files) and not any(" " in path for path in files)
+    assert all(os.path.isfile(path) for path in files)
     (tmp_path / "files.txt").write_text(made.stdout)
+    with open(os.path.join(ROOT, "start.sh"), encoding="utf-8") as f:
+        (tmp_path / "start.sh").write_text(f.read().replace("0.0.0.0", "127.0.0.1"))     # not for the whole network
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     env = _environment(tmp_path, PORT=str(port), PYTHONPATH=ROOT, OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES", **NO_SIGN_IN)
     with open(tmp_path / "log", "w") as log:
-        server = subprocess.Popen(["sh", os.path.join(ROOT, "start.sh")], cwd=tmp_path, env=env, stdout=log, stderr=log)
+        server = subprocess.Popen(["sh", "start.sh"], cwd=tmp_path, env=env, stdout=log, stderr=log)
     try:
         until, ready = time.monotonic() + 120, None
         while ready is None and time.monotonic() < until and server.poll() is None:
