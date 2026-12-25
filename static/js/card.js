@@ -33,6 +33,17 @@ export function beside(note, size, area, gap) {
   return inside({ left: onRight ? right : left, top: (note.top + note.bottom - size.h) / 2 }, size, area);
 }
 
+/**
+ * Off the line of the score that a note is in, so that the music around it can still be
+ * read: below the line, or above it. Beside the note, where neither has room.
+ */
+export function offLine(note, line, size, area, gap) {
+  const left = (note.left + note.right - size.w) / 2, below = line.bottom + EDGE, above = line.top - EDGE - size.h;
+  if (below + size.h <= area.bottom - EDGE) return inside({ left, top: below }, size, area);
+  if (above >= area.top + EDGE) return inside({ left, top: above }, size, area);
+  return beside(note, size, area, gap);
+}
+
 /** Whether one lies over the other. */
 export const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
@@ -42,7 +53,7 @@ export const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b
  *   area()             the part of the window the card stays in
  *   boxOf(note)        where a note is, as much of it as can be seen, or will be once the picture has
  *                      come to rest; null when it is out of sight
- *   spotFor(box, size) where a card of this size ({ w, h }) goes: { left, top }
+ *   spotFor(box, size, note)   where a card of this size ({ w, h }) goes: { left, top }
  *   origin()           { x, y, scale }, by which one can tell that the picture has moved
  *   moving()           whether it is moving by itself just now
  *   cover(top)         something lies over it from here down (Infinity: nothing does)
@@ -110,9 +121,10 @@ export class Card {
     this.still = this.pane.moving();
     if (this.docked()) { this._dock(); return; }
     this._freeOthers();
-    const box = this.pane.boxOf(this.find());
-    if (box) this.at = this.pane.spotFor(box, this._size());
-    if (this.at) this._put();
+    const note = this.find(), box = this.pane.boxOf(note), size = this._size(), { left, right, top } = this.pane.area();
+    if (box) this.at = this.pane.spotFor(box, size, note);
+    else this.at ||= { left: (left + right - size.w) / 2, top };        // it isn't there to be seen, or not yet
+    this._put();
   }
 
   /** The note is being changed: whatever moves because of that, the card doesn't. */
@@ -124,7 +136,7 @@ export class Card {
     const was = this.origin, now = this.pane.origin();
     this.origin = now;
     if (this.docked()) { this._dock(); return; }
-    if (!this.at) { this.place(); return; }
+    if (!this.at) { this.place(); return; }                    // it was at the bottom until now
     if (this.still) {
       this.still = this.pane.moving();
       if (!this.still && !this.el.matches(":hover")) this._makeWay();
