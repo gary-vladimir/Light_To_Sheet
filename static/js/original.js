@@ -16,6 +16,7 @@ import { shortcut } from "./keys.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
 import { shareAfter, shareAt } from "./views.js";
 import { Duet, sameLength, youtubeId } from "./duet.js";
+import { Outlines } from "./outlines.js";
 import { cutAt, heightOf, pictureOver } from "./picture.js";
 import { FileVideo, YouTubeVideo } from "./videos.js";
 
@@ -27,6 +28,7 @@ const beside = window.matchMedia("(max-width: 900px) and (max-height: 520px)"); 
 const files = new Map();       // the videos of this visit: a song's id -> its File
 let panel = null;              // the parts of the panel, once it has been opened
 let video = null, duet = null; // what is playing in it; the duet comes when the video is ready
+let outlines = null;           // the notes, drawn over the picture of a file
 let sound = recall("original.sound", "original");       // what to hear: "original", "piano" or "both"
 let volume = null;             // how loud the video has been told to be
 
@@ -47,6 +49,8 @@ const MARKUP = `
         <button type="button" data-sound="both">Both</button>
       </span>
     </span>
+    <label class="check original-outline" title="Draw what was read over the falling notes: one without an outline was missed" hidden>
+      <input type="checkbox"> <span>Outline<i> the</i> notes</span></label>
     <button type="button" class="icon-btn original-close" aria-label="Close the video" title="Close the video (O)">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
     </button>
@@ -57,7 +61,7 @@ const MARKUP = `
   </div>
   <div class="original-edge" role="separator" tabindex="0" aria-orientation="horizontal"
        aria-label="Height of the video" aria-valuemin="20" aria-valuemax="75"></div>
-  <input type="file" accept="video/*,.mkv" tabindex="-1" hidden>`;
+  <input type="file" class="original-file" accept="video/*,.mkv" tabindex="-1" hidden>`;
 
 function build() {
   const section = document.createElement("section");
@@ -68,7 +72,8 @@ function build() {
   const find = (selector) => section.querySelector(selector);
   panel = {
     section, title: find(".original-title"), hear: find(".original-hear"), note: find(".original-note"),
-    stage: find(".original-stage"), wait: find(".original-wait"), edge: find(".original-edge"), input: find("input"),
+    stage: find(".original-stage"), wait: find(".original-wait"), edge: find(".original-edge"),
+    outline: find(".original-outline"), input: find(".original-file"),
   };
   benches.prepend(section);
 
@@ -80,6 +85,12 @@ function build() {
       hear();
     });
   }
+  const box = find(".original-outline input");
+  box.checked = recall("original.outlines", true);
+  box.addEventListener("change", () => {
+    remember("original.outlines", box.checked);
+    if (outlines) outlines.setOn(box.checked);
+  });
   panel.stage.addEventListener("click", (e) => { if (e.target === video?.el) player.toggle(); });
   panel.input.addEventListener("change", () => { if (panel.input.files[0]) choose(panel.input.files[0]); });
 
@@ -123,7 +134,7 @@ function close() {
 /** Take the video away. The song goes on without it. */
 function drop() {
   if (video) video.close();
-  video = duet = volume = null;
+  video = duet = outlines = volume = null;
   player.setStalled(false);
   player.setMuted(false);
   for (const el of [...panel.stage.children]) if (el !== panel.wait) el.remove();
@@ -210,6 +221,12 @@ function start(next) {
   video = next;
   wait(true);
   panel.stage.prepend(next.el);
+  if (next.exact) {
+    // YouTube's player may not be covered, and what is in it can't be seen from here.
+    outlines = new Outlines(next.el, roll);
+    outlines.setOn(recall("original.outlines", true));
+    next.el.after(outlines.canvas);
+  }
   dress();
   const mine = (fn) => () => { if (video === next) fn(); };
   next.addEventListener("ready", mine(() => {
@@ -217,6 +234,7 @@ function start(next) {
     duet = new Duet(player, next, () => performance.now() / 1000);
     dress();
     hear();
+    if (outlines) outlines.setSong(currentDoc());
     if (player.playing) duet.songChanged(); else duet.songJumped();
   }));
   next.addEventListener("change", mine(() => {
@@ -268,6 +286,7 @@ function dress() {
   panel.hear.hidden = !audible;
   panel.title.hidden = audible;
   panel.title.textContent = duet && video.silent ? "This video has no sound" : "Original video";
+  panel.outline.hidden = !(duet && outlines);
   panel.section.classList.toggle("asking", !video);
   fit();
 }
@@ -325,8 +344,9 @@ function fit() {
   fitted = now;
   stage.style.height = `${height}px`;
   if (file) {
-    const top = -cutAt(picture.height, height, keyboard);
-    Object.assign(video.el.style, { left: `${picture.left}px`, top: `${top}px`, width: `${picture.width}px`, height: `${picture.height}px` });
+    picture.top = -cutAt(picture.height, height, keyboard);
+    for (const side of ["left", "top", "width", "height"]) video.el.style[side] = `${picture[side]}px`;
+    outlines.place(width, height, picture);
   }
 }
 
@@ -372,6 +392,7 @@ function loud() {
 let keysShown = "";
 on("frame", () => {
   if (!duet) return;
+  if (outlines && !player.playing) outlines.draw();      // something else has changed: a note, or which one is chosen
   duet.tick();
   loud();
   wait(duet.waited > 0.5);
@@ -380,7 +401,10 @@ on("frame", () => {
 });
 
 on("open", () => { close(); opener.hidden = true; });
-on("song", () => { opener.hidden = false; });
+on("song", (doc) => {
+  opener.hidden = false;
+  if (outlines) outlines.setSong(doc);
+});
 on("leave", close);
 opener.addEventListener("click", toggle);
 shortcut("o", "Show or hide the original video", toggle, { when: () => !opener.hidden });

@@ -31,8 +31,10 @@ export function cutAt(height, shown, keyboard) {
   if (shown >= height) return (height - shown) / 2;            // room to spare: in the middle
   const { y_top: top, y_bottom: bottom, frame_height: frame } = keyboard || {};
   if (!(bottom > top) || !frame) return height - shown;
-  // The engine measures the keys down to where the black ones end; the white ones are half as long again.
-  const end = Math.min(1, (top + (bottom - top) * 1.9) / frame) * height;
+  // The engine measures the keys down to where the black ones end; the white ones
+  // are half as long again. But half of what shows is for the falling notes.
+  const keys = Math.min(1, (top + (bottom - top) * 1.9) / frame) * height;
+  const end = Math.min(keys, (top / frame) * height + shown / 2);
   return clamp(end - shown, 0, height - shown);
 }
 
@@ -46,4 +48,29 @@ export function cutAt(height, shown, keyboard) {
 export function heightOf({ whole, room, below, share = null, usual = 42, least = 120 }) {
   const most = Math.max(least, Math.min(whole, room - below));
   return Math.round(clamp(((share ?? usual) / 100) * room, Math.min(least, whole), most));
+}
+
+const WHITE = [0, null, 1, null, 2, 3, null, 4, null, 5, null, 6];       // pitch class -> place among the white keys
+const whitesBelow = (midi) => Math.floor(midi / 12) * 7 + WHITE[midi % 12];
+
+/** Where a key is in the picture: [left, width] in the frame's pixels, or null if it isn't there. */
+export function keyIn(keyboard, midi) {
+  const black = (keyboard.black_keys || []).find((key) => key.midi === midi);
+  if (black) return [black.x - keyboard.black_width_px / 2, keyboard.black_width_px];
+  if (WHITE[midi % 12] === null || midi < keyboard.midi_low || midi > keyboard.midi_high) return null;
+  const edges = keyboard.white_edges || [], i = whitesBelow(midi) - whitesBelow(keyboard.midi_low);
+  return edges[i + 1] > edges[i] ? [edges[i], edges[i + 1] - edges[i]] : null;
+}
+
+/**
+ * The falling block of a note at a moment: { x, y, width, height } in the
+ * frame's pixels, or null while it can't be seen. It lands on the keys at
+ * note.start and has gone into them at note.end.
+ * @param speed  how fast the notes fall, in the frame's pixels a second
+ */
+export function blockOf(note, time, keyboard, speed) {
+  const key = keyIn(keyboard, note.midi);
+  const bottom = Math.min(keyboard.y_top - (note.start - time) * speed, keyboard.y_top);
+  const top = keyboard.y_top - (note.end - time) * speed;
+  return key && bottom > 0 && top < bottom ? { x: key[0], y: top, width: key[1], height: bottom - top } : null;
 }
