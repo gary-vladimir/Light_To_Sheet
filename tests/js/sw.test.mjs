@@ -111,10 +111,10 @@ test("the kept page shows when the server is slow, away, or only its platform an
   let shown = null;
   slow.answer.then((page) => { shown = page; });
   await settled();
-  mock.timers.tick(500);
+  mock.timers.tick(300);
   await settled();
   assert.equal(shown, null, "the server gets a moment");
-  mock.timers.tick(500);
+  mock.timers.tick(100);
   await settled();
   assert.match(await shown.text(), new RegExp(OURS));
   wake(html(OURS));
