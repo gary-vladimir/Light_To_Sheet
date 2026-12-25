@@ -85,14 +85,25 @@ test("the songs of the last visit are there before the server", async () => {
 
 test("songs that can't be fetched don't look like no songs", async () => {
   await firstVisit();
-  gate.fail(500, Infinity, { of: (path) => path === "/api/jobs", says: { error: "Something went wrong on the server." } });
+  const broken = () => gate.fail(500, Infinity, { of: (path) => path === "/api/jobs", says: { error: "Something went wrong on the server." } });
+  broken();
   await page.goto(gate.url);
   await until("library-note", "Something went wrong on the server.");
   assert.match(await page.eval(() => document.querySelector("#library").innerText), /^Your songs/);
   gate.awake();
-  await page.eval(async (address) => (await import(address)).refresh(), await page.module("library.js"));
+  const library = await page.module("library.js"), refresh = () => page.eval(async (address) => (await import(address)).refresh(), library);
+  await refresh();
   await page.waitFor(() => document.querySelector("#library-list li"));
   assert.doesNotMatch(await said("library-note"), /wrong/);
+  // If it goes wrong later on, the songs stay where they are, before and after.
+  await page.eval(() => { document.querySelector("#library-list li").same = true; });
+  broken();
+  await refresh();
+  await until("library-note", "Something went wrong on the server.");
+  gate.awake();
+  await refresh();
+  assert.doesNotMatch(await said("library-note"), /wrong/);
+  assert.ok(await page.eval(() => document.querySelector("#library-list li").same), "nothing has changed, so nothing is built anew");
 });
 
 test("a link to a song says that the song is being opened, and never shows the start screen", async () => {

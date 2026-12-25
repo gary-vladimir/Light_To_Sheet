@@ -49,7 +49,6 @@ export async function refresh() {
     // Without a word it would look as if there were no songs, or no new ones.
     [$("library-note").textContent] = explain(err);
     $("library").hidden = false;
-    shown = "";
     return;
   }
   if (mine !== turn) return;
@@ -62,11 +61,12 @@ export const titleOf = (id) => jobs.find((job) => job.job_id === id)?.title || "
 
 function show(answer) {
   const next = JSON.stringify(answer);
-  if (next === shown) { sayWhen(); return; }
-  shown = next;
-  jobs = answer.jobs;
-  dates.clear();
-  $("library-list").replaceChildren(...jobs.map(row));
+  if (next !== shown) {                  // what stays the same isn't taken away under somebody's finger
+    shown = next;
+    jobs = answer.jobs;
+    dates.clear();
+    $("library-list").replaceChildren(...jobs.map(row));
+  }
   sayWhen();
   $("library").hidden = !jobs.length;
   // Without cloud storage the songs live on the server's own disk: this
