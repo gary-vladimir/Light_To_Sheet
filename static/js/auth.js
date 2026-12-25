@@ -21,7 +21,7 @@ const HOME_SCREEN = "Google's window doesn't work in an app on the home screen. 
   + "To have it on the home screen, add it from there with “Open as Web App” switched off.";
 
 const ADVICE = {
-  "auth/popup-blocked": "Your browser blocked the window for it. Allow pop-ups for this page, then try again.",
+  "auth/popup-blocked": "Your browser blocked the window for it. Try again, or allow pop-ups for this page.",
   "auth/network-request-failed": "Check your connection and try again.",
 };
 

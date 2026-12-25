@@ -17,8 +17,11 @@ export class ApiError extends Error {
     this.status = status;
     this.type = (body && body.error_type) || "unknown";
     this.detail = (body && body.detail) || "";
+    this.wait = (body && body.wait) || 0;            // it was too soon: after so many seconds it works
   }
 }
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function authHeaders(extra = {}) {
   const headers = { ...extra };
@@ -161,7 +164,7 @@ export async function uploadFile(file, onProgress, signal, { patience = 30000 } 
         } else if (err.type === "network" && ++failures < 8) {
           broken = true;
           server.disconnected();
-          await new Promise((r) => setTimeout(r, 500 * (failures - 1)));      // it isn't the connection, it seems
+          await pause(500 * (failures - 1));         // from the second time on it isn't the connection, it seems
         } else {
           throw err;
         }
@@ -195,53 +198,88 @@ export const detectKeyboard = (uploadId, tilt) => json(`/api/uploads/${uploadId}
   body: JSON.stringify({ tilt }),
 });
 
+/**
+ * A name for long work, under which it can be asked for again. (Browsers have it
+ * on https and localhost only. Elsewhere the server finds a name, and what breaks
+ * off begins anew.)
+ */
+export const newWork = () => crypto.randomUUID?.();
+
 /** Fetch the video if it is a link, and find its keyboard. Resolves to the inspection. */
 export const inspect = (body, onEvent, signal) =>
-  follow("/api/inspect", body, onEvent, signal).then((event) => event.inspection);
-
-/** Transcribe a video. Resolves to the finished job. */
-export const transcribe = (body, onEvent, signal) =>
-  follow("/api/process", body, onEvent, signal).then((event) => event.job);
+  follow("/api/inspect", { work_id: newWork(), ...body }, onEvent, signal).then((event) => event.inspection);
 
 /**
- * Start long work and follow its progress. onEvent is called with every
- * event object; resolves with the one that says it is done.
+ * Transcribe a video. Resolves to the finished job, whose id is that of the work.
+ * again: this work was asked for before, and may be going on or done by now.
  */
-async function follow(path, body, onEvent, signal) {
-  const response = await request(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
-  if (!response.ok) {
-    let err = null;
-    try { err = await response.json(); } catch { /* ignore */ }
-    throw new ApiError(response.status, err);
-  }
+export const transcribe = (body, onEvent, signal, options) =>
+  follow("/api/process", body, onEvent, signal, options).then((event) => event.job);
 
+/**
+ * Have long work done and follow its progress. onEvent is called with every
+ * event object; resolves with the one that says it is done. The work goes on
+ * when the connection breaks. We ask for it again, as often as it takes, and
+ * hear what we have missed (app.py, "Long work, reported as it goes").
+ */
+async function follow(path, body, onEvent, signal, { again = false, patience = 30000 } = {}) {
+  let heard = again ? 0 : undefined;                 // events; undefined: it was never asked for
+  for (let begun = 0, vain = 0; ;) {
+    let trouble = new ApiError(0, { error: "The connection dropped before the video was finished. Try again.", error_type: "network" });
+    try {
+      const response = await request(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, after: heard }),
+        signal,
+      });
+      if (notOurs(response)) throw trouble;
+      if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
+      for await (const event of eventsOf(response, patience)) {
+        vain = 0;
+        if (event.event === "ping") continue;
+        if (event.event === "started") { heard = 0; begun++; }
+        heard++;
+        if (event.event === "error") throw new ApiError(200, event);
+        onEvent(event);
+        if (event.event === "done") return event;
+      }
+    } catch (err) {
+      if (err.wait) { await pause(err.wait * 1000); continue; }
+      if (err.type !== "network" && err.status !== 503) throw err;
+      trouble = err;
+    }
+    // Not for ever: the server may answer everything but this, or break down over this very video.
+    if (++vain > 8 || begun > 2) throw trouble;
+    heard ??= 0;
+    server.disconnected();
+    await pause(500 * (vain - 1));
+  }
+}
+
+/**
+ * The events of a stream of JSON lines. It ends with the stream, also when the
+ * connection breaks. The server says something every ten seconds at least, so
+ * one in which nothing moves for much longer is dead as well.
+ */
+async function* eventsOf(response, patience) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
-  let finished = null;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (value) buffer += decoder.decode(value, { stream: true });
-    let newline;
-    while ((newline = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, newline).trim();
-      buffer = buffer.slice(newline + 1);
-      if (!line) continue;
-      let event;
-      try { event = JSON.parse(line); } catch { continue; }
-      if (event.event === "error") throw new ApiError(200, event);
-      if (event.event === "done") finished = event;
-      onEvent(event);
+  let buffer = "", watch;
+  try {
+    for (;;) {
+      const silence = new Promise((r) => { watch = setTimeout(() => r({ done: true }), patience); });
+      const { value, done } = await Promise.race([reader.read(), silence]);
+      clearTimeout(watch);
+      if (done) return;
+      const lines = (buffer + decoder.decode(value, { stream: true })).split("\n");
+      buffer = lines.pop();
+      for (const line of lines) if (line.trim()) yield JSON.parse(line);
     }
-    if (done) break;
+  } catch (err) {
+    if (err.name === "AbortError") throw err;        // called off
+  } finally {
+    clearTimeout(watch);
+    reader.cancel().catch(() => {});
   }
-  if (!finished) {
-    throw new ApiError(0, { error: "The connection dropped before the video was finished. Try again.", error_type: "network" });
-  }
-  return finished;
 }

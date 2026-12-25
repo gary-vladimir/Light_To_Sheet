@@ -8,7 +8,7 @@
 //   gate.sleep(7000);                  // the next request wakes the app up; all wait until it is there
 //   gate.sleep();                      // the same, until gate.awake()
 //   gate.fail(503, 4);                 // the next four requests are answered by the platform
-//   gate.fail(503, 4, { says: {…} });  // … or by the app, whose errors are JSON
+//   gate.fail(503, 4, { says: {…} });  // … or by the app, whose errors are JSON (a list: one after the other)
 //   gate.away();                       // no connection at all
 //   gate.cut("/api/process", 2000);    // … from the moment on that this many bytes of a request have passed
 //   gate.awake();                      // back to normal
@@ -50,8 +50,9 @@ export async function openGate(target) {
       }
       if (failures > 0) {
         failures--;
-        answer.writeHead(status, { "Content-Type": words ? "application/json" : "text/html; charset=UTF-8" });
-        answer.end(words ? JSON.stringify(words) : PLATFORM(status));
+        const now = Array.isArray(words) ? words.shift() : words;
+        answer.writeHead(status, { "Content-Type": now ? "application/json" : "text/html; charset=UTF-8" });
+        answer.end(now ? JSON.stringify(now) : PLATFORM(status));
         return;
       }
     }
