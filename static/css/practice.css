@@ -40,6 +40,7 @@
 @media (max-width: 900px) {
   .practising .studio-head { order: -2; }
   .practising .practice-bar { order: -1; border-top: 0; border-bottom: 1px solid var(--line); }
+  #practice-say { flex-basis: auto; }                  /* what doesn't fit beside a long sentence goes below it */
   .practising .benches { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); border-top: 0; }
   .practising .sheet-pane { grid-area: 1 / 1; }
   .practising .roll-pane { grid-area: 2 / 1; height: clamp(170px, 40dvh, 440px); }
@@ -65,6 +66,7 @@
   .practising .transport-extras { grid-row: 2; }
   .practising :is(.sheet-pane, .practice-news, .roll-pane) { grid-column: 1 / -1; align-self: stretch; height: auto; }
   .practising .sheet-pane { grid-row: 3; }
+  #practice-say { flex-basis: 12em; }
   .practice-news { grid-row: 4; padding: 0 var(--edge-r) 0 var(--edge-l); background: var(--night-2); font-size: 14px; }
   .practising .roll-pane { grid-row: 5; }
   .practising .overview { height: 44px; }
