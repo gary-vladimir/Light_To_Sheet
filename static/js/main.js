@@ -23,6 +23,7 @@ import "./corrections.js";
 import "./layout.js";
 import "./editor.js";
 import "./doubts.js";
+import "./scorefix.js";
 import "./fingering.js";
 import "./stand.js";
 import { keepVideo } from "./original.js";

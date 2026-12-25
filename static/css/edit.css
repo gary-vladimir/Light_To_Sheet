@@ -30,6 +30,8 @@
 @container (max-width: 450px) { .roll-bar .fixes-steps:not(:has([aria-disabled="false"])) { display: none; } }
 /* Where only the score shows. */
 .fix-bar:has(> .roll-line) > .fix-lead { display: none; }                /* the line says so, too */
+.fix-offer { flex: 1 1 0; }
+.fix-offer:not([hidden]) ~ .fix-lead, .fix-offer:not([hidden]) ~ .roll-line { display: none; }
 .fix-bar .fixes-panel { left: auto; right: -4px; }
 @container (max-width: 660px) { .sheet-bar .fixes { display: none; } }    /* beside the button that corrects the arrows will do, */
 @container (max-width: 520px) { .sheet-bar .fixes-steps [aria-disabled="true"] { display: none; } }       /* and those that can be pressed */

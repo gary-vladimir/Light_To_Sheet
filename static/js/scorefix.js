@@ -2,11 +2,13 @@
 // note. The menu is the one of the piano roll (notemenu.js), and so are the keys.
 // What was changed shows at once, by its colour; the score itself is engraved again a
 // moment later, so several notes can be corrected in a row and the page is redrawn
-// once for all of them. The menu stays where it is meanwhile.
+// once for all of them. The menu stays where it is meanwhile. A note that is missing
+// is put in on the piano roll, where the video shows it: the score leads there.
 
 import { $, press } from "./util.js";
 import { offLine } from "./card.js";
 import { noteOf, now, onCorrected } from "./corrections.js";
+import { isAdding, setAdding } from "./editor.js";
 import { copyOf, difference } from "./edits.js";
 import { escapeFrom, shortcut } from "./keys.js";
 import { addPane, closeMenu, followMenu, letGo, menuOpen, openMenu, paneReady, pick, pickNext, picked, sound } from "./notemenu.js";
@@ -45,7 +47,10 @@ const pane = {
   el: $("sheet-pane"),
   visible: () => wrap.clientWidth > 0,
   ready: () => fixing && pane.visible(),
-  select: (id) => sheet.setPicked(id),
+  select(id) {
+    sheet.setPicked(id);
+    if (id != null) offerToAdd(false);
+  },
   showsRemoved: () => false,           // only until the score is engraved without it
   notes: () => firstOnes(sheet.bars.flatMap((bar) => (bar ? bar.heads : [])))
     .map((head) => ({ id: head.id, midi: head.midi, when: sheet.timeOf(head), gone: Boolean(noteOf(head.id).removed) })),
@@ -90,7 +95,11 @@ let last = null;                       // the last tap on heads: { x, y, turn }
 sheet.on.pick = (heads, { x, y }) => {
   if (!fixing) return false;           // not correcting: a click jumps there
   const known = firstOnes(heads), was = picked();
-  if (!known.length) { letGo(); return false; }
+  if (!known.length) {                 // perhaps there should be one: a jump, and an offer
+    letGo();
+    offerToAdd(true);
+    return false;
+  }
   // The heads of a chord lie close together under a finger. Whoever taps once more where one is picked means the next.
   const again = last && Math.hypot(x - last.x, y - last.y) < SAME;
   last = { x, y, turn: again ? last.turn + 1 : was && known.length > 1 && known[0].id === was.id ? 1 : 0 };
@@ -106,6 +115,19 @@ sheet.on.pick = (heads, { x, y }) => {
   if (!note.removed) sound(note.midi);
   return true;
 };
+
+const offerToAdd = (on) => { $("fix-offer").hidden = !on; };
+let away = false;                      // gone to the piano roll to add one, and to go on here afterwards
+$("fix-add").addEventListener("click", () => {
+  offerToAdd(false);
+  away = true;
+  setAdding(true);
+});
+on("frame", () => {
+  if (!away || isAdding()) return;
+  away = false;
+  if (pane.visible()) setFixing(true);
+});
 
 // The name of the note under the pointer.
 sheet.on.hover = (head) => {
@@ -157,6 +179,7 @@ function setFixing(active, { byKey = false } = {}) {
   $("fix-lead").textContent = byKey ? "Press . for the next note, Enter to change it" : `${press()} a note to correct it`;
   paper.classList.toggle("fixing", active);
   last = null;
+  offerToAdd(false);
   if (!active) letGo();
   mark();
   hideTip();
@@ -176,4 +199,8 @@ for (const [key, direction] of [[",", -1], [".", 1]]) {
 }
 on("frame", () => { if (fixing && !pane.visible()) setFixing(false); });
 on("open", () => setFixing(false));
-on("leave", () => { setFixing(false); hideTip(); });
+on("leave", () => {
+  away = false;
+  setFixing(false);
+  hideTip();
+});
