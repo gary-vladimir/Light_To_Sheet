@@ -169,8 +169,9 @@ test("signing out clears the screen, whatever was on it", async () => {
   }, await page.module("corrections.js"), await page.module("edits.js"));
   await cleared("grace");
   assert.deepEqual(gate.took("PATCH"), [], "nothing of the one goes out in the name of the other");
-  assert.ok(await page.eval((name) => localStorage.getItem(name), `video2notes.corrections.${SONG_ID}`), "it waits until she is back");
-  await page.eval((name) => localStorage.removeItem(name), `video2notes.corrections.${SONG_ID}`);
+  const waiting = await page.eval((name) => Object.keys(localStorage).filter((key) => key.startsWith(name)), `video2notes.corrections.${SONG_ID}.`);
+  assert.equal(waiting.length, 1, "it waits until she is back");
+  await page.eval((name) => localStorage.removeItem(name), waiting[0]);
 
   await begin();
   await page.upload("#file-input", [new URL("../../static/sample/ode-to-joy.mp4", import.meta.url).pathname]);
