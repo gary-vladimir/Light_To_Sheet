@@ -183,6 +183,13 @@ button { cursor: pointer; }
   margin: 0 auto;
   padding: clamp(20px, 6vh, 64px) clamp(18px, 4vw, 28px) calc(46vh + 24px);
 }
+/* Notes fall behind these screens. Words without a box have a ground of their own, out of which the notes come softly. */
+.lede, .fineprint, .library, .steps, .working > .link-btn, :is(.start, .working) > .waiting:not(:empty) {
+  --ground: color-mix(in oklab, var(--night) 82%, transparent);
+  background-color: var(--ground);
+  box-shadow: 0 8px 10px -2px var(--ground);
+  backdrop-filter: blur(8px);
+}
 .headline {
   font-family: var(--display);
   font-weight: 480;
@@ -253,19 +260,17 @@ button { cursor: pointer; }
 .message p { margin: 0; }
 .message-title { font-weight: 600; }
 .message-body { color: var(--ink-soft); }
-.fineprint { margin: 14px 4px 0; color: var(--ink-faint); font-size: 14px; }
+.fineprint { width: fit-content; margin: 0; padding: 14px 6px 10px; color: var(--ink-faint); font-size: 14px; }
 
 /* ---------- library ---------- */
-.library { margin-top: 44px; }
-.library-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.library { padding-top: 20px; }
+.library-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 6px 6px 8px; }
 .library h2 { font-family: var(--display); font-weight: 480; font-size: 1.35rem; letter-spacing: -0.01em; margin: 0; }
 .library-note { margin: 0; color: var(--ink-faint); font-size: 13px; }
 .library-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .library-list li {
   display: flex; align-items: center; gap: 12px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in oklab, var(--night) 82%, transparent);
-  backdrop-filter: blur(8px);
 }
 .song-open {
   flex: 1; min-width: 0;
@@ -285,7 +290,7 @@ button { cursor: pointer; }
   content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 11px 0 4px; border-radius: 50%;
   background: currentColor; animation: pulse 1.6s ease-in-out infinite;
 }
-.start > .waiting:not(:empty) { margin-top: 44px; }
+.start > .waiting:not(:empty) { width: fit-content; padding: 26px 6px 6px; }
 /* Once the songs are there, it is said beside their title. */
 .library:not([hidden]) ~ .waiting { display: none; }
 .library-note.waiting:not(:empty) + .library-note { display: none; }
