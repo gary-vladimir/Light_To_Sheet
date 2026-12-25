@@ -8,11 +8,12 @@ import subprocess
 import sys
 import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 
 from src import MAX_UPLOAD_BYTES, video, video_downloader
-from src.errors import DownloadFailedError, VideoError
+from src.errors import DownloadFailedError, NotPianoError, VideoError
 from src.turns import Turns
 from src.video import VideoInfo
 
@@ -168,6 +169,18 @@ def test_the_same_goes_for_fetching_without_a_proxy(tmp_path, monkeypatch, size,
 def test_what_is_no_link_to_a_video_is_refused(tmp_path):
     with pytest.raises(DownloadFailedError):
         video_downloader.download_youtube_video("https://example.com/watch?v=abcdefghijk", str(tmp_path))
+
+
+@pytest.mark.parametrize("error, says, code", [
+    (VideoError("That video is larger than 500 MB."), "error: That video is larger than 500 MB.", 1),
+    (DownloadFailedError("no answer"), "error: couldn't download the video (no answer).", 2),
+    (NotPianoError(), "error: that doesn't look like a piano video.", 2)])
+def test_the_command_line_says_what_is_wrong_with_a_link(monkeypatch, capsys, error, says, code):
+    from main import main
+
+    monkeypatch.setattr(video_downloader, "download_youtube_video", Mock(side_effect=error))
+    assert main(["https://youtu.be/abcdefghijk", "-q"]) == code
+    assert capsys.readouterr().err.strip() == says
 
 
 # ---------------------------------------------------------------------------
