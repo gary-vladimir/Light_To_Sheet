@@ -162,7 +162,8 @@ export class RollView {
    */
   reveal(note, centre = false) {
     const g = this.geometry(), [left, width] = g.blockX(note.midi), floor = g.laneH - this.covered;
-    const away = centre || g.yOf(note.start) < 12 || g.yOf(note.end) > floor - 6 || (this.covered > 0 && g.yOf(note.start) > floor);
+    // Above what lies over the lanes there has to be room to take the note by its lower end.
+    const away = centre || g.yOf(note.start) < 12 || g.yOf(note.end) > floor - 6 || (this.covered > 0 && g.yOf(note.start) > floor - 30);
     const aside = Boolean(this.view) && (centre || left < 0 || left + width > g.w);
     if (aside) {
       this.view.from = whiteIndex(note.midi) + 0.5 - this.view.span / 2;
