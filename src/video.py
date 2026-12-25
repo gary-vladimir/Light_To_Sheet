@@ -18,15 +18,14 @@ import json
 import math
 import subprocess
 from dataclasses import dataclass
+
 import numpy as np
+
+from .errors import VideoError
 
 # Frames are analysed at this width at most. Synthesia-style videos carry no
 # useful detail beyond it, and 4K sources would only cost decode time.
 MAX_ANALYSIS_WIDTH = 1280
-
-
-class VideoError(RuntimeError):
-    """The file could not be read as a video."""
 
 
 @dataclass(frozen=True)
@@ -67,6 +66,12 @@ def _ratio(text: str | None) -> float:
         return float(text)
     except ValueError:
         return 0.0
+
+
+def check_ffmpeg() -> None:
+    """See that both programs are there and run. The first run of each is slow: its libraries are large."""
+    for program in ("ffprobe", "ffmpeg"):
+        subprocess.run([program, "-version"], stdout=subprocess.DEVNULL, check=True)
 
 
 def probe(path: str) -> VideoInfo:

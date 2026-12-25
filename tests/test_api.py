@@ -289,7 +289,7 @@ def test_work_stops_when_nobody_is_listening(client, monkeypatch):
             seen.append(type(e).__name__)
             raise
 
-    monkeypatch.setattr(web, "transcribe", endless)
+    monkeypatch.setattr(web.pipeline, "transcribe", endless)
     data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
     upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(data)}).get_json()
     client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=data)
@@ -321,7 +321,8 @@ def signed_in(client, monkeypatch):
 
     monkeypatch.setattr(web, "AUTH_ENABLED", True)
     monkeypatch.setattr(web, "DEBUG", False)
-    monkeypatch.setattr(web.firebase_auth, "verify_id_token", verify)
+    monkeypatch.setattr(web, "page", web.Page(web.page_settings(auth=True)))
+    monkeypatch.setattr(web.signin, "check", verify)
     monkeypatch.setattr(web, "_last_request", {})
     return client
 
@@ -390,7 +391,7 @@ def test_one_person_cannot_add_to_anothers_upload(signed_in):
 def test_videos_cannot_be_sent_back_to_back(signed_in, monkeypatch):
     import app as web
 
-    monkeypatch.setattr(web, "transcribe", lambda *a, **k: (_ for _ in ()).throw(web.TranscriptionError("x")))
+    monkeypatch.setattr(web.pipeline, "transcribe", lambda *a, **k: (_ for _ in ()).throw(web.TranscriptionError("x")))
     data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
     def send(name):
