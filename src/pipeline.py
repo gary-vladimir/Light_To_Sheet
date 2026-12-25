@@ -85,7 +85,7 @@ class Settings:
     transpose: int = 0                       # semitones (wrong-octave fix: ±12)
     split_point: int | None = None           # MIDI note: below = left hand
     chord_names: bool = True                 # write chord names above the staff
-    fingering: bool = False                  # write a finger number at every note
+    fingering: bool = False                  # work out which finger plays which note
     dynamics: bool = False                   # write how loud, and where the pedal goes down
 
     @classmethod
