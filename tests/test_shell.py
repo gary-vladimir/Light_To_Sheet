@@ -8,12 +8,13 @@ import os
 import re
 import shutil
 import struct
+from types import SimpleNamespace
 
 import pytest
 
 os.environ["DEBUG"] = "1"           # no sign-in, local library
 
-from src.page import ROOT, STAMP, Page, stamp  # noqa: E402
+from src.page import ROOT, STAMP, Page, page_settings, stamp  # noqa: E402
 
 SETTINGS = {"auth": True, "max_upload_bytes": 1000, "chunk_bytes": 10, "max_minutes": 30}
 
@@ -64,6 +65,20 @@ def test_modules_and_stylesheets_find_each_other_relatively():
                 text = f.read()
             # (The sample video is only fetched on request and works with any version.)
             assert not re.search(r"""["'(]/static/(?!sample/)""", text), name
+
+
+def test_nothing_is_left_to_be_fetched_later():
+    """A tab may stay open for longer than its version is on the server, so the page starts with everything it needs.
+
+    (A worker is a file of its own that is fetched when it starts. It is kept
+    like the others, and whoever starts one has to get by without it anyway.)
+    """
+    for folder in ("js", "css"):
+        for name in os.listdir(os.path.join(ROOT, "static", folder)):
+            with open(os.path.join(ROOT, "static", folder, name), encoding="utf-8") as f:
+                text = f.read()
+            assert not re.search(r"""\bimport\(\s*["'`]\.""", text), f"{name}: import it at the top"
+            assert not re.search(r"""\burl\(\s*["']?(?!data:|#)""", text), f"{name}: put the picture into the page or the stylesheet"
 
 
 def test_the_files_of_another_version_are_gone_rather_than_mixed_in(client):
@@ -164,7 +179,10 @@ def test_a_new_version_of_the_page_is_a_new_worker(root):
 def test_the_worker_can_be_called_back(client, monkeypatch):
     import app as web
 
-    monkeypatch.setattr(web, "page", Page({**SETTINGS, "worker": "off"}))
+    assert page_settings()["worker"] == "on"
+    assert page_settings(auth=False)["worker"] == "ask", "not while developing, unless asked for"
+    monkeypatch.setenv("SERVICE_WORKER", "off")
+    monkeypatch.setattr(web, "page", Page(page_settings()))
     script = client.get("/sw.js").get_data(as_text=True)
     assert "unregister()" in script and "respondWith" not in script
 
@@ -209,6 +227,13 @@ def test_the_page_knows_the_settings_without_asking(client):
     assert "</script><b>" not in tricky
 
 
+def test_the_page_names_the_limits_there_are(client):
+    """It says so in plain text, so that nothing has to be filled in, and nothing moves, once the page is showing."""
+    limits = page_settings()
+    html = client.get("/").get_data(as_text=True)
+    assert f"up to {limits['max_minutes']} minutes and {limits['max_upload_bytes'] // 1024 // 1024} MB" in html
+
+
 def test_modules_are_announced_so_that_they_load_side_by_side(client):
     html = client.get("/").get_data(as_text=True)
     announced = re.findall(r'<link rel="modulepreload" href="/static/\w+/js/([\w-]+\.js)">', html)
@@ -234,3 +259,63 @@ def test_texts_travel_compressed_when_the_browser_takes_it(client):
         assert client.get(address, headers={"Accept-Encoding": "gzip", "If-None-Match": packed.headers["ETag"]}).status_code == 304
     refused = client.get("/", headers={"Accept-Encoding": "gzip;q=0"})
     assert "Content-Encoding" not in refused.headers
+
+
+def test_songs_travel_compressed_too(client, monkeypatch):
+    import app as web
+
+    score = b"<note/>" * 1000
+    store = SimpleNamespace(get=lambda *_: {"title": "Song"}, read=lambda *_: score)
+    monkeypatch.setattr(web.storage, "get_store", lambda: store)
+    song = "/api/jobs/12345678-1234-4123-8123-123456789abc/files/"
+    assert client.get(f"{song}sheet.musicxml").data == score
+    packed = client.get(f"{song}sheet.musicxml", headers={"Accept-Encoding": "gzip"})
+    assert packed.headers["Content-Encoding"] == "gzip" and packed.headers["Vary"] == "Accept-Encoding"
+    assert gzip.decompress(packed.data) == score and int(packed.headers["Content-Length"]) == len(packed.data) < 200
+    # A picture is as small as it gets already.
+    assert "Content-Encoding" not in client.get(f"{song}roll.jpg", headers={"Accept-Encoding": "gzip"}).headers
+
+
+# ---------------------------------------------------------------------------
+# What the page makes of answers under /api/
+# ---------------------------------------------------------------------------
+
+def test_answers_are_never_stored_unless_they_say_so(client):
+    assert client.get("/api/config").headers["Cache-Control"] == "no-store"
+    assert client.get("/api/nothing").headers["Cache-Control"] == "no-store"
+
+
+def test_our_own_errors_are_json(client, monkeypatch):
+    """The page repeats a request that was answered with a web page: that is Google, while our server isn't there."""
+    import app as web
+
+    def broken():
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(web.storage, "get_store", broken)
+    answer = client.get("/api/jobs")
+    assert answer.status_code == 500 and answer.get_json()["error"]
+
+
+# ---------------------------------------------------------------------------
+# The same page from the edge
+# ---------------------------------------------------------------------------
+
+def test_the_edge_gives_out_what_the_app_does(client, monkeypatch, tmp_path):
+    """Files, texts and headers alike, so it makes no difference to a browser who answers."""
+    import app as web
+    from edge.build import build
+
+    version = build(str(tmp_path)).version
+    monkeypatch.setattr(web, "page", Page(page_settings(), watch=True))
+    monkeypatch.setattr(web.page, "watch", False)
+    page = client.get("/")
+    for address in ("/", "/sw.js", "/robots.txt", "/static/js/main.js", *_addresses(page.get_data(as_text=True))):
+        copy = tmp_path / (address.lstrip("/") or "index.html")
+        assert copy.read_bytes() == client.get(address).data, address
+
+    rules = (tmp_path / "_headers").read_text()
+    for name in ("X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy"):
+        assert f"  {name}: {page.headers[name]}\n" in rules
+    kept = client.get(f"/static/{version}/js/main.js").headers["Cache-Control"]
+    assert f"/static/{version}/*\n  Cache-Control: {kept}\n" in rules

@@ -12,7 +12,13 @@
   <meta name="description" content="Turn a Synthesia-style piano video into sheet music, MIDI and a piano roll you can play back. Paste a YouTube link or upload a file.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">
+  <link id="fonts" rel="stylesheet" media="print" onload="this.media = 'all'"
+        href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap">
+  <script>
+    // A first visit doesn't wait for Google's fonts, the page shows without them until
+    // they arrive. Later they are in the browser already, and the page starts with them.
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) document.getElementById("fonts").media = "all";
+  </script>
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/edit.css">
   <link rel="stylesheet" href="/static/css/stand.css">
@@ -89,18 +95,36 @@
     </div>
 
     <p class="fineprint">
-      <span id="fineprint">Works with any video that shows notes falling onto a piano keyboard.</span>
+      Works with any video that shows notes falling onto a piano keyboard, up to 30 minutes and 500 MB.
       No video to hand? <button type="button" class="link-btn" id="try-sample">Try it with a sample</button>
     </p>
 
     <section class="library" id="library" hidden aria-labelledby="library-title">
       <div class="library-head">
         <h2 id="library-title">Your songs</h2>
+        <p class="library-note waiting" id="songs-waiting" data-news="songs" role="status"></p>
         <p class="library-note" id="library-note"></p>
       </div>
       <ul class="library-list" id="library-list"></ul>
     </section>
+    <!-- What keeps people waiting (shell.js): in the library's place, while there is none. -->
+    <p class="waiting" id="start-waiting" data-news="start" role="status"></p>
   </main>
+
+  <!-- ===================== A song on its way ===================== -->
+  <main class="working" id="scene-opening" hidden>
+    <h1 class="headline" id="opening-title">Opening your song</h1>
+    <p class="waiting" id="opening-waiting" data-news="going" role="status"></p>
+    <button type="button" class="link-btn" id="opening-back">Back to the start</button>
+  </main>
+  <script>
+    // A link to a song: the start screen isn't what was asked for, so it doesn't show first.
+    if (/^#[0-9a-f-]{36}$/i.test(location.hash)) {
+      document.getElementById("app").dataset.scene = "opening";
+      document.getElementById("scene-idle").hidden = true;
+      document.getElementById("scene-opening").hidden = false;
+    }
+  </script>
 
   <!-- ===================== Check the keyboard ===================== -->
   <main class="align" id="scene-align" hidden>
@@ -181,6 +205,7 @@
     <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter">
       <div class="meter-fill" id="meter-fill"></div>
     </div>
+    <p class="waiting" id="work-waiting" data-news="going" role="status"></p>
     <button type="button" class="link-btn" id="cancel">Cancel</button>
   </main>
 
@@ -422,6 +447,7 @@
         </label>
       </div>
     </footer>
+    <p class="waiting" id="studio-waiting" data-news="going" role="status"></p>
   </main>
 
   <!-- The name of the note under the pointer, in the roll or the score. -->
@@ -445,6 +471,20 @@
   </dialog>
 </div>
 
-<script type="module" src="/static/js/main.js"></script>
+<script>
+  // Some of the page's files didn't arrive: the connection broke off, or a new version
+  // came out this very moment and took the old files' place. Starting over helps, once.
+  function startOver() {
+    try {
+      const last = Number(sessionStorage.getItem("started over") || 0);
+      sessionStorage.setItem("started over", String(Date.now()));
+      if (Date.now() - last > 60000) { location.reload(); return; }
+    } catch { /* nothing can be kept here, so it can't be told how often this happened */ }
+    document.getElementById("start-error-title").textContent = "This page didn't load completely.";
+    document.getElementById("start-error-body").textContent = "Check your connection and reload the page.";
+    document.getElementById("start-error").hidden = false;
+  }
+</script>
+<script type="module" src="/static/js/main.js" onerror="startOver()"></script>
 </body>
 </html>
