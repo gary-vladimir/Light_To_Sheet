@@ -17,11 +17,13 @@ See DOWNLOAD_PROXY_SETUP.md for production proxy setup.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from urllib.parse import urlparse, parse_qs, unquote
 
 import requests
 
-from .errors import DownloadFailedError, NotPianoError
+from . import MAX_UPLOAD_BYTES
+from .errors import DownloadFailedError, NotPianoError, VideoError
 from .later import Later
 
 yt_dlp = Later("yt_dlp")            # hundreds of files, and not needed when there is a proxy
@@ -48,12 +50,18 @@ def prepare() -> None:
         yt_dlp.load()
 
 
-def download_youtube_video(url: str, job_dir: str) -> tuple[str, str, str]:
+def download_youtube_video(
+    url: str, job_dir: str, arriving: Callable[[int, int], None] = lambda got, size: None,
+) -> tuple[str, str, str]:
     """Download a YouTube video and return ``(file_path, title, video_id)``.
 
     Uses the download proxy in production, yt-dlp directly in local dev.
     The video is downloaded into job_dir so it's cleaned up with the job.
     Title is an empty string if it couldn't be determined.
+
+    ``arriving(got, size)`` is called again and again with the bytes that have
+    come and those there are in all (0: not known). What it raises ends the
+    download. A video may be as large as an upload.
     """
     video_id = _extract_video_id(url)
     if not video_id:
@@ -61,17 +69,23 @@ def download_youtube_video(url: str, job_dir: str) -> tuple[str, str, str]:
 
     output_path = os.path.join(job_dir, "downloaded.mp4")
 
+    def came(got: int, size: int) -> None:
+        if max(got, size) > MAX_UPLOAD_BYTES:
+            raise VideoError(f"That video is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. "
+                             "Download it yourself, cut out the part you need, and upload that.")
+        arriving(got, size)
+
     if _PROXY_URL:
-        title = _download_via_proxy(url, output_path)
+        title = _download_via_proxy(url, output_path, came)
     else:
-        title = _download_via_ytdlp(url, output_path)
+        title = _download_via_ytdlp(url, output_path, came)
 
     return output_path, title, video_id
 
 
 # --- Strategy 1: Download Proxy (production) ---
 
-def _download_via_proxy(url: str, output_path: str) -> str:
+def _download_via_proxy(url: str, output_path: str, came: Callable[[int, int], None]) -> str:
     """Call the home download proxy to fetch the video (with retry).
 
     Returns the video title if the proxy provided one via the X-Video-Title
@@ -128,8 +142,12 @@ def _download_via_proxy(url: str, output_path: str) -> str:
 
     # Stream response body to disk
     try:
-        with open(output_path, "wb") as f:
+        size, got = int(resp.headers.get("Content-Length") or 0), 0
+        with resp, open(output_path, "wb") as f:
+            came(0, size)
             for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                got += len(chunk)
+                came(got, size)
                 f.write(chunk)
     except requests.RequestException as e:
         if os.path.exists(output_path):
@@ -149,12 +167,20 @@ def _download_via_proxy(url: str, output_path: str) -> str:
 
 # --- Strategy 2: yt-dlp direct (local dev) ---
 
-def _download_via_ytdlp(url: str, output_path: str) -> str:
+def _download_via_ytdlp(url: str, output_path: str, came: Callable[[int, int], None]) -> str:
     """Download directly with yt-dlp (works from residential IPs).
 
     Returns the video title if yt-dlp provided one, else empty string.
     """
     print(f"[yt-dlp] Downloading: {url}")
+    trouble: list[Exception] = []
+
+    def hook(news: dict) -> None:
+        try:                                    # picture and sound come one after the other
+            came(news.get("downloaded_bytes") or 0, news.get("total_bytes") or 0)
+        except Exception as e:
+            trouble.append(e)                   # yt-dlp would make an error of its own of it
+            raise
 
     ydl_opts = {
         "format": YTDLP_FORMAT,
@@ -163,12 +189,15 @@ def _download_via_ytdlp(url: str, output_path: str) -> str:
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
+        "progress_hooks": [hook],
     }
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
     except Exception as e:
+        if trouble:
+            raise trouble[0]
         raise DownloadFailedError(f"yt-dlp could not download the video: {e}") from e
 
     if not os.path.exists(output_path):

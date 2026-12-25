@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import tracemalloc
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from src import pipeline
+from src import edges, pipeline
 from src.edges import measure_look_offset
 from src.keyboard import Alignment, layout_from_alignment
 from src.notes import detect_notes
@@ -163,6 +166,33 @@ def test_smoke_does_not_upset_the_measured_speed():
             _smoke(look, 55 + 2 * i, 0.5 * i + later, 0.5 * i + 1.5 + later, light=250)
     offset, strength = measure_look_offset(roll)
     assert abs(offset) < 0.5 and strength > 0.5
+
+
+def test_a_long_roll_is_read_piece_by_piece_with_the_same_result(monkeypatch):
+    def everything():
+        roll = _paint(COMPANY + [TruthNote(62, 3.0, 3.5), TruthNote(65, 2.8, 4.1), TruthNote(65, 4.1, 4.4)])
+        for look, later in ((roll.activity, 0.0), (roll.confirm, 0.4)):
+            _smoke(look, 60.5, 1.0 + later, 3.2 + later)
+            _smoke(look, 66, 3.5 + later, 4.6 + later)
+        return measure_look_offset(roll), _read(roll)
+
+    in_one_go = everything()
+    assert in_one_go[1][1] or any(n.unsure for n in in_one_go[1][0])        # it isn't all easy
+    for rows in (7, 100, 333):
+        monkeypatch.setattr(edges, "_CHUNK", rows)
+        assert everything() == in_one_go
+
+
+@pytest.mark.parametrize("step", [measure_look_offset, lambda roll: edges.follow(roll, roll.activity)])
+def test_looking_for_edges_takes_less_memory_than_the_roll_itself(step):
+    """That of a long video has hundreds of megabytes, and the server has only two gigabytes for everything."""
+    short = _paint(COMPANY)
+    roll = replace(short, **{name: np.concatenate([getattr(short, name)] * 120) for name in ("rgb", "activity", "confirm")})
+    tracemalloc.start()
+    step(roll)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert most < 0.8 * (roll.rgb.nbytes + roll.activity.nbytes + roll.confirm.nbytes)
 
 
 # ---------------------------------------------------------------------------
