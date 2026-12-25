@@ -770,6 +770,16 @@ def test_when_there_is_no_room_people_are_told_to_come_back(client):
     assert _announce(client, 200).status_code == 200
 
 
+def test_a_video_on_a_slow_line_is_not_left_behind(client):
+    """One piece of it may take minutes."""
+    import app as web
+
+    upload_id = _announce(client, 400).get_json()["upload_id"]
+    _put_slowly(client, f"/api/uploads/{upload_id}?offset=0", b"1234", lambda: _forget(web, upload_id, 3), b"567")
+    assert _announce(client, 300).get_json()["error_type"] == "busy"
+    assert client.get(f"/api/uploads/{upload_id}").get_json() == {"received": 7}
+
+
 def test_a_video_that_is_being_read_stays_however_long_it_takes(client, reading):
     """The server stands still while a phone is locked, and then hours have gone by."""
     _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)

@@ -530,6 +530,7 @@ def api_upload_chunk(user, upload_id: str):
                 raise ValueError("More data was sent than announced.")
             with open(os.path.join(_upload_dir(upload_id), "video"), "ab") as f:
                 f.write(data)
+            _still_needed(upload_id)                # on a slow line a chunk may take minutes
         offset += len(data)
         if not data:
             return jsonify({"received": offset, "complete": offset == meta["size"]})
