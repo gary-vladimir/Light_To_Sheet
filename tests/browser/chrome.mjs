@@ -341,3 +341,9 @@ export async function openSong(page, base, id, { score = true } = {}) {
     await page.sleep(80);
   }
 }
+
+/** Wait for a drawing of the score that is as wide as the paper is now. */
+export const engraved = (page) => page.waitFor(() => {
+  const { drawing } = window.video2notes.sheet, spare = drawing && document.querySelector("#osmd").clientWidth - drawing.width;
+  return drawing && spare >= 0 && spare < 12 && document.querySelector("#paper-status").hidden;
+}, { timeout: 40000 });

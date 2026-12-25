@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { launch, openSong } from "./chrome.mjs";
+import { engraved, launch, openSong } from "./chrome.mjs";
 
 const { BASE_URL, SONG_ID } = process.env;
 const folder = mkdtempSync(join(tmpdir(), "v2n-print-"));
@@ -21,11 +21,6 @@ async function open(size) {
 }
 const ready = () => page.waitFor(() => window.video2notes?.sheet.measureTimes.length && document.querySelector("#scene-studio:not([hidden])"));
 const again = async () => { await page.reload(); await ready(); };
-/** Wait for a score that fits the paper as it is now. */
-const engraved = () => page.waitFor(() => {
-  const { drawing } = window.video2notes.sheet, spare = drawing && document.querySelector("#osmd").clientWidth - drawing.width;
-  return drawing && spare >= 0 && spare < 12 && document.querySelector("#paper-status").hidden;
-}, { timeout: 40000 });
 
 /** Which panes can be seen. */
 const showing = () => page.eval(() => ["roll", "sheet"].filter((name) => document.querySelector(`#${name}-pane`).offsetWidth).join(" and "));
@@ -100,7 +95,7 @@ describe("on a desk", () => {
     });
     for (const view of ["both", "sheet", "roll", "both", "sheet", "both"]) {
       await page.click(`#tab-${view}`);
-      if (view !== "roll") await engraved();
+      if (view !== "roll") await engraved(page);
     }
     await page.click("#notation-more");
     await page.click("#notation-more");
@@ -309,7 +304,7 @@ describe("on a phone", () => {
       await page.eval(() => document.querySelector("#heads-up-done").click());      // read, if there was something to say
     }
     await page.size({ width: 375, height: 812, mobile: true });
-    await engraved();
+    await engraved(page);
   });
 
   test("the menu begins with practising and ends with the help", async () => {
@@ -362,7 +357,7 @@ describe("on a phone", () => {
     await arrived();
     const larger = await size();
     await again();
-    await engraved();
+    await engraved(page);
     assert.equal(await size(), larger);
     await page.tap("#notes-smaller");
     await page.waitFor((zoom) => window.video2notes.sheet.drawing.zoom === zoom, { args: [usual] });
@@ -461,7 +456,7 @@ describe("on every screen", () => {
       }
     }, to);
     await everywhere("#tab-sheet", async (screen) => {
-      await engraved();
+      await engraved(page);
       const { marks, bars, ends } = await look(to);
       assert.ok(marks.length, screen);
       assert.deepEqual(marks, bars, `${screen}: one for each line, as long as the bars`);

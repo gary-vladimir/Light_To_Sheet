@@ -1,7 +1,7 @@
 // The music stand in a real browser: whole lines on every page, all the ways to turn one, and nothing left behind.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { launch, openSong } from "./chrome.mjs";
+import { engraved, launch, openSong } from "./chrome.mjs";
 
 const { BASE_URL, SONG_ID } = process.env;
 const PHONE = { width: 375, height: 812, dpr: 2, mobile: true }, LYING = { width: 812, height: 375, dpr: 2, mobile: true };
@@ -339,10 +339,7 @@ test("afterwards the studio is as it was", async () => {
   await page.size({ width: 1280, height: 800 });
   await drawn();                                                 // the tabs find their places
   await page.click("#tab-sheet");
-  await page.waitFor(() => {
-    const spare = document.querySelector("#osmd").clientWidth - window.video2notes.sheet.drawing.width;
-    return spare >= 0 && spare < 12 && document.querySelector("#paper-status").hidden;
-  });
+  await engraved(page);
   const state = () => page.eval(() => ({ view: document.querySelector("#benches").dataset.view, focus: document.activeElement.id,
     scrolled: document.querySelector("#paper-wrap").scrollTop, width: document.querySelector("#osmd svg").getBoundingClientRect().width,
     lines: document.querySelectorAll("#osmd svg .staffline").length, color: document.querySelector('meta[name="theme-color"]')?.content }));
