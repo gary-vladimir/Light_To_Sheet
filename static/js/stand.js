@@ -10,7 +10,7 @@
 // themselves (pages.js says when and how). The studio behind the stand stays
 // exactly as it was left.
 
-import { $, clamp, recall, reducedMotion, remember } from "./util.js";
+import { $, clamp, press, recall, reducedMotion, remember } from "./util.js";
 import { keepAwake } from "./awake.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, sheet, state } from "./studio.js";
@@ -22,6 +22,7 @@ const dialog = $("stand"), surface = $("stand-screen"), sheets = $("stand-sheets
 
 const BY_HAND = 220, BY_ITSELF = 480;      // how long a turn takes, in ms
 const LINGER = 3000;                       // how long the tools stay when nothing moves
+const TELLING = 15000;                     // how long it says how to turn, if nobody does
 const SWIPE = 44;                          // how far a finger has to travel to turn a page, in pixels
 const PARKED = -24;                        // where a sheet waits: above the page, its shadow too
 
@@ -163,6 +164,7 @@ function setPages(width, height) {
   $("stand-status").hidden = true;
   show(player.playing ? viewNow() : spreadOf(pageOf(pages, anchor), plan.columns), 0);
   state.dirty = true;                               // puts the playhead in its place
+  tell();
 }
 
 /** The title above the first system: { el, height }. */
@@ -351,6 +353,7 @@ function turn(step) {
 
 function goTo(page) {
   if (page < 0 || page >= pages.length || !shown.length) return;
+  told();
   anchor = pages[page].first;
   byHand = true;
   show(spreadOf(page, plan.columns), BY_HAND);
@@ -509,6 +512,7 @@ function tidyUp() {
   goneFull = false;
   letSleep();
   letSleep = null;
+  hush();
   if (theme) theme.content = themeBefore;
   if (history.state && history.state.stand && !goingBack) { goingBack = true; history.back(); }
 }
@@ -562,6 +566,7 @@ shortcut("s", "Put the score on the music stand", open);
 // The tools at the foot of the page
 // ============================================================
 let idle = 0;
+const moved = (e) => e.movementX || e.movementY;    // a mouse at rest reports a move, too, when something changes under it
 
 function showTools() {
   surface.classList.add("stand-active");
@@ -572,9 +577,36 @@ function showTools() {
   }, LINGER);
 }
 surface.addEventListener("pointerdown", showTools);
-surface.addEventListener("pointermove", (e) => { if (e.movementX || e.movementY) showTools(); });
+surface.addEventListener("pointermove", (e) => { if (moved(e)) showTools(); });
 // Keys go to the page again after a click: a pedal that sends the space bar must turn, not press the button once more.
 surface.addEventListener("click", (e) => { if (e.detail) sheets.focus({ preventScroll: true }); });
+
+// The first time on a device it says how to turn, at the foot of the page in the
+// place of the tools. It goes when that has been done or has been said for a
+// while, or when somebody looks for the tools. Closed before that, it comes again.
+let telling = 0;
+
+function tell() {
+  if (telling || pages.length <= plan.columns || recall("stand.told", false)) return;
+  $("stand-hint").textContent = `${press()} to turn the page, on the left to go back.`;
+  surface.classList.add("stand-telling");
+  telling = setTimeout(told, TELLING);
+}
+
+function told() {
+  if (!telling) return;
+  remember("stand.told", true);
+  hush();
+  showTools();
+}
+
+function hush() {
+  clearTimeout(telling);
+  telling = 0;
+  surface.classList.remove("stand-telling");
+}
+$("stand-hint").addEventListener("pointerdown", told);
+$("stand-hint").addEventListener("pointermove", (e) => { if (moved(e)) told(); });
 
 function dress() {
   dialog.dataset.paper = dark ? "dark" : "light";
@@ -625,6 +657,7 @@ const KEYS = {
 document.addEventListener("keydown", (e) => {
   if (!dialog.open || e.metaKey || e.ctrlKey || e.altKey) return;
   showTools();
+  if (e.key === "Tab") told();                      // to the tools
   const run = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
   if (!run) return;
   if ((e.key === " " || e.key === "Enter") && document.activeElement.closest(".stand button")) return;      // presses it
