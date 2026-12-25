@@ -85,8 +85,10 @@
   .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
   .fixes-steps { margin: 0; }
 }
-@container (max-width: 580px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
-@container (max-width: 410px) { .roll-bar:has(#doubts-open:not([hidden])) .more { display: none; } }
+@container (max-width: 510px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
+@container (max-width: 410px) or ((min-width: 510.1px) and (max-width: 580px)) {
+  .roll-bar:has(#doubts-open:not([hidden])) .more { display: none; }
+}
 @container (max-width: 340px) { .roll-bar .more { display: none; } }
 
 /* ---- the menu of the note that is picked ---- */
