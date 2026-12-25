@@ -372,21 +372,13 @@ def _harmony(chroma: np.ndarray, bar_ticks: int) -> np.ndarray:
     placement of the bar lines is better than the others" and cannot favour
     one bar length over another.
     """
-    n = len(chroma) - 1
-    purity = np.zeros(bar_ticks)
-    for phase in range(bar_ticks):
-        # Start one tick early: a note struck a hair before the bar line belongs to the bar.
-        starts = np.arange(phase - 1, n - bar_ticks + 1, bar_ticks)
-        starts = starts[starts >= 0]
-        if len(starts) < 2:
-            continue
-        bars = chroma[starts + bar_ticks] - chroma[starts]
-        total = np.linalg.norm(bars, axis=1)
-        filled = total > 0
-        if not filled.any():
-            continue
-        fit = (bars[filled] @ _TRIADS.T).max(axis=1) / total[filled]
-        purity[phase] = float(np.average(fit, weights=total[filled]))
+    # What sounds in the bar that begins at each tick, and how much of it the best chord explains.
+    bars = chroma[bar_ticks:] - chroma[:-bar_ticks]
+    total, explained = np.linalg.norm(bars, axis=1), (bars @ _TRIADS.T).max(axis=1)
+    # Bars start one tick early: a note struck a hair before the bar line belongs to the bar.
+    phase = (np.arange(len(bars)) + 1) % bar_ticks
+    count, total, explained = (np.bincount(phase, weights, bar_ticks) for weights in (None, total, explained))
+    purity = np.divide(explained, total, out=np.zeros(bar_ticks), where=(count >= 2) & (total > 0))
     return purity - purity.mean()
 
 
@@ -418,45 +410,46 @@ def _fold(signal: np.ndarray, bar_ticks: int) -> np.ndarray:
     return signal[:whole].reshape(-1, bar_ticks).mean(axis=0)
 
 
-def _pattern_fit(folded: np.ndarray, pattern: np.ndarray, used: np.ndarray) -> float:
-    """How well the average bar has the pattern's accents.
+def _pattern_fit(folded: np.ndarray, pattern: np.ndarray, at: np.ndarray, busy: np.ndarray) -> np.ndarray:
+    """How well the average bar has the pattern's accents, from every phase.
 
-    ``used`` lists the ticks of the bar to compare: the positions this metre
-    counts, read from the phase being tried, and only those where notes
-    actually fall. That the notes sit on a grid is common to many metres and
+    ``at`` has a row per phase: the ticks of the bar this metre counts, read
+    from there. Of those only the ``busy`` ones, where notes actually fall,
+    are compared. That the notes sit on a grid is common to many metres and
     to every finer grid; *which* of them are heavy is what tells metres
     apart. Empty positions are left out for that reason — matching the
     pattern's weak spots with silence would reward counting twice as fast as
     the music moves. A bar that is almost evenly weighted says little, and
     scores accordingly.
     """
-    if len(used) < 3:
-        return 0.0
-    seen = folded[used]
-    want = pattern
-    a = seen - seen.mean()
-    b = want - want.mean()
+    used = busy.sum(axis=1)
+    some = np.maximum(used, 1)
+
+    def around_mean(x: np.ndarray) -> np.ndarray:
+        return (x - ((x * busy).sum(axis=1) / some)[:, None]) * busy
+
+    a, b = around_mean(folded[at]), around_mean(pattern)
     # What well-placed positions carry on average, as the yardstick for "even".
-    typical = float(np.sort(folded)[-len(used):].mean())
-    spread = max(float(np.sqrt((a * a).sum())), 0.25 * typical * np.sqrt(len(used)))
-    denom = spread * float(np.sqrt((b * b).sum()))
-    return float((a * b).sum() / denom) if denom > 0 else 0.0
+    typical = np.cumsum(np.sort(folded)[::-1])[some - 1] / some
+    spread = np.maximum(np.sqrt((a * a).sum(axis=1)), 0.25 * typical * np.sqrt(used))
+    denom = spread * np.sqrt((b * b).sum(axis=1))
+    return np.divide((a * b).sum(axis=1), denom, out=np.zeros(len(at)), where=(used >= 3) & (denom > 0))
 
 
-def _unwritable(positions: np.ndarray, step: float, phase: float) -> float:
-    """How badly the onsets miss the positions a notation grid allows.
+def _unwritable(positions: np.ndarray, step: float, phases: np.ndarray) -> np.ndarray:
+    """How badly the onsets miss the positions a notation grid allows, for every phase.
 
     0 when every onset sits exactly on the grid, 1 when they are scattered at
     random between its lines. Measured relative to the grid spacing, so a
     fine grid gets no credit merely for being fine.
     """
-    d = np.mod(positions - phase, step) / step
+    d = np.mod(positions - phases[:, None], step) / step
     miss = np.minimum(d, 1.0 - d)                 # 0 .. 0.5
-    return float(min(1.0, 12.0 * np.mean(miss * miss)))
+    return np.minimum(1.0, 12.0 * np.mean(miss * miss, axis=1))
 
 
-def _feel(positions: np.ndarray, beat_ticks: int, phase: int, triple: bool) -> float:
-    """Mark a reading down when the notes between its beats contradict its feel.
+def _feel(positions: np.ndarray, beat_ticks: int, phases: np.ndarray, triple: bool) -> np.ndarray:
+    """Mark a reading down when the notes between its beats contradict its feel, for every phase.
 
     A simple beat divides in halves and quarters, a compound one in thirds.
     0 when the notes between the beats sit where the feel puts them, down to
@@ -466,19 +459,17 @@ def _feel(positions: np.ndarray, beat_ticks: int, phase: int, triple: bool) -> f
     music — so when few notes or none sit on them a compound reading is
     marked down hard: plain time is the default.
     """
-    frac = np.mod(positions - phase, beat_ticks) / beat_ticks
+    frac = np.mod(positions - phases[:, None], beat_ticks) / beat_ticks
     near = lambda target: np.abs(frac - target) < 0.07          # noqa: E731
-    halves = float(np.sum(near(0.5) | near(0.25) | near(0.75)))
-    thirds = float(np.sum(near(1 / 3) | near(2 / 3)))
-    total = halves + thirds
-    if triple and (thirds < 0.15 * len(positions) or thirds < halves):
-        # Too few notes on the thirds, or no more than loose playing scatters
-        # there anyway (it scatters as many on the halves).
-        return UNSUPPORTED_COMPOUND
-    if total < 1:
-        return 0.0
-    lean = (thirds - halves) / total                # +1 all thirds, -1 all halves
-    return min(0.0, lean if triple else -lean)
+    halves = np.sum(near(0.5) | near(0.25) | near(0.75), axis=1)
+    thirds = np.sum(near(1 / 3) | near(2 / 3), axis=1)
+    lean = (thirds - halves) / np.maximum(halves + thirds, 1)       # +1 all thirds, -1 all halves
+    if not triple:
+        return np.minimum(0.0, -lean)
+    # Too few notes on the thirds, or no more than loose playing scatters
+    # there anyway (it scatters as many on the halves).
+    unsupported = (thirds < 0.15 * len(positions)) | (thirds < halves)
+    return np.where(unsupported, UNSUPPORTED_COMPOUND, np.minimum(0.0, lean))
 
 
 def _metrical_grid(
@@ -515,7 +506,10 @@ def _metrical_grid(
         # Dotted beats are counted slower than plain ones.
         centre = 0.75 if triple else 0.58
         prior = float(np.exp(-0.5 * (np.log2(beat_seconds / centre) / TEMPO_SPREAD) ** 2))
-        step = beat_ticks / (6.0 if triple else 4.0)    # finest written subdivision
+        # Judged against the grid every beat is like the next, so one beat's phases will do.
+        phases = np.arange(beat_ticks)
+        on_grid = (FEEL_WEIGHT * _feel(positions, beat_ticks, phases, triple)
+                   - _unwritable(positions, beat_ticks / (6.0 if triple else 4.0), phases))   # finest written subdivision
         for bars in bars_allowed:
             if bars == 2 and not triple and len(bars_allowed) > 1:
                 # Two plain beats to the bar is only for those who ask for it:
@@ -530,28 +524,22 @@ def _metrical_grid(
                 harmony[bar_ticks] = _harmony(evidence.chroma, bar_ticks)
             slots = np.arange(0, bar_ticks, beat_ticks // 3 if triple else beat_ticks // 2)
             folded_weight, folded_bass = _fold(weight, bar_ticks), _fold(bass, bar_ticks)
-            beat_slots = np.arange(0, bar_ticks, beat_ticks)
-            quiet = 0.15 * float(folded_weight.max())
-            top = -np.inf
-            for phase in range(bar_ticks):
-                at = (phase + slots) % bar_ticks
-                busy = folded_weight[at] >= quiet
-                score = _pattern_fit(folded_weight, pattern[slots[busy]], at[busy])
-                # A beat on which nothing ever starts is not a beat: the
-                # music is slower than this reading counts it.
-                score -= EMPTY_BEAT * float(np.mean(folded_weight[(phase + beat_slots) % bar_ticks] < quiet))
-                if has_bass:
-                    score += BASS_WEIGHT * _pattern_fit(folded_bass, bass_pattern[slots[busy]], at[busy])
-                score += HARMONY_WEIGHT * harmony[bar_ticks][phase]
-                score += FEEL_WEIGHT * _feel(positions, beat_ticks, phase, triple)
-                score -= _unwritable(positions, step, phase)
-                score *= (1.0 - TEMPO_PULL) + TEMPO_PULL * prior
-                if not triple or bars == 2:
-                    score *= 1.03                       # the metres people expect
-                top = max(top, score)
-                if score > best[0]:
-                    best = (score, beat_ticks, bars, triple, phase)
-            ranking.append((float(top), beat_ticks, bars, triple))
+            at = (np.arange(bar_ticks)[:, None] + slots) % bar_ticks            # a row for every phase
+            idle = folded_weight[at] < 0.15 * folded_weight.max()
+            score = _pattern_fit(folded_weight, pattern[slots], at, ~idle)
+            # A beat on which nothing ever starts is not a beat: the
+            # music is slower than this reading counts it.
+            score -= EMPTY_BEAT * idle[:, slots % beat_ticks == 0].mean(axis=1)
+            if has_bass:
+                score += BASS_WEIGHT * _pattern_fit(folded_bass, bass_pattern[slots], at, ~idle)
+            score += HARMONY_WEIGHT * harmony[bar_ticks] + np.tile(on_grid, bars)
+            score *= (1.0 - TEMPO_PULL) + TEMPO_PULL * prior
+            if not triple or bars == 2:
+                score *= 1.03                           # the metres people expect
+            phase = int(score.argmax())
+            ranking.append((float(score[phase]), beat_ticks, bars, triple))
+            if score[phase] > best[0]:
+                best = (float(score[phase]), beat_ticks, bars, triple, phase)
     ranking.sort(key=lambda r: -r[0])
     return best[1:], ranking
 
