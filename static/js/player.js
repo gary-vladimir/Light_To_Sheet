@@ -141,6 +141,9 @@ export class Player extends EventTarget {
     return () => voice && voice.stop();
   }
 
+  /** The page is about to stand still for so many seconds: have the song sound on meanwhile. */
+  bridge(seconds) { if (this.playing) this._schedule(seconds); }
+
   /** Where the song is: as far as one hears it, which is a little behind what is being struck. */
   get time() {
     if (!this.playing || this.stalled) return this._time;
@@ -215,9 +218,6 @@ export class Player extends EventTarget {
   }
 
   toggle() { return this.playing ? this.pause() : this.play(); }
-
-  /** The page is about to stand still for so many seconds: have the song sound on meanwhile. */
-  bridge(seconds) { if (this.playing) this._schedule(seconds); }
 
   /** Go to t. The "seek" that follows says { round } when it was the loop coming round by itself. */
   seek(t, round = false) {
