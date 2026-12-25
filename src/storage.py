@@ -10,7 +10,8 @@ Two interchangeable backends behind one small interface:
   Used whenever the cloud is not configured (local development, the
   devcontainer), so the library works there too; it is simply not durable.
 
-``get_store()`` picks the right one once and caches it.
+``get_store()`` picks the right one and keeps it. Google's libraries are slow to
+load, so that only happens when somebody opens the library (see ``later``).
 """
 
 from __future__ import annotations
@@ -21,9 +22,15 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Protocol
+
+from .later import Later
+
+firestore = Later("firebase_admin.firestore")
+buckets = Later("firebase_admin.storage")
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +81,7 @@ def _now() -> str:
 class JobStore(Protocol):
     persistent: bool
 
+    def connect(self) -> None: ...
     def save(self, uid: str, job_id: str, meta: dict, files: dict[str, bytes]) -> dict: ...
     def list(self, uid: str, limit: int = 200) -> list[dict]: ...
     def get(self, uid: str, job_id: str) -> dict | None: ...
@@ -92,6 +100,9 @@ class LocalStore:
 
     def __init__(self, root: str = LOCAL_ROOT) -> None:
         self.root = root
+
+    def connect(self) -> None:
+        pass                         # a disk is always there
 
     def _user_dir(self, uid: str) -> str:
         return os.path.join(self.root, re.sub(r"[^A-Za-z0-9_-]", "_", uid)[:128] or "_")
@@ -207,6 +218,11 @@ class CloudStore:
         self._db = db
         self._bucket = bucket
 
+    def connect(self) -> None:
+        """Open the connections now, by asking for a song that does not exist."""
+        self.get("nobody", "nothing")
+        self.read("nobody", "nothing", "song.mid")
+
     def _doc(self, uid: str, job_id: str):
         return self._db.collection("users").document(uid).collection("jobs").document(job_id)
 
@@ -297,27 +313,35 @@ class CloudStore:
 # ---------------------------------------------------------------------------
 
 _store: JobStore | None = None
+_opening = threading.Lock()
+_try_again_at = 0.0
+RETRY_SECONDS = 60
+
+
+def configured() -> bool:
+    """Whether songs are kept in the cloud, told without opening it."""
+    return bool(os.environ.get("GCS_BUCKET"))
 
 
 def get_store() -> JobStore:
     """The store for this process: cloud if configured, otherwise local disk."""
-    global _store
-    if _store is not None:
-        return _store
-
-    bucket_name = os.environ.get("GCS_BUCKET", "")
-    if bucket_name:
-        try:
-            from firebase_admin import firestore
-            from google.cloud import storage as gcs
-
-            _store = CloudStore(firestore.client(), gcs.Client().bucket(bucket_name))
-            log.info("Library: Firestore + gs://%s", bucket_name)
+    global _store, _try_again_at
+    with _opening:                   # two early requests must not both open it
+        if _store is not None:
             return _store
-        except Exception as e:
-            log.warning("Cloud storage unavailable (%s) — falling back to local disk", e)
-    else:
-        log.info("GCS_BUCKET not set — library is kept on local disk only")
-
-    _store = LocalStore()
-    return _store
+        if not configured():
+            log.info("GCS_BUCKET not set — library is kept on local disk only")
+            _store = LocalStore()
+            return _store
+        if time.monotonic() >= _try_again_at:
+            try:
+                name = os.environ["GCS_BUCKET"]
+                _store = CloudStore(firestore.client(), buckets.bucket(name))
+                log.info("Library: Firestore + gs://%s", name)
+                return _store
+            except Exception:
+                log.exception("Cloud storage unavailable — using local disk for the next %d s", RETRY_SECONDS)
+                _try_again_at = time.monotonic() + RETRY_SECONDS
+        # Not kept: this disk goes away with the instance, so the cloud is
+        # tried again rather than given up for good.
+        return LocalStore()
