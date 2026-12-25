@@ -6,9 +6,20 @@
 
 /** Mend the library itself, once, as soon as it is there. */
 export function mend(library) {
+  mendText(library);
   mendRests(library);
   mendColumns(library);
   mendPedal(library);
+}
+
+/**
+ * Times has no flat sign, and what a browser borrows for it can be as wide as
+ * it is high ("B ♭ m"). So the text of a score names more than one font. The
+ * library writes with such a list, but measures as if it were one name.
+ */
+function mendText({ VexFlowConverter }) {
+  const { font } = VexFlowConverter;
+  VexFlowConverter.font = (...asked) => font.apply(VexFlowConverter, asked).replace(`'${FONTS}'`, FONTS);
 }
 
 function mendRests({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
@@ -84,6 +95,7 @@ function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
   };
 }
 
+const FONTS = "Times New Roman, STIXGeneral, Arial Unicode MS, Apple Symbols, Segoe UI Symbol, serif";
 // Distances are in staff spaces, the unit of an engraver and of the library.
 const ABOVE_PEDAL = 0.6;
 const ON_SCREEN = {
@@ -110,6 +122,7 @@ const BETWEEN_SYSTEMS = [3, 12];
 /** Settings for a new drawing, whatever score it will show. */
 export function settle(osmd) {
   const rules = osmd.EngravingRules;
+  rules.DefaultFontFamily = FONTS;
   rules.RenderMeasureNumbersOnlyAtSystemStart = true;
   rules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;     // every bar has its own time in the video
   rules.TupletNumberAlwaysDisableAfterFirstMax = false;               // after other rhythms a triplet says so again
