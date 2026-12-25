@@ -379,7 +379,7 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
 .align-tools input[type="range"] { width: 190px; accent-color: var(--ink); }
 .align-tools .check { flex-basis: 100%; font-size: 14px; color: var(--ink-soft); }
 .align-tools .stepper button { min-width: 36px; }
-.align-tools .field b, .align-tools output { color: var(--ink); font-weight: 600; }
+.align-tools .field b { color: var(--ink); font-weight: 600; }
 .align-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 
 /* ============================================================
