@@ -12,9 +12,9 @@ import { barAt, barStarts } from "./bars.js";
 import { shortcut } from "./keys.js";
 import { keysToShow, slideTo } from "./key-window.js";
 import { currentView, showView, small } from "./layout.js";
-import { canListen, listen } from "./midi.js";
+import { Keys } from "./practice-keys.js";
 import { barsOf, describeBar, momentsOf, nameBars, pack, recapOf, Steps, summaryOf, unpack } from "./practice-steps.js";
-import { drawBars, drawKeysToPress, drawNext, keyColor } from "./practice-view.js";
+import { drawBars, drawKeysToPress, drawNext } from "./practice-view.js";
 import { currentDoc, on, overview, player, roll, sheet, state } from "./studio.js";
 import { endLoop, loopBars, setSpeed } from "./transport.js";
 
@@ -68,7 +68,7 @@ function open() {
   sizes.observe($("roll"));
   overview.lane = lane;
   overview.canvas.addEventListener("pointermove", tellBar);
-  undo = [roll.addLayer(layer), roll.addTool(tool), () => {
+  undo = [roll.addLayer(layer), () => {
     sizes.disconnect();
     overview.lane = null;
     overview.canvas.removeEventListener("pointermove", tellBar);
@@ -78,7 +78,7 @@ function open() {
     roll.keysHeight = 0;
     roll.showKeys(null);
   }];
-  meetKeyboards();
+  keys.open();
 }
 
 function close() {
@@ -88,8 +88,7 @@ function close() {
   save();
   if (detour) backToWhole();
   steps = null;
-  letGo();
-  keyboards.stop();
+  keys.close();
   for (const back of undo) back();
   player.mine = { L: false, R: false };
   player.setHold(null);
@@ -196,7 +195,7 @@ function refresh() {
     act.textContent = `Repeat ${summary.from === summary.to ? "it" : "them"}${slower}`;
   }
   $("practice-whole").hidden = !(stopped && detour);
-  $("practice-midi").hidden = !(ready && keyboards.offered && !detour);
+  $("practice-midi").hidden = !(ready && keys.offered && !detour);
   state.dirty = true;
 }
 
@@ -241,7 +240,7 @@ player.addEventListener("loop", () => {
 
 on("frame", () => {
   if (!steps) return;
-  if (state.covered && !keyboards.names.length) { close(); return; }      // by the music stand, and with it the keys
+  if (state.covered && !keys.names.length) { close(); return; }      // by the music stand, and with it the keys
   if (player.playing) {
     steps.pass(player.time, player.rate);
     waited = player.waited;
@@ -302,129 +301,30 @@ function save() {
 window.addEventListener("pagehide", () => { if (steps) save(); });
 
 // ============================================================
-// Keys: on a MIDI keyboard, or drawn ones under a finger
+// Playing
 // ============================================================
-const held = new Map();                // who holds it (a pointer, a key of a keyboard) -> { midi, hand, release }
-const ringing = [];                    // let go while the pedal is down
-let pedal = false;
-
-/** aloud: whether it is up to this page to make it sound. */
-function press(who, midi, strength, aloud = true) {
-  letGo(who);
-  const running = player.playing;
-  if (!running && ready) startGoIfRepeated();
-  // While the song is paused somebody may play what they like.
-  const { hand = null, note = null, done = null, leap = false } = running || ready
-    ? steps.press(midi, player.time, { rate: player.rate, waited: player.waited, running }) : {};
-  const stop = aloud ? player.strike(midi, strength) : () => {};
-  // A finger on a screen has no pedal and rarely stays: its notes sound for as long as they are written.
-  const until = who.startsWith("pointer") && note ? performance.now() + 1000 * (note.end - note.start + (note.ring || 0)) / player.rate : 0;
-  held.set(who, { midi, hand, release: until ? () => setTimeout(stop, until - performance.now()) : stop });
-  if (leap) player.leap(done.t);
-  if (done) refresh();
-  if (done && !running) player.play();
-  light();
-}
-
-/** Let go of one key, or of all. */
-function letGo(who) {
-  for (const [name, key] of who === undefined ? [...held] : held.has(who) ? [[who, held.get(who)]] : []) {
-    held.delete(name);
-    if (pedal && who !== undefined) ringing.push(key.release); else key.release();
-  }
-  if (who === undefined) pressPedal(false);
-  light();
-}
-
-function pressPedal(down) {
-  pedal = down;
-  if (!down) for (const release of ringing.splice(0)) release();
-}
-
-function light() {
-  roll.keyColors.clear();
-  for (const { midi, hand } of held.values()) roll.keyColors.set(midi, keyColor(midi, hand));
-  state.dirty = true;
-}
-
-// The drawn keys. In the lanes above them the roll does what it always does.
-const tool = {
-  severalFingers: true,
-  down(point, e) {
-    const { laneH, keysH, midiAt } = roll.geometry();
-    if (point.y < laneH || e.button) return null;
-    const who = `pointer ${e.pointerId}`, midi = midiAt(point.x, point.y);
-    // As on a real key: the closer to its edge, the less force it takes.
-    if (midi !== null) press(who, midi, 0.7 + 0.45 * (point.y - laneH) / keysH);
-    return { up: () => letGo(who), cancel: () => letGo(who) };
+const keys = new Keys({
+  /** A key goes down: whose note that is, and what comes of it. */
+  press(midi) {
+    const running = player.playing;
+    if (!running && !ready) return {};           // while the song is paused somebody may play what they like
+    if (!running) startGoIfRepeated();
+    const { hand, note, done, leap } = steps.press(midi, player.time, { rate: player.rate, waited: player.waited, running });
+    if (leap) player.leap(done.t);
+    if (done) refresh();
+    if (done && !running) player.play();
+    return { hand, note };
   },
-  hover: (point) => (point.y < roll.geometry().laneH ? "" : "pointer"),
-};
-
-// ---- MIDI keyboards ------------------------------------------------------
-const keyboards = {
-  names: [],
-  news: "",                            // what there is to say about them
-  offered: false,                      // whether it is left to the person to ask for them
-  end: null,
-  asked: 0,
-  stop() {
-    this.asked++;
-    this.names = [];
-    if (this.end) this.end();
-    this.end = null;
+  changed() {
+    $("practice-own").hidden = !keys.names.length;
+    measure();
+    refresh();
   },
-};
+});
+$("practice-midi").addEventListener("click", () => keys.connect());
 
-async function meetKeyboards() {
-  keyboards.news = "Play the marked keys to begin.";
-  if (!canListen()) {
-    keyboards.news = "This browser can't hear a MIDI keyboard. Play the marked keys on the screen to begin.";
-    return;
-  }
-  // The browser asks first. On a phone, where the keys on the screen are what
-  // most will play, only when somebody wants it.
-  const allowed = await navigator.permissions.query({ name: "midi" }).then((p) => p.state === "granted", () => false);
-  if (!steps) return;
-  keyboards.offered = touch.matches && !allowed;
-  if (keyboards.offered) refresh(); else connect(allowed);
-}
-
-async function connect(allowed = false) {
-  keyboards.offered = false;
-  const asked = ++keyboards.asked;
-  if (!allowed) keyboards.news = "If the browser asks, let this page hear your MIDI keyboard. Then play the marked keys to begin.";
-  refresh();
-  try {
-    const end = await listen(hear, (names) => { if (asked === keyboards.asked) heardOf(names); });
-    if (asked === keyboards.asked) keyboards.end = end; else end();
-  } catch {
-    if (asked !== keyboards.asked) return;
-    keyboards.news = "The browser won't let this page hear a MIDI keyboard; its settings for this page can change that. "
-      + "Play the marked keys on the screen to begin.";
-    state.dirty = true;
-  }
-}
-$("practice-midi").addEventListener("click", () => connect());
-
-function heardOf(names) {
-  keyboards.names = names;
-  keyboards.news = names.length ? `Listening to ${list(names)}. Play the marked keys to begin.`
-    : "Connect a MIDI keyboard, or play the marked keys on the screen to begin.";
-  $("practice-own").hidden = !names.length;
-  measure();
-}
-
-function hear(message, from) {
-  if (message.quiet) letGo();
-  else if ("pedal" in message) pressPedal(message.pedal);
-  else if ("up" in message) letGo(`${from} ${message.up}`);
-  else press(`${from} ${message.down}`, message.down, message.strength, !$("practice-silent").checked);
-}
-
-// A digital piano makes its own sound; a second one a moment later would only blur it.
-$("practice-silent").checked = recall("practice.silent", false);
-$("practice-silent").addEventListener("change", () => remember("practice.silent", $("practice-silent").checked));
+$("practice-silent").checked = keys.silent = recall("practice.silent", false);
+$("practice-silent").addEventListener("change", (e) => remember("practice.silent", keys.silent = e.target.checked));
 
 // ============================================================
 // What there is to see
@@ -469,7 +369,7 @@ let room = Infinity, wanted = null;
 function measure() {
   const { clientWidth: w, clientHeight: h } = $("roll");
   if (!steps || !w || !h) return;
-  const onScreen = !keyboards.names.length;           // these are the keys that are played
+  const onScreen = !keys.names.length;           // these are the keys that are played
   room = onScreen ? Math.floor(w / (touch.matches ? FINGER : MOUSE)) : Infinity;
   roll.keysHeight = onScreen && touch.matches ? Math.round(clamp(h * 0.52, Math.min(h - 16, 96), 176)) : 0;
   roll.window = clamp((h - roll.geometry().keysH) / 52, 1.2, 3.4);
@@ -511,5 +411,5 @@ function words() {
     return `Waiting for ${list(next.moment.notes.filter((n) => !next.found.has(n.midi)).map((n) => n.name || midiName(n.midi)))}`;
   }
   if (!ready) return "Press play to go on.";
-  return [intro || keyboards.news, wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
+  return [intro || keys.news, wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
 }
