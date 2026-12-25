@@ -393,6 +393,25 @@ test("a correction that is refused after the song was left is told of when it is
   assert.equal(one.said.at(-1), "That couldn't be saved, so it is back as it was. Not this one.");
 });
 
+test("two devices, a bad line, and now and then something that is refused: all that is good arrives", async () => {
+  for (let seed = 1; seed <= 8; seed++) {
+    const any = chance(seed), server = new Server(), devices = [new Device(server), new Device(server)];
+    const ids = Array.from({ length: 40 }, (_, i) => i + 1), isBad = (id) => id % 6 === 0;
+    server.refuses = (edits) => edits.deleted.some(isBad) && "Not this one.";
+    for (const id of ids) {
+      const one = devices[any(2)];
+      one.fates.push(...[["lost"], ["unheard"], ["lost", "unheard", "lost"], [], [], []][any(6)]);
+      one.correct({ deleted: [...one.draft.edits.deleted, id] });
+      if (any(10) === 0) { one.close(any(2) === 0); await pass(any(3000)); one.open(); }
+      await pass(any(2500));
+    }
+    for (const one of devices) one.fates = [];
+    await pass(100000, 100);
+    is(server.edits, { deleted: ids.filter((id) => !isBad(id)) }, `seed ${seed}:`);
+    for (const { draft, kept } of devices) assert.ok(draft.saved && !kept.size && !draft.edits.deleted.some(isBad), `seed ${seed}`);
+  }
+});
+
 test("whatever the server says, nothing is forgotten that may still be saved", async () => {
   // Whoever has these numbers isn't always our server, and not everything it says is about the corrections.
   const answers = [[400, "unknown"], [400, "unreadable"], [401, "auth"], [403, "unknown"], [404, "unknown"], [405, "unknown"], [409, "no_score"],
