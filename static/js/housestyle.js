@@ -48,7 +48,7 @@ function outline(systems, find) {
   for (const bar of systems.flatMap((system) => system.StaffLines).flatMap((staff) => staff.Measures)) {
     for (const { vfTie: tie, EndNote: end } of bar.staffEntries.flatMap((entry) => entry.GraphicalTies)) {
       const next = end.parentVoiceEntry.parentStaffEntry.parentMeasure;
-      if (next === bar || !tie.first_note || !tie.last_note) continue;       // without one of them it ends with the line
+      if (next === bar || !tie?.first_note || !tie.last_note) continue;      // without one of them it ends with the line
       next.vfTies.splice(next.vfTies.indexOf(tie), 1);
       ties.push({ tie, bar, next });
     }
