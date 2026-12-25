@@ -12,7 +12,7 @@ import { countOnsets, nextStep, zoomFor } from "./notesize.js";
 
 // Small: a phone, on its side or not, or a tablet held upright. (app.css asks the same questions.)
 const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
-const small = window.matchMedia(`(max-width: 900px), ${lying.media}`);
+export const small = window.matchMedia(`(max-width: 900px), ${lying.media}`);
 // A tablet held upright: small, but with room for one pane above the other.
 const upright = window.matchMedia("(min-width: 640px) and (min-height: 860px)");
 const benches = $("benches"), divider = $("divider");
