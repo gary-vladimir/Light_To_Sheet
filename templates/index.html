@@ -110,13 +110,31 @@
       <div class="library-head">
         <h2 id="library-title">Your songs</h2>
         <p class="library-note waiting" id="songs-waiting" data-news="songs" role="status"></p>
-        <p class="library-note" id="library-note"></p>
+        <p class="library-note" id="library-note" role="status"></p>
       </div>
       <ul class="library-list" id="library-list"></ul>
     </section>
     <!-- What keeps people waiting (shell.js): in the library's place, while there is none. -->
     <p class="waiting" id="start-waiting" data-news="start" role="status"></p>
   </main>
+  <script>
+    // Somebody may be quicker than the page's files. A press shows at once that it counts,
+    // and main.js carries it out as soon as it is there.
+    function early(event) {
+      const button = event.target.closest("button");
+      if (!button) return;
+      event.preventDefault();
+      if (button.id === "pick-file") {
+        document.getElementById("file-input").click();
+      } else if (!early.pressed) {
+        early.pressed = button;
+        early.label = button.textContent;
+        button.textContent = "One moment";
+        button.setAttribute("aria-busy", "true");
+      }
+    }
+    document.getElementById("scene-idle").addEventListener("click", early);
+  </script>
 
   <!-- ===================== A song on its way ===================== -->
   <main class="working" id="scene-opening" hidden>
@@ -580,6 +598,10 @@
       sessionStorage.setItem("started over", String(Date.now()));
       if (Date.now() - last > 60000) { location.reload(); return; }
     } catch { /* nothing can be kept here, so it can't be told how often this happened */ }
+    // It is said on the start screen, also when a link to a song was opened.
+    document.getElementById("app").dataset.scene = "idle";
+    document.getElementById("scene-idle").hidden = false;
+    document.getElementById("scene-opening").hidden = true;
     document.getElementById("start-error-title").textContent = "This page didn't load completely.";
     document.getElementById("start-error-body").textContent = "Check your connection and reload the page.";
     document.getElementById("start-error").hidden = false;

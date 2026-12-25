@@ -8,9 +8,10 @@
 
 import * as api from "./api.js";
 import { $, bytes } from "./util.js";
-import { explain, hideMessage, scene, setScene, showMessage, stage } from "./scenes.js";
+import { explain, hideMessage, onScene, scene, setScene, showMessage, stage } from "./scenes.js";
 import { AlignView } from "./align.js";
 import { startAuth } from "./auth.js";
+import { keepAwake } from "./awake.js";
 import * as library from "./library.js";
 import { server } from "./server.js";
 import { settings, takeShared } from "./shell.js";
@@ -34,8 +35,8 @@ const state = {
   auth: null,        // when sign-in is required: a promise of { signIn, signOut, getToken }
   user: null,
   file: null,        // File chosen on the start screen
-  abort: null,       // AbortController of the running transcription
-  upload: null,      // id of the video on the server while it is being aligned
+  abort: null,       // AbortController of what is being done with a video
+  upload: null,      // id of the video on the server, until it is a song
 };
 
 const align = new AlignView();
@@ -71,7 +72,10 @@ function clearFile() {
   $("chosen").hidden = true;
 }
 
-$("pick-file").addEventListener("click", () => fileInput.click());
+$("pick-file").addEventListener("click", () => {
+  fileInput.value = "";                            // so that the same file counts when it is chosen once more
+  fileInput.click();
+});
 fileInput.addEventListener("change", () => chooseFile(fileInput.files[0]));
 $("clear-file").addEventListener("click", clearFile);
 
@@ -110,26 +114,44 @@ form.addEventListener("submit", async (e) => {
       "For videos from anywhere else, download the file and choose it here.");
     return;
   }
-  if (!(await ensureSignedIn())) return;
-  run(url);
+  if (await ensureSignedIn($("go"))) run(url);
 });
 
-/** Ask for a sign-in if one is needed. Resolves to whether we may go on. */
-async function ensureSignedIn() {
+$("try-sample").addEventListener("click", async () => {
+  hideMessage();
+  if (await ensureSignedIn($("try-sample"))) run("", { sample: true });
+});
+
+let pressed = false;                 // a press is waiting until it is known who is signed in
+
+/**
+ * Ask for a sign-in if one is needed. Resolves to whether we may go on. The
+ * button that was pressed says so while Google has to be waited for.
+ */
+async function ensureSignedIn(button) {
   if (!state.auth || state.user) return true;
+  if (pressed) return false;                        // once is enough
+  pressed = true;
+  const label = button.textContent;
+  button.textContent = "One moment";
+  button.setAttribute("aria-busy", "true");
+  const late = new Promise((r) => setTimeout(() => r({ advice: "Check your connection and try again." }), 10000));
+  const google = await Promise.race([state.auth, late]).catch(() => ({ advice: "Check your connection and reload the page." }));
+  pressed = false;
+  button.textContent = label;
+  button.removeAttribute("aria-busy");
+  if (state.user) return true;
+  if (google.advice) {
+    showMessage("Google isn't answering, so you can't sign in just now.", google.advice);
+    return false;
+  }
   try {
-    const { signIn } = await state.auth;
-    return Boolean(state.user || await signIn());
+    return await google.signIn();
   } catch (err) {
     showMessage("Sign-in didn't work.", err.message);
     return false;
   }
 }
-
-$("try-sample").addEventListener("click", async () => {
-  hideMessage();
-  if (await ensureSignedIn()) run("", { sample: true });
-});
 
 /** A short video that ships with the app, for seeing what it does (and for checking a fresh deployment end to end). */
 async function fetchSample(signal) {
@@ -171,6 +193,7 @@ function startSteps(title, fetchLabel) {
 }
 
 const onStep = (event) => {
+  if (event.upload_id) state.upload = event.upload_id;         // the server fetches it, and can be told to stop
   if (event.event !== "progress") return;
   const step = STEP_OF[event.stage];
   if (!step) return;
@@ -179,6 +202,11 @@ const onStep = (event) => {
   setStep(step, event.fraction, note);
 };
 
+// These can be put right by aligning differently, by using another part, or by
+// trying once more. Nothing of what the person has set is lost.
+const TRY_AGAIN = ["no_keyboard", "no_notes", "too_long", "validation", "processing_failed",
+                   "busy", "network", "rate_limited", "unavailable"];
+
 /**
  * From a video to a song: send it, look for the keyboard, let the person
  * check it, transcribe. The sample's keyboard is only shown when it wasn't
@@ -186,25 +214,25 @@ const onStep = (event) => {
  */
 async function run(url, { sample = false } = {}) {
   let file = sample ? null : state.file;
-  state.abort = new AbortController();
-  const { signal } = state.abort;
+  const { signal } = state.abort = new AbortController();
 
-  const send = async () => {
+  /** Have the video on the server, and look at it there. */
+  const bring = async (once = true) => {
+    setStep("fetch", 0, "");
     if (sample) file ||= await fetchSample(signal);
-    if (!file) return { youtube_url: url };
-    const upload_id = await api.uploadFile(file, (f) => {
-      setStep("fetch", f, `${bytes(f * file.size)} of ${bytes(file.size)}`);
-    }, signal);
-    state.upload = upload_id;
-    return { upload_id };
+    if (file) state.upload = await api.uploadFile(file, (f) => setStep("fetch", f, `${bytes(f * file.size)} of ${bytes(file.size)}`), signal);
+    try {
+      return await api.inspect(file ? { upload_id: state.upload } : { youtube_url: url }, onStep, signal);
+    } catch (err) {
+      if (err.type !== "upload_gone" || !once) throw err;
+      return bring(false);
+    }
   };
 
   try {
     startSteps(sample ? "Opening the sample" : file ? "Opening your video" : "Opening the video",
       file || sample ? "Upload the video" : "Fetch the video from YouTube");
-    setStep("fetch", 0, "");
-    let video = await api.inspect(await send(), onStep, signal);
-    state.upload = video.upload_id;
+    const video = await bring();
 
     let problem = video.found ? null
       : "The keyboard wasn't recognised by itself. Drag the edges to the ends of the keys, and the line to where the notes land.";
@@ -218,7 +246,11 @@ async function run(url, { sample = false } = {}) {
       startSteps("Reading your video");
       setStep("survey", 0);
       loadEngraver().catch(() => {});              // there is time for it now
-      const transcribe = () => api.transcribe({ upload_id: video.upload_id, ...plan }, onStep, signal);
+      const transcribe = () => {
+        const order = { work_id: api.newWork(), upload_id: video.upload_id, ...plan };
+        rememberWork(order, video.duration);
+        return api.transcribe(order, onStep, signal);
+      };
       try {
         let job;
         try {
@@ -226,47 +258,89 @@ async function run(url, { sample = false } = {}) {
         } catch (err) {
           if (err.type !== "upload_gone") throw err;
           // The server has tidied the video away in the meantime: send it again.
-          setStep("fetch", 0, "");
-          const again = await api.inspect(await send(), onStep, signal);
-          state.upload = again.upload_id;
-          video = { ...video, upload_id: again.upload_id };
+          // It is still the same one for the person who aligned it.
+          video.upload_id = (await bring()).upload_id;
           job = await transcribe();
         }
-        state.upload = null;
-        align.close();
         if (file) keepVideo(job.job_id, file);          // to watch it along with the score
-        clearFile();
-        urlInput.value = "";
-        openJob(job);
-        library.refresh();
+        finish(job);
         return;
       } catch (err) {
-        // These can be put right by aligning differently, or using another part.
-        if (!["no_keyboard", "no_notes", "too_long", "validation"].includes(err.type)) throw err;
+        if (!TRY_AGAIN.includes(err.type)) throw err;
+        rememberWork(null);
         problem = explain(err).filter(Boolean).join(" ");
       }
     }
   } catch (err) {
-    if (err.name === "AbortError") { leaveVideo(); return; }
-    leaveVideo();
-    showMessage(...explain(err));
-  } finally {
-    state.abort = null;
+    if (!signal.aborted) giveUp(err);              // else somebody has left it, and may be busy with the next one
   }
 }
 
-/** Back to the start; the video on the server is not needed any more. */
+function finish(job) {
+  state.upload = null;
+  rememberWork(null);
+  align.close();
+  clearFile();
+  urlInput.value = "";
+  openJob(job);
+  library.refresh();
+}
+
+function giveUp(err) {
+  leaveVideo();
+  showMessage(...explain(err));
+}
+
+/** Back to the start. What is being done with the video is called off, here and on the server. */
 function leaveVideo() {
+  state.abort?.abort();
   if (state.upload) api.dropUpload(state.upload);
   state.upload = null;
+  rememberWork(null);
   align.close();
   setScene("idle");
 }
 
-$("cancel").addEventListener("click", () => {
-  if (state.abort) state.abort.abort();
-  setScene("idle");
+$("cancel").addEventListener("click", leaveVideo);
+
+// A phone that goes dark loses its connection.
+let sleepAgain = null;
+onScene((name) => {
+  if (name === "working") sleepAgain ||= keepAwake();
+  else { sleepAgain?.(); sleepAgain = null; }
 });
+
+// ---------- a page that was put away in the middle of it ----------
+// A phone does that to make room, and somebody may reload the page. The server
+// goes on with the transcription, so this tab remembers what it has asked for.
+const WORK = "video2notes.work";
+
+function rememberWork(order, length) {
+  try {
+    if (order) sessionStorage.setItem(WORK, JSON.stringify({ owner: state.user?.uid, order, length }));
+    else sessionStorage.removeItem(WORK);
+  } catch { /* nothing can be kept here: then the song is in the list when it is done */ }
+}
+
+function rememberedWork() {
+  try { return JSON.parse(sessionStorage.getItem(WORK)); } catch { return null; }
+}
+
+async function resume({ owner, order }) {
+  const { signal } = state.abort = new AbortController();
+  state.upload = order.upload_id;
+  startSteps("Reading your video");
+  setStep("survey", 0);
+  const known = await Promise.resolve(state.auth).then(() => true, () => false);
+  if (signal.aborted) return;
+  if (!known) { setScene("idle"); return; }                    // boot() says why; it can be resumed another time
+  if (state.user?.uid !== owner) { state.upload = null; leaveVideo(); return; }
+  try {
+    finish(await api.transcribe(order, onStep, signal, { again: true }));
+  } catch (err) {
+    if (!signal.aborted) giveUp(err);
+  }
+}
 
 // ============================================================
 // Coming and going
@@ -304,6 +378,7 @@ $("opening-back").addEventListener("click", () => {
 
 /** Somebody has signed in or out, or it has turned out who is signed in (null: nobody). */
 function changeUser(user) {
+  if (state.user && state.user.uid !== user?.uid) { clearAway(user); return; }
   state.user = user;
   $("account").classList.add("known");
   $("sign-in").hidden = Boolean(user);
@@ -315,30 +390,55 @@ function changeUser(user) {
     if (user.photoURL) $("user-photo").src = user.photoURL;
     hideMessage();
     if (scene() === "idle") route();
-  } else if (scene() === "studio") {
-    closeJob();
-    setScene("idle");
   }
 }
 
+/** Somebody else may be sitting here now: nothing of the last person stays, on the screen or behind it. */
+function clearAway(user) {
+  // From here on nothing gets out of this page, least of all in the next person's name. (Corrections
+  // that aren't saved yet stay on this device until their owner is back.)
+  api.setTokenProvider(() => new Promise(() => {}));
+  state.upload = null;                              // what the server is doing for them goes on
+  library.belongsTo(user ? user.uid : null);
+  closeJob();
+  leaveVideo();
+  clearFile();
+  location.replace("/");
+}
+
+/** The button that somebody has pressed before all of this was there (index.html), if any. */
+function pressedEarly() {
+  const { early } = window;
+  $("scene-idle").removeEventListener("click", early);
+  if (!early.pressed) return null;
+  early.pressed.textContent = early.label;
+  early.pressed.removeAttribute("aria-busy");
+  return early.pressed;
+}
+
 function boot() {
+  const press = pressedEarly();
+  chooseFile(fileInput.files[0]);
   stage.start();
   const returning = library.showRemembered();
   const shared = takeShared();
   if (shared) urlInput.value = shared;
 
+  const work = rememberedWork();
   if (settings.auth) {
     $("account").hidden = false;
     // Without a connection it can't be loaded: once more when there is one.
     state.auth = startAuth(changeUser).catch(async () => { await server.ready(); return startAuth(changeUser); });
     state.auth.catch(() => showMessage("Sign-in couldn't be loaded.", "Check your connection and reload the page."));
     api.setTokenProvider(async () => (await state.auth).getToken());
-    $("sign-in").addEventListener("click", ensureSignedIn);
+    $("sign-in").addEventListener("click", () => ensureSignedIn($("sign-in")));
     $("sign-out").addEventListener("click", async () => (await state.auth).signOut());
     if (returning) server.wake();
   } else {
     library.refresh();
   }
   route();
+  if (work && scene() === "idle") resume(work);
+  if (scene() === "idle") press?.click();
 }
 boot();

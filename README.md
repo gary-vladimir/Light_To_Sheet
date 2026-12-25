@@ -301,6 +301,10 @@ wakes the server gets the page first, while OpenCV, Google's libraries and
 yt-dlp load in the background (`src/later.py`, `start.sh`; see *Waking up* in
 [DEPLOYMENT.md](DEPLOYMENT.md)).
 
+Phones lock and trains go into tunnels. An upload goes on from what has arrived,
+and reading a video goes on when the connection breaks (`src/work.py`): the page
+finds its song afterwards, also when it was closed meanwhile.
+
 ## Web API
 
 All endpoints except `/api/config` and `/api/ready` need `Authorization: Bearer <Firebase ID token>`
@@ -310,12 +314,12 @@ All endpoints except `/api/config` and `/api/ready` need `Authorization: Bearer 
 |---|---|
 | `GET /api/config` | Whether sign-in is required, upload limits. |
 | `GET /api/ready` | Answers when everything is loaded, or names what can't be. Useful after a deploy. |
-| `POST /api/uploads` → `PUT /api/uploads/<id>?offset=N` | Upload a file in 8 MB pieces (Cloud Run rejects bodies over 32 MB). A wrong offset answers 409 with how much the server has, so uploads resume. |
-| `POST /api/inspect` | Body `{upload_id \| youtube_url}`. Finds the keyboard without transcribing; the last event of the stream has the `inspection`: size, duration, and `found.alignment` (`null` when no keyboard was recognised). The video stays on the server for the calls below. |
+| `POST /api/uploads` → `PUT /api/uploads/<id>?offset=N` | Upload a file in 8 MB pieces (Cloud Run rejects bodies over 32 MB). A wrong offset answers 409 with how much the server has, so uploads resume; `GET /api/uploads/<id>` says it too. |
+| `POST /api/inspect` | Body `{upload_id \| youtube_url}`. Finds the keyboard without transcribing; the last event of the stream has the `inspection`: size, duration, and `found.alignment` (`null` when no keyboard was recognised). The video stays on the server for the calls below. Takes `work_id` and `after` as well, see `/api/process`. |
 | `GET /api/uploads/<id>/frame?t=S` | A picture from the video; `?plate=1` for the scene without the notes. |
 | `POST /api/uploads/<id>/detect` | Body `{tilt}`: look for the keyboard again with the picture turned. |
-| `DELETE /api/uploads/<id>` | Forget the video. |
-| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Closing the connection stops the work. |
+| `DELETE /api/uploads/<id>` | Forget the video, and stop what is being done with it. |
+| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. With a `work_id` (a UUID of your choice, which becomes the song's id) the same request can be sent again after the connection broke, with `after`: how many events you have had. |
 | `GET /api/jobs` | Your songs, newest first. |
 | `GET /api/jobs/<id>` | One song with its full transcription. |
 | `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, with or without chord names, fingering and dynamics, and/or correct notes. `settings` and `edits` each replace what was there. `edits` is `{deleted: [ids], hands: {id: "L" \| "R"}, changed: {id: {midi?, start?, end?}}, added: [{id, midi, start, end, hand}], dismissed: [positions in maybe], kept: [ids]}`, every part optional. Ids are positions in `detected`; added notes count from 1,000,000. Times are seconds of the video, pitches as detected (before transposition). Send `edits_version` (from the song as opened) with `edits`: if the corrections have changed since, on another device say, nothing is stored and the answer is 409 `changed_elsewhere` with the song as `job`. `edits_sent` holds corrections that were sent just before and are not yet answered. 429 `busy` when two requests already wait for this song. |
@@ -354,6 +358,7 @@ src/
   pipeline.py           The whole journey; settings
   storage.py            Library (cloud or local)
   signin.py             Who is asking (Firebase)
+  work.py               Work that goes on when nobody is listening
   later.py, headstart.py  Load the slow libraries when they are needed
   page.py               The page with its settings, versions and headers
   errors.py             What can go wrong, in plain words

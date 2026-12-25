@@ -16,7 +16,6 @@ import hashlib
 import json
 import logging
 import os
-import queue
 import re
 import shutil
 import tempfile
@@ -27,13 +26,14 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
 
-from flask import Flask, Request, Response, abort, jsonify, request, send_from_directory, stream_with_context
+from flask import Flask, Request, Response, abort, jsonify, request, send_from_directory
 from werkzeug.security import safe_join
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
 from src.errors import AuthError, DownloadFailedError, NotPianoError, TranscriptionError, VideoError
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
+from src.work import Work, Works
 
 # The slow parts. Naming them here loads nothing: each is imported when it is
 # first used, or by the warm-up below. See ``src.later``.
@@ -69,11 +69,13 @@ app.request_class = _Request
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
+UPLOAD_BLOCK_BYTES = 256 * 1024
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
 
 # Two videos at a time is what a 2-CPU instance decodes comfortably.
 _decoding = threading.BoundedSemaphore(2)
+works = Works()
 # Single frames for the alignment screen: quick, but a scrubbing finger asks for many.
 _peeking = threading.BoundedSemaphore(3)
 _last_request: dict[str, float] = {}
@@ -92,6 +94,9 @@ if not AUTH_ENABLED:
 
 class UploadGone(ValueError):
     """The uploaded video is no longer on this server; the browser may send it again."""
+
+    def __init__(self):
+        super().__init__("That video is no longer on the server. Please send it again.")
 
 
 def current_user() -> dict:
@@ -373,10 +378,26 @@ def _read_upload_meta(upload_id: str, uid: str) -> dict:
         with open(os.path.join(_upload_dir(upload_id), "upload.json"), encoding="utf-8") as f:
             meta = json.load(f)
     except (OSError, json.JSONDecodeError):
-        raise UploadGone("That video is no longer on the server. Please send it again.")
+        raise UploadGone()
     if meta.get("uid") != uid:
-        raise UploadGone("That video is no longer on the server. Please send it again.")
+        raise UploadGone()
     return meta
+
+
+def _received(upload_id: str) -> int:
+    """How many bytes of a video have arrived so far."""
+    try:
+        return os.path.getsize(os.path.join(_upload_dir(upload_id), "video"))
+    except OSError:
+        raise UploadGone()
+
+
+def _still_needed(upload_id: str) -> None:
+    """Keep a video from being cleaned up for another while."""
+    try:
+        os.utime(_upload_dir(upload_id))
+    except OSError:
+        pass
 
 
 def _uploaded_video(upload_id: str, uid: str) -> tuple[str, dict]:
@@ -387,10 +408,7 @@ def _uploaded_video(upload_id: str, uid: str) -> tuple[str, dict]:
         raise ValueError("The upload did not finish. Please try again.")
     if not _looks_like_video(path):
         raise ValueError("That file doesn't look like a video. MP4, MOV, WebM, MKV and AVI work.")
-    try:
-        os.utime(_upload_dir(upload_id))            # still in use: not to be cleaned up yet
-    except OSError:
-        pass
+    _still_needed(upload_id)
     return path, meta
 
 
@@ -424,32 +442,46 @@ def api_upload_start(user):
 
     upload_id = _new_upload({"uid": user["uid"], "size": size,
                              "filename": str(body.get("filename") or "video")[:255]})
+    open(os.path.join(_upload_dir(upload_id), "video"), "wb").close()        # nothing of it has arrived yet
     return jsonify({"upload_id": upload_id, "chunk_bytes": CHUNK_BYTES})
+
+
+@app.route("/api/uploads/<upload_id>", methods=["GET"])
+@api
+def api_upload_state(user, upload_id: str):
+    """How much of a file has arrived: where to go on after the connection broke."""
+    upload_id = valid_id(upload_id)
+    _read_upload_meta(upload_id, user["uid"])
+    return jsonify({"received": _received(upload_id)})
 
 
 @app.route("/api/uploads/<upload_id>", methods=["PUT"])
 @api
 def api_upload_chunk(user, upload_id: str):
-    """Append one chunk. ``?offset=`` must equal the bytes received so far."""
+    """Append one chunk. ``?offset=`` must equal the bytes received so far.
+
+    It is written while it comes in: if the connection breaks in the middle of a
+    chunk, what has arrived doesn't have to be sent again.
+    """
     upload_id = valid_id(upload_id)
     meta = _read_upload_meta(upload_id, user["uid"])
-    path = os.path.join(_upload_dir(upload_id), "video")
-    data = request.get_data(cache=False)
-    with _uploads_lock:
-        received = os.path.getsize(path) if os.path.exists(path) else 0
-        try:
-            offset = int(request.args.get("offset", "-1"))
-        except ValueError:
-            offset = -1
-        if offset != received:
-            # Tell the client where to resume from instead of failing.
-            return jsonify({"received": received}), 409
-        if received + len(data) > meta["size"]:
-            raise ValueError("More data was sent than announced.")
-        with open(path, "ab") as f:
-            f.write(data)
-        received += len(data)
-    return jsonify({"received": received, "complete": received == meta["size"]})
+    _still_needed(upload_id)
+    offset = request.args.get("offset", -1, type=int)
+    while True:
+        data = request.stream.read(UPLOAD_BLOCK_BYTES)
+        with _uploads_lock:
+            received = _received(upload_id)
+            if offset != received:
+                # Tell the client where to resume from instead of failing. (Or this is the
+                # rest of a chunk whose client has gone on with another one meanwhile.)
+                return jsonify({"received": received}), 409
+            if received + len(data) > meta["size"]:
+                raise ValueError("More data was sent than announced.")
+            with open(os.path.join(_upload_dir(upload_id), "video"), "ab") as f:
+                f.write(data)
+        offset += len(data)
+        if not data:
+            return jsonify({"received": offset, "complete": offset == meta["size"]})
 
 
 # Magic bytes of the containers FFmpeg will be asked to open.
@@ -474,10 +506,12 @@ def _looks_like_video(path: str) -> bool:
 @app.route("/api/uploads/<upload_id>", methods=["DELETE"])
 @api
 def api_upload_delete(user, upload_id: str):
-    """Forget a video that will not be transcribed after all."""
+    """Forget a video that will not be transcribed after all, and stop what is being done with it."""
     upload_id = valid_id(upload_id)
     _read_upload_meta(upload_id, user["uid"])
-    shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
+    works.stop(upload_id)
+    with _uploads_lock:                             # some of it may be coming in at this moment
+        shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
     return jsonify({"ok": True})
 
 
@@ -485,8 +519,24 @@ def api_upload_delete(user, upload_id: str):
 # Long work, reported as it goes
 # ---------------------------------------------------------------------------
 
-class _Abandoned(Exception):
-    """Raised inside a job whose client is no longer listening."""
+# The page gives its work an id of its own. When the connection breaks, it asks for
+# the same work again and says how many events it has heard:
+#
+#     {"work_id": …, "upload_id": …}                 begin
+#     {"work_id": …, "upload_id": …, "after": 12}    go on listening
+#
+# The work has gone on in the meantime (src/work.py), and nothing is done twice.
+# Should the server have been started anew, it simply begins again.
+
+def _work_asked_for(uid: str, form) -> tuple[str, Response | None]:
+    """The id of the work, and what there is still to hear of it if it is known already."""
+    work_id = valid_id(form.get("work_id") or str(uuid.uuid4()))
+    work = works.find(work_id, uid)
+    try:
+        after = max(0, int(form.get("after") or 0))
+    except (TypeError, ValueError):
+        raise ValueError("Invalid number of events")
+    return work_id, _stream(work.listen(after)) if work else None
 
 
 def _too_soon(uid: str, what: str):
@@ -495,9 +545,10 @@ def _too_soon(uid: str, what: str):
     slot = f"{what}:{uid}"
     wait = RATE_LIMIT_SECONDS - (now - _last_request.get(slot, 0))
     if wait > 0 and not DEBUG:
+        seconds = int(wait) + 1
         return jsonify({
-            "error_type": "rate_limited",
-            "error": f"Give it {int(wait) + 1} more seconds before sending another video.",
+            "error_type": "rate_limited", "wait": seconds,
+            "error": f"Give it {seconds} more seconds before sending another video.",
         }), 429
     _last_request[slot] = now
     if len(_last_request) > 5000:               # don't remember everyone forever
@@ -506,80 +557,66 @@ def _too_soon(uid: str, what: str):
     return None
 
 
-def _follow(name: str, work_fn, first: dict, cleanup=lambda: None) -> Response:
-    """Run ``work_fn(emit, on_progress)`` in a thread; answer with its events as JSON lines.
+def _explain(name: str, e: Exception) -> dict:
+    """The ``error`` event for whatever went wrong. It says what to do about it."""
+    if isinstance(e, NotPianoError):
+        return {"error_type": "not_piano", "error": "This doesn't look like a piano video.",
+                "detail": "The title, description and channel don't mention piano or Synthesia."}
+    if isinstance(e, DownloadFailedError):
+        log.warning("%s: download failed: %s", name, e)
+        return {"error_type": "download_failed", "error": "Couldn't fetch that video from YouTube.",
+                "detail": "YouTube sometimes blocks downloads. Download the video yourself and upload the file."}
+    if isinstance(e, TranscriptionError):
+        return {"error_type": e.kind, "error": str(e)}
+    if isinstance(e, VideoError):
+        return {"error_type": "bad_video", "error": str(e)}
+    log.error("%s failed", name, exc_info=e)
+    return {"error_type": "processing_failed", "error": "Something went wrong while reading this video.",
+            "detail": "Try a shorter section, or a different copy of the video."}
 
-    Whatever goes wrong inside is turned into one ``error`` event that says
-    what to do about it.
+
+def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = None, cleanup=lambda: None) -> Response:
+    """Run ``work_fn(work, on_progress)`` in a thread; answer with its events as JSON lines.
+
+    ``started`` comes first, with the fields of ``first``, and ``done`` or one
+    ``error`` last. ``video`` is the upload that it works on: the work stops at its
+    next step when that is deleted.
     """
-    events: queue.Queue = queue.Queue()
-    # Set when nobody is listening any more: the person pressed Cancel, closed
-    # the tab or lost their connection. The worker stops at its next step
-    # instead of decoding a video for no one.
-    abandoned = threading.Event()
+    name = f"Work {work_id[:8]}"
 
-    def emit(event: str, **fields) -> None:
-        events.put({"event": event, **fields})
+    def run(work: Work) -> None:
+        def on_progress(stage: str, fraction: float, message: str) -> None:
+            work.check()
+            work.say("progress", stage=stage, fraction=round(float(fraction), 3), message=message)
 
-    def on_progress(stage: str, fraction: float, message: str) -> None:
-        if abandoned.is_set():
-            raise _Abandoned()
-        emit("progress", stage=stage, fraction=round(float(fraction), 3), message=message)
-
-    def run() -> None:
+        work.say("started", **first)
         try:
-            work_fn(emit, on_progress)
-        except _Abandoned:
-            log.info("%s: stopped, the client went away", name)
-        except NotPianoError:
-            emit("error", error_type="not_piano", error="This doesn't look like a piano video.",
-                 detail="The title, description and channel don't mention piano or Synthesia.")
-        except DownloadFailedError as e:
-            log.warning("%s: download failed: %s", name, e)
-            emit("error", error_type="download_failed", error="Couldn't fetch that video from YouTube.",
-                 detail="YouTube sometimes blocks downloads. Download the video yourself and upload the file.")
-        except TranscriptionError as e:
-            emit("error", error_type=e.kind, error=str(e))
-        except VideoError as e:
-            emit("error", error_type="bad_video", error=str(e))
-        except Exception:
-            log.exception("%s failed", name)
-            emit("error", error_type="processing_failed",
-                 error="Something went wrong while reading this video.",
-                 detail="Try a shorter section, or a different copy of the video.")
+            work_fn(work, on_progress)
+        except Exception as e:
+            if work.stopped:                    # without its video anything may have gone wrong
+                log.info("%s: called off", name)
+                work.say("error", error_type="stopped", error="This was called off.")
+            else:
+                work.say("error", **_explain(name, e))
         finally:
             cleanup()
-            events.put(None)
 
-    threading.Thread(target=run, name=name, daemon=True).start()
+    return _stream(works.start(work_id, uid, run, video).listen())
 
-    @stream_with_context
-    def stream():
-        try:
-            yield json.dumps({"event": "started", **first}) + "\n"
-            while True:
-                try:
-                    event = events.get(timeout=10)
-                except queue.Empty:
-                    yield '{"event":"ping"}\n'      # keeps proxies from closing an idle stream
-                    continue
-                if event is None:
-                    return
-                yield json.dumps(event, ensure_ascii=False) + "\n"
-        finally:
-            # Reached when the stream ends for any reason, including the
-            # client hanging up (the server then closes this generator).
-            abandoned.set()
 
-    return Response(stream(), mimetype="application/x-ndjson", headers={
+def _stream(lines) -> Response:
+    return Response(lines, mimetype="application/x-ndjson", headers={
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
     })
 
 
-def _claim_decoder() -> None:
-    if not _decoding.acquire(timeout=600):
-        raise TranscriptionError("The server is busy. Please try again in a minute.", "busy")
+def _claim_decoder(work: Work) -> None:
+    for _ in range(600):
+        if _decoding.acquire(timeout=1):
+            return
+        work.check()
+    raise TranscriptionError("The server is busy. Please try again in a minute.", "busy")
 
 
 # ---------------------------------------------------------------------------
@@ -598,6 +635,9 @@ def api_inspect(user):
     """
     uid = user["uid"]
     form = request.get_json(silent=True) or {}
+    work_id, known = _work_asked_for(uid, form)
+    if known:
+        return known
     youtube_url = str(form.get("youtube_url") or "").strip()
     upload_id = str(form.get("upload_id") or "").strip()
     if upload_id:
@@ -613,7 +653,7 @@ def api_inspect(user):
         upload_id = _new_upload({"uid": uid, "size": 0, "filename": ""})
     finished = threading.Event()
 
-    def look(emit, on_progress) -> None:
+    def look(work, on_progress) -> None:
         folder = _upload_dir(upload_id)
         if fetched:
             on_progress("download", 0.0, "Fetching the video from YouTube")
@@ -626,7 +666,7 @@ def api_inspect(user):
             on_progress("download", 1.0, "Video downloaded")
         path, meta = _uploaded_video(upload_id, uid)
         on_progress("survey", 0.0, "Looking for the keyboard")
-        _claim_decoder()
+        _claim_decoder(work)
         try:
             about, plate = inspection.inspect_video(path)
         finally:
@@ -636,13 +676,13 @@ def api_inspect(user):
         title = meta.get("title") or os.path.splitext(os.path.basename(meta["filename"]))[0]
         on_progress("survey", 1.0, f"Found {about['found']['keys']}" if about["found"] else "")
         finished.set()
-        emit("done", inspection={"upload_id": upload_id, "title": title, "has_plate": plate is not None, **about})
+        work.say("done", inspection={"upload_id": upload_id, "title": title, "has_plate": plate is not None, **about})
 
     def cleanup() -> None:
         if fetched and not finished.is_set():
             shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
 
-    return _follow(f"inspect-{upload_id[:8]}", look, {"upload_id": upload_id}, cleanup)
+    return _follow(work_id, uid, look, {"upload_id": upload_id}, upload_id, cleanup)
 
 
 @app.route("/api/uploads/<upload_id>/frame", methods=["GET"])
@@ -737,9 +777,15 @@ def _summary_for_card(document: dict) -> dict:
     music = document.get("music", {})
     summary = document.get("summary", {})
     first, last = summary.get("first_note"), summary.get("last_note")
+    seconds = None
+    if first is not None and last is not None:
+        # What the player's clock says at the end, or else the list and the open song would disagree. It sets off a
+        # moment before the first bar line or note, and lets the last one fade (spanOf in studio.js).
+        begins = max(0.0, min(first, *(music.get("measure_times") or [first])[:1]) - 0.4)
+        seconds = int(last + 0.8 - begins)
     return {
         "notes": summary.get("notes"),
-        "seconds": round(last - first, 1) if first is not None and last is not None else None,
+        "seconds": seconds,
         "bpm": music.get("bpm"),
         "key": (music.get("key") or {}).get("name"),
         "time_signature": music.get("time_signature_name"),
@@ -754,10 +800,19 @@ def api_process(user):
     Each line is an event: ``progress`` while working, then exactly one of
     ``done`` (with the finished job) or ``error``. Keeping the request open
     for the duration is deliberate — on Cloud Run, CPU is only guaranteed
-    while a request is in flight.
+    while a request is in flight. The song gets the id of the work.
     """
     uid = user["uid"]
     form = request.get_json(silent=True) or request.form
+    job_id, known = _work_asked_for(uid, form)
+    if known:
+        return known
+    if form.get("after") is not None:           # asked for again: it may have been finished long ago
+        store = storage.get_store()
+        job = store.get(uid, job_id)
+        if job:
+            finished = {"event": "done", "job": _job_payload(job, _load_document(store, uid, job_id))}
+            return _stream([json.dumps(finished, ensure_ascii=False) + "\n"])
 
     youtube_url = str(form.get("youtube_url") or "").strip()
     upload_id = str(form.get("upload_id") or "").strip()
@@ -780,9 +835,8 @@ def api_process(user):
         upload_id = valid_id(upload_id)
         uploaded_path, meta = _uploaded_video(upload_id, uid)
     _clean_work_dir()
-    job_id = str(uuid.uuid4())
-    work = os.path.join(WORK_DIR, f"job-{job_id}")
-    os.makedirs(work, exist_ok=True)
+    folder = os.path.join(WORK_DIR, f"job-{job_id}")
+    os.makedirs(folder, exist_ok=True)
 
     # Everything that touches the request object happens here, before the
     # worker thread starts.
@@ -798,25 +852,25 @@ def api_process(user):
         source["source_filename"] = meta["filename"] or None
         title = meta.get("title") or os.path.splitext(os.path.basename(meta["filename"]))[0]
     else:
-        video_path = os.path.join(work, "video")
+        video_path = os.path.join(folder, "video")
         direct_file.save(video_path)
         source["source_filename"] = direct_file.filename
         title = os.path.splitext(os.path.basename(direct_file.filename))[0]
 
     if not upload_id and video_path and not _looks_like_video(video_path):
-        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
         raise ValueError("That file doesn't look like a video. MP4, MOV, WebM, MKV and AVI work.")
 
-    def transcribe_it(emit, on_progress) -> None:
+    def transcribe_it(work, on_progress) -> None:
         nonlocal video_path, title
         if video_path is None:
             on_progress("download", 0.0, "Fetching the video from YouTube")
-            video_path, yt_title, video_id = downloader.download_youtube_video(youtube_url, work)
+            video_path, yt_title, video_id = downloader.download_youtube_video(youtube_url, folder)
             title = yt_title or title
             source["video_id"] = video_id
             on_progress("download", 1.0, "Video downloaded")
 
-        _claim_decoder()
+        _claim_decoder(work)
         try:
             result = pipeline.transcribe(
                 video_path,
@@ -825,10 +879,6 @@ def api_process(user):
                 source={k: v for k, v in source.items() if v},
                 progress=on_progress,
             )
-        except _Abandoned:
-            if upload_id:                       # they left: nobody will align it again
-                shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
-            raise
         finally:
             _decoding.release()
 
@@ -847,7 +897,7 @@ def api_process(user):
             "summary": _summary_for_card(result.document),
         }
         job = storage.get_store().save(uid, job_id, meta, files)
-        emit("done", job=_job_payload(job, result.document))
+        work.say("done", job=_job_payload(job, result.document))
         log.info("Job %s: %d notes in %.1fs", job_id, result.document["summary"]["notes"],
                  result.document["engine"].get("seconds", 0))
         # The video has served its purpose. (After an error it stays a while,
@@ -855,8 +905,8 @@ def api_process(user):
         if upload_id:
             shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
 
-    return _follow(f"job-{job_id[:8]}", transcribe_it, {"job_id": job_id},
-                   cleanup=lambda: shutil.rmtree(work, ignore_errors=True))
+    return _follow(job_id, uid, transcribe_it, {"job_id": job_id}, upload_id or None,
+                   lambda: shutil.rmtree(folder, ignore_errors=True))
 
 
 # ---------------------------------------------------------------------------
@@ -1039,8 +1089,10 @@ def api_job_file(user, job_id: str, filename: str):
 
     response = Response(data, mimetype=storage.CONTENT_TYPES.get(filename, "application/octet-stream"))
     # The pictures never change; the score and MIDI do whenever it is re-notated.
-    immutable = filename.endswith(".jpg")
-    response.headers["Cache-Control"] = "private, max-age=86400" if immutable else "no-store"
+    # What a browser keeps is for this sign-in only, not for whoever uses it next.
+    if filename.endswith(".jpg"):
+        response.headers["Cache-Control"] = "private, max-age=86400"
+        response.headers["Vary"] = "Authorization"
     if request.args.get("download"):
         name = _DOWNLOAD_NAMES[filename].format(title=storage.sanitize_filename(job.get("title") or "song"))
         ascii_name = name.encode("ascii", "ignore").decode() or "download"

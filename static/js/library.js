@@ -20,9 +20,10 @@ const dates = new Map();                 // a song's id -> where it says when it
 export function showRemembered() {
   const last = recall("library", null);
   if (!last || !Array.isArray(last.jobs) || (last.owner === EVERYBODY) !== (owner === EVERYBODY)) return false;
-  owner = last.owner;
-  show(last);
-  return last.jobs.length > 0;
+  const { owner: whose, ...list } = last;
+  owner = whose;
+  show(list);
+  return list.jobs.length > 0;
 }
 
 /** Whose songs to show: the id of whoever is signed in, null for nobody. */
@@ -41,7 +42,16 @@ export async function refresh() {
   if (owner === NOBODY) return;
   const mine = ++turn;
   let answer;
-  try { answer = await api.listJobs(); } catch { return; }
+  try {
+    answer = await api.listJobs();
+  } catch (err) {
+    if (mine !== turn) return;
+    // Without a word it would look as if there were no songs, or no new ones.
+    [$("library-note").textContent] = explain(err);
+    $("library").hidden = false;
+    shown = "";
+    return;
+  }
   if (mine !== turn) return;
   remember("library", { owner, ...answer });
   show(answer);

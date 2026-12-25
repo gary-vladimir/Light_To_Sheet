@@ -203,7 +203,10 @@ def test_it_can_be_installed(client):
     answer = client.get("/manifest.webmanifest")
     assert answer.status_code == 200 and answer.mimetype == "application/manifest+json"
     told = answer.get_json()
-    assert (told["name"], told["display"], told["start_url"], told["scope"]) == ("video2notes", "standalone", "/", "/")
+    assert (told["name"], told["start_url"], told["scope"]) == ("video2notes", "/", "/")
+    # An iPhone goes by "display" alone, and nobody could sign in to an app there (static/js/auth.js).
+    assert (told["display_override"], told["display"]) == (["standalone"], "minimal-ui")
+    assert "apple-mobile-web-app-capable" not in html
     assert f'<meta name="theme-color" content="{told["theme_color"]}">' in html
     shapes = set()
     for icon in told["icons"]:
@@ -283,6 +286,17 @@ def test_songs_travel_compressed_too(client, monkeypatch):
 def test_answers_are_never_stored_unless_they_say_so(client):
     assert client.get("/api/config").headers["Cache-Control"] == "no-store"
     assert client.get("/api/nothing").headers["Cache-Control"] == "no-store"
+
+
+def test_a_kept_picture_is_for_this_sign_in_only(client, monkeypatch):
+    import app as web
+
+    store = SimpleNamespace(get=lambda *_: {"title": "Song"}, read=lambda *_: b"data")
+    monkeypatch.setattr(web.storage, "get_store", lambda: store)
+    song = "/api/jobs/12345678-1234-4123-8123-123456789abc/files/"
+    picture = client.get(f"{song}roll.jpg").headers
+    assert (picture["Cache-Control"], picture["Vary"]) == ("private, max-age=86400", "Authorization")
+    assert client.get(f"{song}song.mid").headers["Cache-Control"] == "no-store"
 
 
 def test_our_own_errors_are_json(client, monkeypatch):

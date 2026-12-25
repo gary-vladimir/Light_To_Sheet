@@ -12,8 +12,16 @@ const firebaseConfig = {
   measurementId: "G-2JFB5T0109",
 };
 
+// An app on an iPhone's home screen can't sign in. The window that opens there
+// has no way to tell us how it went, and Firebase would wait for it for ever. So
+// the manifest asks for an app of its own only in display_override, which Safari
+// doesn't know: a page on the home screen then opens in Safari. Since iOS 26 it is
+// up to the person who adds it, and somebody may be here all the same.
+const HOME_SCREEN = "Google's window doesn't work in an app on the home screen. Open this page in Safari instead. "
+  + "To have it on the home screen, add it from there with “Open as Web App” switched off.";
+
 const ADVICE = {
-  "auth/popup-blocked": "Your browser blocked the window for it. Allow pop-ups for this page, then try again.",
+  "auth/popup-blocked": "Your browser blocked the window for it. Try again, or allow pop-ups for this page.",
   "auth/network-request-failed": "Check your connection and try again.",
 };
 
@@ -33,6 +41,7 @@ export async function startAuth(onChange) {
 
   return {
     async signIn() {
+      if (navigator.standalone) throw new Error(HOME_SCREEN);          // only Apple's phones and tablets say so
       try {
         await lib.signInWithPopup(auth, provider);
         return true;

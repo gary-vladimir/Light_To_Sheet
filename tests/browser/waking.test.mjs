@@ -2,6 +2,7 @@
 // connection: nothing is lost, and people are told what they are waiting for.
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
+import { join } from "node:path";
 import { launch } from "./chrome.mjs";
 import { openGate } from "./gate.mjs";
 
@@ -19,7 +20,10 @@ const said = (id) => page.eval((i) => { const el = document.getElementById(i); r
 const until = (id, text) => page.waitFor((i, t) => document.getElementById(i).textContent.includes(t), { args: [id, text] });
 const quiet = () => page.waitFor(() => [...document.querySelectorAll("[data-news]")].every((el) => !el.textContent));
 const place = (selector) => page.eval((s) => document.querySelector(s).getBoundingClientRect().top, selector);
-const firstVisit = () => page.cdp("Storage.clearDataForOrigin", { origin: gate.url, storageTypes: "all" });
+const firstVisit = async () => {
+  await page.cdp("Storage.clearDataForOrigin", { origin: gate.url, storageTypes: "all" });
+  await page.cdp("Network.setCacheDisabled", { cacheDisabled: true });
+};
 
 test("the page works at once, and says what the server is doing without moving", async () => {
   await firstVisit();
@@ -37,12 +41,35 @@ test("the page works at once, and says what the server is doing without moving",
   assert.deepEqual(page.problems, []);
 });
 
+test("a press before the page's files are there shows at once that it counts, and is carried out once", async () => {
+  await firstVisit();
+  gate.sleep(Infinity, { of: (path) => path.endsWith("/js/main.js") });
+  const loaded = page.goto(gate.url);
+  await gate.took.soon("/js/main.js");
+  await page.waitFor(() => window.early);
+  await page.eval(() => { window.same = true; });
+  const button = () => page.eval(() => [document.querySelector("#go").textContent, document.querySelector("#go").getAttribute("aria-busy")]);
+  await page.upload("#file-input", [join(import.meta.dirname, "../../static/sample/ode-to-joy.mp4")]);
+  await page.click("#go");
+  await page.click("#go");
+  assert.deepEqual(await button(), ["One moment", "true"]);
+  gate.awake();
+  await loaded;
+  await gate.took.soon("POST /api/inspect");
+  assert.deepEqual(await button(), ["Transcribe", null]);
+  assert.equal(gate.took("POST /api/uploads").length, 1);
+  assert.ok(await page.eval(() => window.same), "the browser hasn't sent the form by itself");
+  await page.click("#cancel");
+  assert.deepEqual(page.problems, []);
+});
+
 test("the songs of the last visit are there before the server", async () => {
   asleep();
   await page.goto(gate.url);
   await page.waitFor(() => document.querySelector("#library-list li"));
   await until("songs-waiting", "waking up");
   assert.equal(await said("start-waiting"), "", "it is said once");
+  await page.eval(() => { document.querySelector("#library-list li").same = true; });
   // One is pressed: it opens as soon as the server can send it.
   const title = await page.eval(() => document.querySelector(".song-name").textContent);
   await page.click(".song-open");
@@ -52,7 +79,20 @@ test("the songs of the last visit are there before the server", async () => {
   assert.equal(await page.eval(() => document.querySelector("#song-title").textContent), title);
   await page.click("#new-video");
   assert.notEqual(await page.eval(() => document.querySelector(".song-when").textContent), "Opening…");
+  assert.ok(await page.eval(() => document.querySelector("#library-list li").same), "the list is only built anew when it is another one");
   assert.deepEqual(page.problems, []);
+});
+
+test("songs that can't be fetched don't look like no songs", async () => {
+  await firstVisit();
+  gate.fail(500, Infinity, { of: (path) => path === "/api/jobs", says: { error: "Something went wrong on the server." } });
+  await page.goto(gate.url);
+  await until("library-note", "Something went wrong on the server.");
+  assert.match(await page.eval(() => document.querySelector("#library").innerText), /^Your songs/);
+  gate.awake();
+  await page.eval(async (address) => (await import(address)).refresh(), await page.module("library.js"));
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  assert.doesNotMatch(await said("library-note"), /wrong/);
 });
 
 test("a link to a song says that the song is being opened, and never shows the start screen", async () => {

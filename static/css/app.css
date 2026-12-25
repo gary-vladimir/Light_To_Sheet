@@ -235,7 +235,7 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 .go:hover { background: #fff; }
-.go:disabled { background: #6d6d7c; cursor: default; }
+.go:disabled, .go[aria-busy="true"] { background: #6d6d7c; cursor: default; }
 
 .chosen {
   display: flex; align-items: baseline; gap: 10px;
@@ -261,7 +261,7 @@ button { cursor: pointer; }
 
 /* ---------- library ---------- */
 .library { margin-top: 44px; }
-.library-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.library-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; margin-bottom: 8px; }
 .library h2 { font-family: var(--display); font-weight: 480; font-size: 1.35rem; letter-spacing: -0.01em; margin: 0; }
 .library-note { margin: 0; color: var(--ink-faint); font-size: 13px; }
 .library-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }

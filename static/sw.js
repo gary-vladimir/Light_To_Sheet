@@ -10,7 +10,8 @@
 //
 // Everything under /api/ (sign-in, uploads, progress) and everything that isn't
 // a plain GET passes by untouched. How to get rid of all this in an emergency:
-// DEPLOYMENT.md, "Switching the service worker off".
+// DEPLOYMENT.md, "Switching the service worker off". Going back to a version from
+// before there was a service worker takes nothing: this one then goes by itself.
 
 const { version, files } = self.PAGE;
 const MINE = `page-${version}`;
@@ -31,8 +32,27 @@ self.addEventListener("install", (event) => {
 });
 
 async function keepPage() {
-  const cache = await caches.open(MINE);
   try {
+    await fetchPage();
+  } catch (err) {
+    if (err.name !== "QuotaExceededError") throw err;
+    // There isn't room for two versions. Without the one before, the page comes
+    // from the server for once; with it, nobody would ever get past it.
+    for (const name of await caches.keys()) await clear(name);
+    await fetchPage();
+  }
+}
+
+/** Throws a cache away, file by file: as a whole it would take up its room for as long as the worker before has it open. */
+async function clear(name) {
+  const cache = await caches.open(name);
+  await Promise.all((await cache.keys()).map((request) => cache.delete(request)));
+  await caches.delete(name);
+}
+
+async function fetchPage() {
+  try {
+    const cache = await caches.open(MINE);
     // While a new version is being published, a server with the other one may answer.
     const page = await fetch("/", { cache: "no-cache" });
     if (!page.ok || !isMine(await page.clone().text())) throw new Error(`The server has another version than ${version}.`);
@@ -55,7 +75,12 @@ async function takeOver() {
   // Lets the browser ask the server while it is still starting this worker.
   if (self.registration.navigationPreload) await self.registration.navigationPreload.enable();
   await self.clients.claim();
-  for (const page of await self.clients.matchAll()) page.postMessage({ version });
+  await tellPages(version);
+}
+
+/** Which version there is from now on. A page with another one changes over when it suits (shell.js). */
+async function tellPages(now) {
+  for (const page of await self.clients.matchAll()) page.postMessage({ version: now });
 }
 
 self.addEventListener("fetch", (event) => {
@@ -84,14 +109,27 @@ async function askServer(event) {
   try {
     const answer = (await event.preloadResponse) || (await fetch(event.request));
     if (answer.status === 429 || answer.status >= 500) return null;
-    // With another version there is another worker. The browser looks for it by
-    // itself, but not when the page is closed before a sleeping server has woken up.
     const copy = answer.clone();
-    event.waitUntil(copy.text().then((html) => isMine(html) || self.registration.update()).catch(() => {}));
+    event.waitUntil(copy.text().then((html) => isMine(html) || (answer.ok && follow())).catch(() => {}));
     return answer;
   } catch {
     return null;
   }
+}
+
+/**
+ * The server has another version of the page, and so another worker. The browser
+ * looks for that by itself, but not when the page is closed before a sleeping
+ * server has woken up.
+ */
+async function follow() {
+  const { status } = await fetch("/sw.js", { cache: "no-store" });
+  if (status !== 404) return self.registration.update();
+  // A version from before there was a worker. A browser keeps the one it has, even
+  // when it is gone from the server, and would show this version for ever.
+  for (const name of await caches.keys()) await caches.delete(name);
+  await self.registration.unregister();
+  await tellPages("");
 }
 
 async function openFile(request) {
@@ -119,8 +157,10 @@ async function keepOther(url) {
   return answer;
 }
 
-// What the page had already fetched from others before there was a worker.
 self.addEventListener("message", (event) => {
+  // Somebody came back to a page that had been open for long: is there a new version?
+  if (event.data && event.data.look) event.waitUntil(follow().catch(() => {}));
+  // What the page had already fetched from others before there was a worker.
   const addresses = (event.data && event.data.keep) || [];
   event.waitUntil(Promise.allSettled(addresses.filter(isOther).map(async (url) => {
     if (!(await caches.match(url, { ignoreVary: true }))) await keepOther(url);

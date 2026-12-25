@@ -10,20 +10,24 @@ const HERE = "https://video2notes.test", OURS = "aaaaaaaaaa", NEXT = "bbbbbbbbbb
 const html = (version, more = {}) => new Response(`<script src="/static/${version}/js/main.js"></script>`, { headers: { "Content-Type": "text/html" }, ...more });
 const absolute = (request) => new URL(typeof request === "string" ? request : request.url, HERE).href;
 
-/** Cache storage, as far as the worker uses it. */
-function cacheStorage(fetch) {
+/** Cache storage, as far as the worker uses it. room.files: how many files fit in. */
+function cacheStorage(fetch, room) {
   const all = new Map();
+  const fits = (more) => {
+    if ([...all.values()].reduce((sum, kept) => sum + kept.size, more) > room.files) throw new DOMException("Quota exceeded.", "QuotaExceededError");
+  };
   const open = async (name) => {
     if (!all.has(name)) all.set(name, new Map());
     const kept = all.get(name);
     return {
       match: async (request) => kept.get(absolute(request))?.clone(),
-      put: async (request, response) => { kept.set(absolute(request), response); },
+      put: async (request, response) => { fits(1); kept.set(absolute(request), response); },
       delete: async (request) => kept.delete(absolute(request)),
       keys: async () => [...kept.keys()].map((url) => ({ url })),
       addAll: async (urls) => {
         const answers = await Promise.all(urls.map((url) => fetch(url)));
         if (answers.some((a) => !a.ok)) throw new TypeError("Request failed");
+        fits(urls.length);
         urls.forEach((url, i) => kept.set(absolute(url), answers[i]));
       },
     };
@@ -36,14 +40,15 @@ function cacheStorage(fetch) {
 }
 
 /** A worker of our version, in a browser with this network: net(url) gives a Response, or throws. */
-function start(net) {
+function start(net, room = { files: Infinity }) {
   const listeners = {}, asked = [], did = { updates: 0, told: [] };
   const fetch = async (request, options) => { asked.push(absolute(request)); return net(absolute(request), options); };
-  const caches = cacheStorage(fetch);
+  const caches = cacheStorage(fetch, room);
   const self = {
     PAGE: { version: OURS, files: ["js/main.js", "css/app.css"] },
     location: new URL(HERE), addEventListener: (type, fn) => { listeners[type] = fn; }, skipWaiting: async () => { did.skipped = true; },
-    registration: { update: async () => { did.updates++; }, navigationPreload: { enable: async () => { did.preload = true; } } },
+    registration: { update: async () => { did.updates++; }, unregister: async () => { did.left = true; },
+      navigationPreload: { enable: async () => { did.preload = true; } } },
     clients: { claim: async () => {}, matchAll: async () => [{ postMessage: (message) => did.told.push(message) }] },
   };
   vm.runInNewContext(SOURCE, { self, caches, fetch, URL, Response, Error, setTimeout, console });
@@ -61,12 +66,13 @@ function start(net) {
 const server = (version = OURS) => async (url) => {
   const { pathname } = new URL(url);
   if (pathname === "/") return html(version);
+  if (pathname === "/sw.js") return new Response("a worker");
   return pathname.startsWith(`/static/${version}/`) ? new Response(`file of ${version}`) : new Response("gone", { status: 404 });
 };
-async function installed(net = server()) {
+async function installed(net = server(), { empty = false } = {}) {
   let now = net;
   const worker = start((...args) => now(...args));
-  await worker.send("install").done();
+  if (!empty) await worker.send("install").done();
   await worker.send("activate").done();
   worker.asked.length = 0;
   return Object.assign(worker, { network(next) { now = next; } });
@@ -92,6 +98,22 @@ test("when anything is missing, nothing is kept and it is not used", async () =>
     assert.deepEqual(await worker.caches.keys(), []);
     assert.ok(!worker.did.skipped);
   }
+});
+
+test("with a full disk the version before makes room, and an old page never stays for good", async () => {
+  const before = async (worker) => { await (await worker.caches.open("page-1")).put("/", html("1")); await worker.caches.open("others"); };
+  const room = { files: 3 }, worker = start(server(), room);                   // the page and its two files
+  await before(worker);
+  await worker.send("install").done();
+  assert.deepEqual(await worker.caches.keys(), [`page-${OURS}`]);
+
+  const none = start(server(), { files: 1 });
+  await before(none);
+  await assert.rejects(none.send("install").done(), { name: "QuotaExceededError" });
+  assert.deepEqual(await none.caches.keys(), []);
+  // The worker before is still in charge then, with nothing left to show: it lets the server answer.
+  const old = await installed(server(NEXT), { empty: true });
+  assert.match(await (await old.visit().answer).text(), new RegExp(NEXT));
 });
 
 test("the page comes from the server if it answers in time", async () => {
@@ -143,9 +165,41 @@ test("another version on the server is fetched for the next visit, however late 
   await settled();
   mock.timers.tick(1000);
   assert.match(await (await slow.answer).text(), new RegExp(OURS));
+  worker.network(server(NEXT));
   wake(html(NEXT));                                     // the page may be closed by now
   await slow.done();
   assert.equal(worker.did.updates, 2);
+  await worker.send("message", { data: { look: true } }).done();      // or it has been open for days
+  assert.equal(worker.did.updates, 3);
+  assert.ok(!worker.did.left);
+});
+
+test("back at a version from before there was a worker, it goes, with all that it kept", async () => {
+  const before = async (url) => (new URL(url).pathname === "/" ? new Response("the page of yesterday") : new Response("Not Found", { status: 404 }));
+  const worker = await installed();
+  await worker.caches.open("others");
+  worker.did.told.length = 0;
+  worker.network(before);
+  const visit = worker.visit();
+  assert.equal(await (await visit.answer).text(), "the page of yesterday");
+  await visit.done();
+  assert.ok(worker.did.left);
+  assert.equal(worker.did.updates, 0);
+  assert.deepEqual(await worker.caches.keys(), []);
+  assert.deepEqual({ ...worker.did.told[0] }, { version: "" }, "a page that is open hears of it");
+
+  // An error is no version, and neither is a server that says nothing about its worker.
+  for (const status of [404, 403, 503]) {
+    const other = await installed();
+    other.network(async (url) => (new URL(url).pathname === "/" && status !== 503 ? new Response("no", { status }) : new Response("Error", { status })));
+    await other.visit().done();
+    assert.ok(!other.did.left, String(status));
+  }
+  const half = await installed();
+  half.network(async (url) => (new URL(url).pathname === "/" ? html(NEXT) : new Response("Error", { status: 503 })));
+  await half.visit().done();
+  assert.ok(!half.did.left);
+  assert.equal((await half.caches.keys()).length, 1);
 });
 
 test("a request the browser has already sent ahead is used", async () => {

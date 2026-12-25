@@ -22,6 +22,11 @@ const NEWS = {
     songs: "The server is waking up",
     going: "The server is waking up. One moment.",
   },
+  broken: {
+    start: "The connection broke off. This page tries to get it back.",
+    songs: "The connection broke off",
+    going: "The connection broke off. This goes on as soon as it is back.",
+  },
   offline: {
     start: "You're offline. Everything is back as soon as you're connected again.",
     songs: "You're offline",
@@ -61,7 +66,10 @@ document.addEventListener("visibilitychange", prepare);
 for (const type of ["pointermove", "pointerdown", "keydown"]) {
   addEventListener(type, () => server.wake(), { capture: true, passive: true });
 }
+// And don't let them wait for the next try when the connection is back, or when
+// they look at the page again: a phone that was locked has lost its connection.
 addEventListener("online", () => server.nudge());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) server.nudge(); });
 
 /** A link that was shared with the installed app (share_target in the manifest). It is taken out of the address. */
 export function takeShared() {
@@ -106,16 +114,19 @@ if (workers) (wanted ? keepPage() : dropPage()).catch((err) => console.info("The
 // It is fetched in the background while the old one is in use, and shows the next
 // time the page is opened. A page that is never closed looks for it when somebody
 // comes back to it, and changes over by itself: at the very start if nobody has
-// touched it yet, or later while nobody is looking.
+// touched it yet, or once it has been put aside for some minutes. (On a phone the
+// window for signing in or choosing a video hides the page as well, but not for long.)
 const LONG = 30 * 60 * 1000;
-let newer = false, touched = false, left = 0;
+const ASIDE = 5 * 60 * 1000;
+let newer = false, touched = Boolean(window.early.pressed), left = 0;
 for (const type of ["pointerdown", "keydown", "dragenter"]) {
   addEventListener(type, () => { touched = true; }, { once: true, capture: true, passive: true });
 }
 const atRest = () => scene() === "idle" && !$("url-input").value && $("chosen").hidden && !document.querySelector("dialog[open]");
 
 function changeOver() {
-  if (!newer || !atRest() || (touched && !document.hidden)) return;
+  const aside = document.hidden && Date.now() - left >= ASIDE;
+  if (!newer || !atRest() || (touched && !aside)) return;
   const last = Number(sessionStorage.getItem("changed over") || 0);
   if (Date.now() - last < 60000) return;            // two servers with different versions: don't go back and forth
   sessionStorage.setItem("changed over", String(Date.now()));
@@ -124,7 +135,7 @@ function changeOver() {
 
 if (workers) {
   workers.addEventListener("message", ({ data }) => {
-    if (!data || !data.version || data.version === VERSION) return;
+    if (!data || data.version === undefined || data.version === VERSION) return;
     newer = true;
     changeOver();
   });
@@ -132,10 +143,10 @@ if (workers) {
 document.addEventListener("visibilitychange", async () => {
   if (document.hidden) {
     left = Date.now();
-    setTimeout(changeOver, 20000);
+    setTimeout(changeOver, ASIDE + 100);
     return;
   }
   const away = Date.now() - left;
   setTimeout(() => { if (!document.hidden) server.wake(); }, 1000);      // not for a tab that is only passed by
-  if (away > LONG && workers) (await workers.getRegistration("/"))?.update().catch(() => {});
+  if (away > LONG) workers?.controller?.postMessage({ look: true });
 });

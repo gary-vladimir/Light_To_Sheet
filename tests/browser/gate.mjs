@@ -8,12 +8,15 @@
 //   gate.sleep(7000);                  // the next request wakes the app up; all wait until it is there
 //   gate.sleep();                      // the same, until gate.awake()
 //   gate.fail(503, 4);                 // the next four requests are answered by the platform
-//   gate.fail(503, 4, { says: {…} });  // … or by the app, whose errors are JSON
+//   gate.fail(503, 4, { says: {…} });  // … or by the app, whose errors are JSON (a list: one after the other)
 //   gate.away();                       // no connection at all
+//   gate.cut("?offset=0", 60000);      // … from the moment on that this many bytes of a request have passed
 //   gate.awake();                      // back to normal
 //   gate.deploy("aaaaaaaaaa");         // from now on the page is served as this version
 //   gate.took("/api/");                // the requests that got here, "GET /api/config"
 //   await gate.took.soon("/api/", 2);  // the same, once there are two
+//
+// With gate.settings.worker = "" it is a server from before there was a service worker.
 //
 // Every module says which version it came with: in the page, `editions` lists
 // "aaaaaaaaaa js/main.js" and so on.
@@ -30,6 +33,7 @@ export async function openGate(target) {
   let asleep = 0, wakes = null, wake = () => {};   // how long waking up takes; the promise of it; ends it
   let failures = 0, status = 503, words = null, gone = false;
   let only = () => true;                           // which requests all this applies to
+  let cut = null;                                  // the request in whose middle the connection breaks: { part, bytes }
   const settings = {};                             // written over those in the page
 
   const server = http.createServer(async (request, answer) => {
@@ -46,12 +50,21 @@ export async function openGate(target) {
       }
       if (failures > 0) {
         failures--;
-        answer.writeHead(status, { "Content-Type": words ? "application/json" : "text/html; charset=UTF-8" });
-        answer.end(words ? JSON.stringify(words) : PLATFORM(status));
+        const now = Array.isArray(words) ? words.shift() : words;
+        answer.writeHead(status, { "Content-Type": now ? "application/json" : "text/html; charset=UTF-8" });
+        answer.end(now ? JSON.stringify(now) : PLATFORM(status));
         return;
       }
     }
     if (request.destroyed) return;                 // nobody is waiting for this any more
+    let breaks = Infinity;
+    if (cut && path.includes(cut.part)) { breaks = cut.bytes; cut = null; }
+    const passing = (part) => { if ((breaks -= part.length) <= 0) away(); };
+    if (settings.worker === "" && (path === "/" || path === "/sw.js")) {
+      if (path === "/") answer.writeHead(200, { "Content-Type": "text/html" }).end("<title>The page of yesterday</title>");
+      else answer.writeHead(404, { "Content-Type": "text/html" }).end("<title>404 Not Found</title>");
+      return;
+    }
     const [, asked, file] = path.match(/^\/static\/([0-9a-f]{10})\/(.*)$/) || [];
     if (asked && asked !== version) {
       answer.writeHead(404, { "Cache-Control": "no-store" }).end("This version is gone.");
@@ -69,7 +82,7 @@ export async function openGate(target) {
       if (asked) kept["cache-control"] = "public, max-age=31536000, immutable";   // as in production
       if (!own || !/text|json/.test(kind) || back.statusCode !== 200) {
         answer.writeHead(back.statusCode, kept);
-        back.pipe(answer);
+        back.on("data", passing).pipe(answer);
         return;
       }
       const parts = [];
@@ -87,7 +100,7 @@ export async function openGate(target) {
     });
     onward.on("error", () => request.socket.destroy());
     answer.on("close", () => onward.destroy());
-    request.pipe(onward);
+    request.on("data", passing).pipe(onward);
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
 
@@ -97,13 +110,15 @@ export async function openGate(target) {
     return took(part);
   };
 
-  const calm = () => { wake(); asleep = 0; failures = 0; gone = false; only = () => true; };
+  const calm = () => { wake(); asleep = 0; failures = 0; gone = false; cut = null; only = () => true; };
+  const away = ({ of = () => true } = {}) => { calm(); gone = true; only = of; server.closeAllConnections(); };
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     settings,
     sleep(ms = Infinity, { of = () => true } = {}) { calm(); asleep = ms; only = of; },
     fail(code, times = Infinity, { of = () => true, says = null } = {}) { calm(); status = code; words = says; failures = times; only = of; },
-    away({ of = () => true } = {}) { calm(); gone = true; only = of; server.closeAllConnections(); },
+    away,
+    cut(part, bytes) { calm(); cut = { part, bytes }; },
     awake: calm,
     deploy(next) { version = next; },
     get version() { return version; },
