@@ -28,5 +28,5 @@ test("repeating bars plays all of their notes and none of the next bar", () => {
 });
 
 test("a time belongs to the bar that has been struck up", () => {
-  assert.deepEqual([0, 0.99, 2.9, 2.94, 3, 4.98, 5, 7.5].map((t) => barAt(song, t)), [0, 0, 0, 1, 1, 1, 2, 2]);
+  assert.deepEqual([0, 0.99, 2.9, 2.94, 3, 4.98, 5, 7.5].map((t) => barAt(barStarts(song), t)), [0, 0, 0, 1, 1, 1, 2, 2]);
 });
