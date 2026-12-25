@@ -17,6 +17,8 @@ export class Player extends EventTarget {
     this.hands = { L: true, R: true };
     this.loop = null;              // [start, end] in seconds, or null
     this.holdAt = null;            // stand still at this moment (see setHold)
+    this.stalled = false;          // standing still right now (see setStalled)
+    this.muted = false;            // the piano leaves the song to someone else (see setMuted)
     this.beats = [];               // beat times; the first one is a downbeat
     this.beatsPerBar = 4;
     this.metronome = false;
@@ -71,12 +73,36 @@ export class Player extends EventTarget {
   }
 
   /** Whether the song is standing still at the moment set with setHold. */
-  get waiting() { return this.playing && this.holdAt != null && this._running() >= this.holdAt; }
+  get waiting() { return this.playing && !this.stalled && this.holdAt != null && this._running() >= this.holdAt; }
 
   /** Follow another clock, such as a video playing alongside: now is t. What sounds is left alone. */
   sync(t) {
     t = Math.min(Math.max(t, this.start), this.end);
-    if (this.playing) this._anchor(t); else this._time = t;
+    if (this.playing && !this.stalled) this._anchor(t); else this._time = t;
+  }
+
+  /**
+   * Stand still right here, silently, while something playing alongside isn't
+   * running: a video that is starting, jumping or loading. As with a hold the
+   * song still counts as "playing". Pausing it ends this too.
+   */
+  setStalled(on) {
+    if (!this.playing || on === this.stalled) return;
+    if (on) {
+      this._time = Math.max(this.time, this._anchorSong);      // not before the start it was about to make
+      this._silence();
+    } else {
+      this._anchor(this._time);
+      this._rewind(this._time);
+    }
+    this.stalled = on;
+  }
+
+  /** Whether the piano plays the song; without it the metronome and strike() still sound. */
+  setMuted(on) {
+    if (on === this.muted) return;
+    this.muted = on;
+    if (on) this._silence(); else this._next = this._firstAt(this.time);
   }
 
   /** Sound a key right now, whatever the song is doing. Returns a function that lets it go. */
@@ -88,7 +114,7 @@ export class Player extends EventTarget {
   }
 
   get time() {
-    if (!this.playing) return this._time;
+    if (!this.playing || this.stalled) return this._time;
     const t = this._running();
     return this.holdAt != null ? Math.min(t, this.holdAt) : t;
   }
@@ -138,7 +164,7 @@ export class Player extends EventTarget {
   pause() {
     if (!this.playing) return;
     this._time = Math.min(this.time, this.end);
-    this.playing = false;
+    this.playing = this.stalled = false;
     clearInterval(this._timer);
     this._silence();
     this._emit("state");
@@ -148,7 +174,7 @@ export class Player extends EventTarget {
 
   seek(t) {
     t = Math.min(Math.max(t, this.start), this.end);
-    if (this.playing) {
+    if (this.playing && !this.stalled) {
       this._silence();
       this._anchor(t, 0.03);
       this._rewind(t);
@@ -200,6 +226,7 @@ export class Player extends EventTarget {
   }
 
   _schedule() {
+    if (this.stalled) return;
     const now = this.time;
     if (this.loop && now >= this.loop[1]) {
       this.seek(this.loop[0]);
@@ -217,7 +244,7 @@ export class Player extends EventTarget {
     const whenOf = (t) => this._anchorCtx + (t - this._anchorSong) / this.rate;
     while (this._next < this.notes.length && this.notes[this._next].start < horizon) {
       const note = this.notes[this._next++];
-      if (!this.hands[note.hand]) continue;
+      if (this.muted || !this.hands[note.hand]) continue;
       // As long as it sounded, pedal included, and as loud as it was played.
       const length = (note.end + (note.ring || 0) - note.start) / this.rate;
       const voice = this._piano.play(note.midi, Math.max(whenOf(note.start), this._ctx.currentTime), length,
