@@ -103,19 +103,19 @@ function fill() {
   $("note-as-read").hidden = Boolean(note.removed) || note.id >= FIRST_ADDED || isAsRead(edits, note.id);
   $("note-as-read").textContent = brief ? "Put it back" : "Put it back as it was read";
   $("note-remove").textContent = note.removed ? "Put this note back" : brief ? "Remove" : "Remove this note";
-  putBeside(note);
+  putBeside(menu, note);
 }
 
-/** Beside the note, on the side with more room, so that the note itself stays free to be dragged. */
-function putBeside(note) {
-  if (asSheet.matches) { menu.style.left = menu.style.top = ""; return; }
+/** Put a card beside a note, on the side with more room, so that the note itself stays free. */
+export function putBeside(card, note) {
+  if (asSheet.matches) { card.style.left = card.style.top = ""; return; }
   const g = roll.geometry(), box = roll.canvas.getBoundingClientRect(), [left, width] = g.blockX(note.midi);
-  const w = menu.offsetWidth, h = menu.offsetHeight, gap = 26;
+  const w = card.offsetWidth, h = card.offsetHeight, gap = 26;
   const right = left + width + gap, room = g.w - 8 - w;
   const x = right <= room || g.w - left - width >= left ? right : left - gap - w;
   const middle = (clamp(g.yOf(note.end), 0, g.laneH) + clamp(g.yOf(note.start), 0, g.laneH)) / 2;
-  menu.style.left = `${box.left + clamp(x, 8, Math.max(8, room))}px`;
-  menu.style.top = `${box.top + clamp(middle - h / 2, 8, Math.max(8, g.h - h - 8))}px`;
+  card.style.left = `${box.left + clamp(x, 8, Math.max(8, room))}px`;
+  card.style.top = `${box.top + clamp(middle - h / 2, 8, Math.max(8, g.h - h - 8))}px`;
 }
 
 menu.addEventListener("click", (e) => {
@@ -150,7 +150,7 @@ on("frame", () => {
   const note = picked(), g = roll.geometry();
   if (!note || !visible()) letGo();
   else if (!asSheet.matches && (g.yOf(note.start) < 0 || g.yOf(note.end) > g.laneH)) closeMenu();
-  else putBeside(note);
+  else putBeside(menu, note);
 });
 asSheet.addEventListener("change", () => { if (menuOpen()) fill(); });
 document.addEventListener("pointerdown", (e) => {

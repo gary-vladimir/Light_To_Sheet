@@ -2,7 +2,7 @@
    What the roll itself shows of it is drawn on the canvas (editor.js). */
 
 /* ---- the bar: what can be done, what was done, what lies underneath ---- */
-.roll-bar { flex-wrap: nowrap; column-gap: 10px; }
+.roll-bar { position: relative; column-gap: 10px; }
 .roll-bar .toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .roll-bar .toggle .icon { width: 17px; height: 17px; margin-left: -4px; }
 .roll-bar .check { flex: none; margin-left: auto; white-space: nowrap; }
@@ -27,13 +27,17 @@
 .fix-steps { display: inline-flex; gap: 12px; }
 .fix-steps button:disabled { opacity: 0.4; cursor: default; }
 
-/* One line that says what to do, or what went wrong. */
-.roll-line { flex: 1 1 0; min-width: 0; margin: 0; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One line that says what can be done, or what went wrong. Advice that doesn't
+   fit is left out, not cut: its text wraps into a second line nobody sees. */
+.roll-line { flex: 1 1 0; min-width: 0; height: 22px; margin: 0; display: flex; flex-wrap: wrap; overflow: hidden; line-height: 22px; color: var(--ink-faint); }
+.roll-line::before { content: ""; width: 0; height: 22px; }
+.roll-line span { flex: none; white-space: nowrap; }
 .roll-line.message { color: var(--ink); }
+.roll-line.message span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 
 @container (max-width: 640px) {
-  .roll-bar .check .word { display: none; }
-  .roll-bar .check .short { display: inline; }
+  .roll-bar .word { display: none; }
+  .roll-bar .short { display: inline; }
 }
 @container (max-width: 480px) {
   .roll-bar { column-gap: 5px; }
@@ -41,6 +45,12 @@
   .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
   .fixes-steps { margin: 0; }
   .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; }
+  /* No room in the bar: what has to be said is said below it, for a moment. */
+  .roll-line.message {
+    position: absolute; z-index: 5; left: 0; right: 0; top: 100%; height: auto; padding: 8px 12px;
+    background: var(--night-3); border-bottom: 1px solid var(--line-strong);
+  }
+  .roll-line.message span { white-space: normal; }
 }
 
 /* ---- the menu of the note that is picked ---- */
@@ -78,6 +88,13 @@
   .note-steps .stepper { grid-template-columns: 42px 1fr 42px; }
   .note-steps .stepper > * { height: 40px; }
 }
+
+/* ---- asking about a place the engine wasn't sure of ---- */
+.check-count { color: var(--ink-faint); font-size: 13px; }
+.check-what { margin: 0; padding: 0 8px 8px; color: var(--ink-soft); font-size: 13.5px; line-height: 1.4; }
+.check-card kbd { float: right; margin: 0; font-size: 12px; color: var(--ink-soft); }
+#check-later { color: var(--ink-soft); }
+@media (hover: none), (pointer: coarse) { .check-card kbd { display: none; } }
 
 /* With little room it lies at the bottom of the window, over the keys and the
    line to play with, and leaves the falling notes free. */

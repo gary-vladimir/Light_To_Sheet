@@ -251,7 +251,8 @@
         <div class="pane-bar roll-bar" id="roll-bar">
           <button type="button" class="toggle" id="add-notes" aria-pressed="false" title="Put in notes that were missed (N)">
             <svg class="icon"><use href="#i-plus"/></svg>Add notes</button>
-          <button type="button" class="toggle" id="doubts-open" hidden></button>
+          <button type="button" class="toggle" id="doubts-open" aria-pressed="false" hidden
+                  title="Blocks that may be notes, and notes that may be none"><span class="word" id="doubts-count"></span><span class="short" id="doubts-short"></span></button>
           <div class="fixes" id="fixes" hidden>
             <button type="button" class="in-force" id="fixes-more" aria-expanded="false" aria-controls="fixes-panel">
               <span id="fixes-text"></span><svg class="icon fold-sign"><use href="#i-fold"/></svg></button>
@@ -264,7 +265,7 @@
             <button type="button" class="icon-btn" id="fixes-undo" aria-label="Undo" title="Undo"><svg class="icon"><use href="#i-undo"/></svg></button>
             <button type="button" class="icon-btn" id="fixes-redo" aria-label="Redo" title="Redo"><svg class="icon"><use href="#i-redo"/></svg></button>
           </span>
-          <p class="roll-line" id="roll-line" role="status"></p>
+          <p class="roll-line" id="roll-line" role="status"><span id="roll-line-text"></span></p>
           <label class="check"><input type="checkbox" id="xray"> <span><span class="word">Show the video underneath</span><span class="short">Video</span></span></label>
         </div>
         <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub, select a note to correct it."></canvas>
@@ -396,6 +397,21 @@
         <button type="button" id="note-hand"></button>
         <button type="button" id="note-as-read">Put it back as it was read</button>
         <button type="button" id="note-remove"></button>
+      </div>
+    </div>
+
+    <!-- Places where the engine wasn't sure, one after the other. -->
+    <div class="note-menu check-card" id="check-card" role="dialog" aria-labelledby="check-title" aria-describedby="check-what" hidden>
+      <div class="note-menu-head">
+        <p class="note-menu-title" id="check-title">Is this a note?</p>
+        <span class="check-count" id="check-count"></span>
+        <button type="button" class="icon-btn" id="check-done" aria-label="Stop checking" title="Stop checking"><svg class="icon"><use href="#i-close"/></svg></button>
+      </div>
+      <p class="check-what" id="check-what"></p>
+      <div class="note-actions">
+        <button type="button" id="check-yes">It's a note <kbd>Y</kbd></button>
+        <button type="button" id="check-no">Not a note <kbd>N</kbd></button>
+        <button type="button" id="check-later">Leave it for now</button>
       </div>
     </div>
 

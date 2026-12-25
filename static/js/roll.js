@@ -7,7 +7,7 @@
 // Other features draw on the roll through layers and take over the pointer
 // through tools (see addLayer and addTool), so they need not live in here.
 
-import { clamp, isBlack, midiName } from "./util.js";
+import { clamp, isBlack, midiName, reducedMotion } from "./util.js";
 
 export const HAND_COLOR = { L: "#3da7ff", R: "#ff8a3d" };
 export const HAND_DARK = { L: "#2a78bd", R: "#c9682a" };       // on black keys
@@ -155,16 +155,38 @@ export class RollView {
     this._lay();
   }
 
-  /** Bring a note into the picture, if it is out of sight. Says whether anything had to move. */
-  reveal(note) {
+  /**
+   * Bring a note into the picture, if it is out of sight (or in any case: centre).
+   * Says whether anything had to move.
+   */
+  reveal(note, centre = false) {
     const g = this.geometry(), [left, width] = g.blockX(note.midi);
-    const away = g.yOf(note.start) < 12 || g.yOf(note.end) > g.laneH - 6, aside = left < 0 || left + width > g.w;
-    if (aside && this.view) {
+    const away = centre || g.yOf(note.start) < 12 || g.yOf(note.end) > g.laneH - 6;
+    const aside = Boolean(this.view) && (centre || left < 0 || left + width > g.w);
+    if (aside) {
       this.view.from = whiteIndex(note.midi) + 0.5 - this.view.span / 2;
       this._lay();
     }
-    if (away) this.player.seek(note.start - this.window * 0.3);
+    if (away) this.glide(note.start - this.window * 0.35);
     return away || aside;
+  }
+
+  /** Go to a moment in one quick movement, so that one sees which way it went. */
+  glide(time) {
+    cancelAnimationFrame(this._gliding);
+    const { player } = this, far = this.window * 2;
+    if (reducedMotion()) { player.seek(time); return; }
+    player.seek(clamp(player.time, time - far, time + far));
+    const from = player.time, began = performance.now();
+    let last = from;
+    const step = (now) => {
+      if (player.playing || player.time !== last) return;               // somebody went elsewhere meanwhile
+      const part = clamp((now - began) / 260, 0, 1);
+      player.seek(from + (time - from) * (1 - (1 - part) ** 3));
+      last = player.time;
+      if (part < 1) this._gliding = requestAnimationFrame(step);
+    };
+    this._gliding = requestAnimationFrame(step);
   }
 
   // Work out which keys are in the picture: the part that was asked for, or all.
@@ -226,6 +248,29 @@ export class RollView {
 
   // ---------------------------------------------------------------------
   setImage(image) { this.image = image; this.draw(); }
+
+  /**
+   * What the video shows in the lane of a key between two moments: { columns,
+   * from, rate }. Each of the columns, side by side in the middle of the lane, is
+   * a list of colours ([r, g, b]), row by row; from is when the first row is, and
+   * rate how many there are to a second. Null where there is no video.
+   */
+  laneOf(midi, from, to) {
+    const meta = this.imageMeta, source = midi - this.transpose;
+    if (!this.image || !meta || source < this.videoLow || source > this.videoHigh) return null;
+    const low = whiteIndex(this.videoLow + this.transpose) - this._from;
+    const middle = ((isBlack(midi) ? this._blackCentre(midi) : whiteIndex(midi) - this._from + 0.5) - low) * meta.cols_per_white;
+    const rowOf = (t) => (t - meta.time_origin) * meta.rows_per_second;
+    const first = clamp(Math.floor(rowOf(from)), 0, meta.rows), count = clamp(Math.ceil(rowOf(to)), 0, meta.rows) - first;
+    if (count < 1) return null;
+    const pen = this._pen || (this._pen = document.createElement("canvas").getContext("2d", { willReadFrequently: true }));
+    pen.canvas.width = 4;
+    pen.canvas.height = count;
+    pen.drawImage(this.image, Math.round(middle) - 2, first, 4, count, 0, 0, 4, count);
+    const { data } = pen.getImageData(0, 0, 4, count), columns = [[], [], [], []];
+    for (let i = 0; i < data.length; i += 4) columns[(i / 4) % 4].push([data[i], data[i + 1], data[i + 2]]);
+    return { columns, from: meta.time_origin + first / meta.rows_per_second, rate: meta.rows_per_second };
+  }
   setXray(on) { this.xray = on; this.draw(); }
   select(id) { this.selected = id; this.draw(); }
 

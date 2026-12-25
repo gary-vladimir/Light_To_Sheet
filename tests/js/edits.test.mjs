@@ -105,6 +105,21 @@ test("where notes meet on a key, the later one ends the earlier", () => {
   assert.deepEqual(brief(corrected(doc, reshape(doc, over, 0, { midi: 65 }))).slice(0, 2), ["1:64 1-1.5 R", "0:65 1-1.5 L"]);
 });
 
+test("a note that is made shorter stops there, any other rings on as long as the pedal was down", () => {
+  const doc = song();
+  doc.detected[2].ring = doc.notes[2].ring = 0.4;                        // from 2 to 2.5, silent at 2.9
+  const ring = (shape, more = {}) => corrected(doc, reshape(doc, more, 2, shape)).find((n) => n.id === 2).ring;
+  assert.equal(ring({ end: 2.3 }), 0);
+  assert.ok(Math.abs(ring({ end: 2.7 }) - 0.2) < 1e-9, "longer");
+  assert.equal(ring({ end: 3.2 }), 0, "longer than the pedal");
+  assert.equal(ring({ midi: 70 }), 0.4);
+  assert.ok(Math.abs(ring({ start: 1.8, end: 2.3 }) - 0.6) < 1e-9, "earlier, and just as long");
+  assert.equal(ring({ start: 1, end: 1.5 }), 0, "before all this");
+  const [added] = add(doc, {}, { midi: 67, start: 2.6, end: 3, hand: "R" });
+  assert.ok(Math.abs(corrected(doc, added).find((n) => n.id === 2).ring - 0.1) < 1e-9, "until the key is struck again");
+  assert.equal(corrected(doc, {}).find((n) => n.id === 2), doc.notes[2]);
+});
+
 test("a time the engine gave more exactly than a hand can is still the same time", () => {
   const doc = song();
   Object.assign(doc.detected[2], { start: 2.0004, end: 2.5004 });

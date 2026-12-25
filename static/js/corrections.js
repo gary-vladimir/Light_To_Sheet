@@ -12,7 +12,7 @@
 
 import { updateJob } from "./api.js";
 import { $, forget, recall, remember } from "./util.js";
-import { copyOf, corrected, countEdits, describeEdits, difference, History, removedNotes, sameEdits, FIRST_ADDED } from "./edits.js";
+import { FIRST_ADDED, History, copyOf, corrected, countEdits, describeEdits, difference, openDoubts, removedNotes, sameEdits } from "./edits.js";
 import { fold } from "./fold.js";
 import { shortcut } from "./keys.js";
 import { holdScore, on, overview, player, roll, spanOf, state, update } from "./studio.js";
@@ -22,8 +22,13 @@ const TOGETHER_MS = 1200;                                // between small steps 
 const RETRY_MS = [3000, 6000, 12000, 30000];             // after the first failure, the second, …
 const REST_MS = 2500;                                    // the roll has been left alone for this long
 
-/** The open song: the document as the server last sent it, the corrections in force, and the notes that makes. */
-export const now = { doc: null, edits: copyOf(null), notes: [], removed: [] };
+const nothing = () => ({ doc: null, edits: copyOf(null), notes: [], removed: [], doubts: [] });
+/**
+ * The open song: the document as the server last sent it, the corrections in
+ * force, and what that makes: the notes, those taken out, and the engine's doubts
+ * nobody has settled.
+ */
+export const now = nothing();
 
 let byId = new Map();
 /** A note by its id, also one that was taken out (removed: true); null when there is none. */
@@ -93,6 +98,7 @@ function show(stepped = null) {
   const { doc, edits } = now;
   now.notes = corrected(doc, edits);
   now.removed = removedNotes(doc, edits);
+  now.doubts = openDoubts(doc, edits, now.notes);
   byId = new Map([...now.removed, ...now.notes].map((n) => [n.id, n]));
   previewed = null;
   roll.setNotes(now.notes, now.removed);
@@ -176,7 +182,7 @@ function part() {
 on("leave", part);
 on("open", (job) => {
   part();
-  Object.assign(now, { doc: null, edits: copyOf(null), notes: [], removed: [] });
+  Object.assign(now, nothing());
   if (!job.transcription) return;
   song = { id: job.job_id, history: new History(), agreed: null, made: 0, sent: 0, sending: 0, at: -Infinity,
     together: "", free: FIRST_ADDED - 1, failures: 0, timer: 0 };
@@ -216,27 +222,27 @@ holdScore(() => {
 
 // ---- the bar above the roll ---------------------------------------------------
 const touch = window.matchMedia("(pointer: coarse)");
-const lines = { message: "", hint: "" };
-let sayTimer = 0;
+const usual = () => (countEdits(now.edits) ? "" : `${touch.matches ? "Tap" : "Click"} a note to correct it`);
+let message = "", advice = null, sayTimer = 0;
 
 /** Something to tell, in the bar above the roll, for a while or (without ms) until something else happens. */
 export function say(text, ms = 0) {
   clearTimeout(sayTimer);
-  lines.message = text;
+  message = text;
   if (text && ms) sayTimer = setTimeout(() => say(""), ms);
   showBar();
 }
 
-/** What to do next, while there is nothing more important to say. */
+/** What can be done just now, while there is nothing more important to say; null goes back to the usual. */
 export function hint(text) {
-  lines.hint = text;
+  advice = text;
   showBar();
 }
 
 function showBar() {
   const count = countEdits(now.edits), counted = `${count} correction${count === 1 ? "" : "s"}`;
-  $("roll-line").textContent = lines.message || lines.hint || (count ? "" : `${touch.matches ? "Tap" : "Click"} a note to correct it`);
-  $("roll-line").classList.toggle("message", Boolean(lines.message));
+  $("roll-line-text").textContent = message || (advice ?? usual());
+  $("roll-line").classList.toggle("message", Boolean(message));
   $("fixes").hidden = !count;
   $("fixes-text").textContent = count ? counted : "";
   $("fixes-what").textContent = describeEdits(now.edits);

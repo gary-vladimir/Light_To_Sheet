@@ -91,7 +91,11 @@ export function corrected(doc, edits) {
       hand: e.hands[id] || (was && (was.auto_hand || was.hand)) || null,
     };
     if (note.midi < 0 || note.midi > 127) return;
-    if (was && SHAPE.every((key) => was[key] === note[key]) && was.hand === note.hand) { out.push(was); return; }
+    note.ring = e.changed[id] ? ringOf(raw, note) : raw.ring || 0;
+    if (was && SHAPE.every((key) => was[key] === note[key]) && was.hand === note.hand && (was.ring || 0) === note.ring) {
+      out.push(was);
+      return;
+    }
     const shown = { ...(was || raw), ...note, id, name: spelled(note.midi, flat), changed: Boolean(e.changed[id]) };
     // Nobody has said which hand plays a note that is only now put back.
     if (!shown.hand) unknown.push(shown);
@@ -107,10 +111,18 @@ export function corrected(doc, edits) {
   return oneStrikeAtATime(out, byHand).sort((a, b) => a.start - b.start || a.midi - b.midi);
 }
 
+/** For how long the pedal lets a note sound on, once it has been changed. */
+function ringOf(raw, { start, end }) {
+  // Whoever makes a note shorter wants it to stop there. (Moving it rounds its length, by a millisecond at most.)
+  const shorter = end < raw.end && end - start < raw.end - raw.start - 0.002;
+  // Otherwise it falls silent when the pedal came up, wherever the finger was.
+  return !raw.ring || shorter || end <= raw.start ? 0 : Math.max(Math.round((raw.end + raw.ring - end) * 1e4) / 1e4, 0);
+}
+
 /**
  * A key has to come up before it can go down again. Where a note set by hand
- * shares its key with another, the later one ends the earlier; of two that are
- * struck together only the one set by hand is left. (The corrections themselves
+ * shares its key with another, the later one ends the earlier, and its ringing; of
+ * two that are struck together only the one set by hand is left. (The corrections themselves
  * stay as they are: once the note moves on, the other one is whole again.)
  */
 function oneStrikeAtATime(notes, byHand) {
@@ -124,8 +136,9 @@ function oneStrikeAtATime(notes, byHand) {
       else if (mine !== theirs ? mine : n.end - n.start > before.end - before.start) struck[struck.length - 1] = n;
     }
     struck.forEach((n, i) => {
-      const next = struck[i + 1];
-      out.push(next && n.end > next.start && (byHand.has(n.id) || byHand.has(next.id)) ? { ...n, end: next.start } : n);
+      const next = struck[i + 1], over = next && n.end + (n.ring || 0) > next.start && (byHand.has(n.id) || byHand.has(next.id));
+      const end = over ? Math.min(n.end, next.start) : n.end;
+      out.push(over ? { ...n, end, ring: Math.min(n.ring || 0, next.start - end) } : n);
     });
   }
   return out;

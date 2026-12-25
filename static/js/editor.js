@@ -2,10 +2,11 @@
 //
 // With "Add notes" on, pressing where a note is missing puts one there: the key
 // sounds, sliding sideways finds the right one, dragging up makes the note
-// longer. The note that is picked can always be taken by its ends to stretch it
-// and by its middle to move it, sideways to another key or along to another
-// moment. While that goes on, starts and ends are drawn to the sixteenths and to
-// the notes around them (not with Alt held), and a thin line shows to what.
+// longer. Where the video shows a block, the note takes its shape by itself. The
+// note that is picked can always be taken by its ends to stretch it and by its
+// middle to move it, sideways to another key or along to another moment. While
+// that goes on, starts and ends are drawn to the sixteenths, to the notes around
+// them and to the blocks of the video (not with Alt held), and a line shows to what.
 //
 // The song still moves under all this: with the wheel, by dragging on the keys,
 // with two fingers, or by going on to the edge of the picture.
@@ -20,7 +21,7 @@ import { HAND_COLOR } from "./roll.js";
 import { SHORTEST, gridOf, guessHand, lengthName, roomAt, snap, usualEnd } from "./snap.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
 import { hideTip, showTip } from "./tip.js";
-import { underneath } from "./underneath.js";
+import { blockAt, handAt, underneath } from "./underneath.js";
 import "./scorefix.js";
 
 // How exact a mouse and a finger are, in pixels.
@@ -29,7 +30,7 @@ const FINGER = { reach: 10, aside: 24, body: 34, knob: 19, ends: 42, inside: 10,
 const handOf = (e) => (e.pointerType === "mouse" ? MOUSE : FINGER);
 
 let adding = false;
-let ghost = null;            // what a click would add: { midi, start, end, hand }
+let ghost = null;            // what a click would add: { midi, start, end, hand, seen }
 let guide = null;            // the line a start or an end is drawn to: { time, to }
 let dragged = null;          // what is under way: "end", "start", "body" or "new"
 
@@ -39,10 +40,19 @@ let dragged = null;          // what is under way: "end", "start", "body" or "ne
 let grid = null;             // the sixteenths of the open song
 on("song", (doc) => { grid = gridOf(doc.music); });
 
+/** What there is to see on a key at a moment: a block in the video, or one that the engine wasn't sure of. */
+function seenAt(midi, t, except = null) {
+  const doubt = now.doubts.find((d) => d.midi === midi && d.id == null && d.start <= t && d.end > t);
+  if (doubt) return doubt;
+  const others = now.notes.filter((n) => n.id !== except), block = blockAt(midi, t, others);
+  return block && { ...block, hand: handAt(midi, block, others) };
+}
+
 /** Draw a moment to what is near it, and show what that is. */
-function drawn(t, side, { alt, by, except = null }) {
+function drawn(t, side, { alt, by, except = null, seen = null }) {
   if (alt) { guide = null; return t; }
   const span = roll.window, notes = now.notes.filter((n) => n.id !== except && n.end > t - span && n.start < t + span);
+  if (seen) notes.push(seen);
   const { time, to } = snap(t, { grid, notes, side, reach: by.reach / roll.geometry().pps });
   guide = to ? { time, to } : null;
   return time;
@@ -118,6 +128,7 @@ function reshaping(note, part, pressed, e) {
   const { midi, start, end } = note, held = from.timeAt(pressed.y);
   const middle = from.blockX(midi)[0] + from.blockX(midi)[1] / 2;
   const [least, most] = roomAt(now.notes, midi, (start + end) / 2, note.id) || [-Infinity, Infinity];
+  const seen = part === "body" ? null : seenAt(midi, (start + end) / 2, note.id);
   let shape = null, axis = part === "body" ? "" : "time", last = pressed, alt = false;
 
   const follow = () => {
@@ -130,9 +141,9 @@ function reshaping(note, part, pressed, e) {
     const moved = g.timeAt(last.y) - held;
     const next = { midi, start, end, hand: note.hand };
     if (part === "end") {
-      next.end = clamp(drawn(end + moved, "end", { alt, by, except: note.id }), start + SHORTEST, Math.min(most, limits.to));
+      next.end = clamp(drawn(end + moved, "end", { alt, by, seen, except: note.id }), start + SHORTEST, Math.min(most, limits.to));
     } else if (part === "start") {
-      next.start = clamp(drawn(start + moved, "start", { alt, by, except: note.id }), Math.max(least, limits.from), end - SHORTEST);
+      next.start = clamp(drawn(start + moved, "start", { alt, by, seen, except: note.id }), Math.max(least, limits.from), end - SHORTEST);
     } else {
       if (axis !== "time") next.midi = clamp(g.midiAt(clamp(middle + dx, 1, g.w - 1)) ?? midi, limits.low, limits.high);
       if (axis !== "pitch") {
@@ -168,40 +179,46 @@ function reshaping(note, part, pressed, e) {
 // ============================================================
 // Adding one
 // ============================================================
-/** The note a press puts down: on this key, from about this moment. */
+/** The note a press puts down on a key: the block that is seen there, or one of the usual length from about this moment. */
 function noteFor(midi, t, { alt, by }) {
   const [least, most] = roomAt(now.notes, midi, t) || [-Infinity, Infinity], limits = limitsOf(now.doc);
-  const start = clamp(drawn(t, "start", { alt, by }), Math.max(least, limits.from), Math.min(most, limits.to) - SHORTEST);
-  const end = usualEnd(grid, start, Math.min(most, limits.to));
-  return { midi, start, end, hand: guessHand(now.notes, midi, start, end) };
+  const seen = alt ? null : seenAt(midi, t);
+  const start = clamp(seen ? seen.start : drawn(t, "start", { alt, by }), Math.max(least, limits.from), Math.min(most, limits.to) - SHORTEST);
+  const end = seen ? clamp(seen.end, start + SHORTEST, Math.min(most, limits.to)) : usualEnd(grid, start, Math.min(most, limits.to));
+  if (seen) guide = null;
+  return { midi, start, end, hand: (seen && seen.hand) || guessHand(now.notes, midi, start, end), seen: Boolean(seen) };
 }
 
+/** The key a pointer means. A finger that just misses a block means the block. */
+function keyAt(x, t, by) {
+  const g = roll.geometry(), limits = limitsOf(now.doc), at = (px) => clamp(g.midiAt(clamp(px, 1, g.w - 1)), limits.low, limits.high);
+  const midi = at(x);
+  if (by !== FINGER || seenAt(midi, t)) return midi;
+  return [at(x - 11), at(x + 11)].find((near) => near !== midi && !roomTaken(near, t) && seenAt(near, t)) ?? midi;
+}
+const roomTaken = (midi, t) => roomAt(now.notes, midi, t) === null;
+
 function writing(pressed, e) {
-  const by = handOf(e), limits = limitsOf(now.doc), id = freeId();
-  const held = roll.geometry().timeAt(pressed.y);
-  let midi = clamp(roll.geometry().midiAt(pressed.x), limits.low, limits.high);
+  const by = handOf(e), limits = limitsOf(now.doc), id = freeId(), held = roll.geometry().timeAt(pressed.y);
   let shape = null, long = false, last = pressed, alt = e.altKey;
 
   const follow = () => {
-    const g = roll.geometry(), dy = last.y - pressed.y;
-    if (!long && Math.abs(dy) > by.still * 1.5) long = true;
-    if (!long) midi = clamp(g.midiAt(clamp(last.x, 1, g.w - 1)) ?? midi, limits.low, limits.high);
-    const before = shape;
-    shape = noteFor(midi, held, { alt, by });
+    const dy = last.y - pressed.y, before = shape && shape.midi;
+    if (Math.abs(dy) > by.still * 1.5) long = true;
+    if (!long || !shape) shape = noteFor(keyAt(last.x, held, by), held, { alt, by });
     if (long) {
       // From where it was pressed to where the pointer is, whichever comes first.
-      const [least, most] = roomAt(now.notes, midi, held) || [-Infinity, Infinity], t = g.timeAt(last.y);
-      if (t > held) {
-        shape.end = clamp(drawn(t, "end", { alt, by }), shape.start + SHORTEST * 2, Math.min(most, limits.to));
-      } else {
-        shape.end = Math.max(drawn(held, "end", { alt, by }), limits.from + SHORTEST * 2);
-        shape.start = clamp(drawn(t, "start", { alt, by }), Math.max(least, limits.from), shape.end - SHORTEST * 2);
-      }
-      shape.hand = guessHand(now.notes, midi, shape.start, shape.end);
+      const { midi } = shape, t = roll.geometry().timeAt(last.y), seen = seenAt(midi, (held + t) / 2);
+      const [least, most] = roomAt(now.notes, midi, held) || [-Infinity, Infinity];
+      const from = Math.max(least, limits.from), to = Math.min(most, limits.to);
+      const start = clamp(drawn(Math.min(held, t), "start", { alt, by, seen }), from, to - SHORTEST), below = guide;
+      const end = clamp(drawn(Math.max(held, t), "end", { alt, by, seen }), start + SHORTEST, to);
+      if (t < held) guide = below;                       // the line belongs to the end that is moving
+      shape = { midi, start, end, hand: (seen && seen.hand) || guessHand(now.notes, midi, start, end) };
     }
     dragged = "new";
-    if (!before || before.midi !== midi) sound(midi, 1.2);
-    light(midi, shape.hand);
+    if (shape.midi !== before) sound(shape.midi, 1.2);
+    light(shape.midi, shape.hand);
     preview(add(now.doc, now.edits, shape, id)[0]);
     label(shape, last, by);
   };
@@ -223,7 +240,6 @@ function writing(pressed, e) {
       correct(add(now.doc, now.edits, shape, id)[0]);
       roll.select(id);
       if (asSheet.matches) openMenu();
-      hint("");
     },
     cancel() { clearTimeout(timer); over(); preview(null); },
   };
@@ -259,7 +275,7 @@ roll.addTool({
       const there = roll.noteAt(point.x, point.y, 1);
       cursor = there ? "pointer" : "crosshair";
       if (!there && !(menuOpen() && !asSheet.matches)) {
-        ghost = noteFor(g.midiAt(point.x), g.timeAt(point.y), { alt: e.altKey, by });
+        ghost = noteFor(keyAt(point.x, g.timeAt(point.y), by), g.timeAt(point.y), { alt: e.altKey, by });
         light(ghost.midi, ghost.hand);
         label(ghost, point, by);
       }
@@ -285,12 +301,18 @@ roll.addLayer({
     }
     if (ghost) {
       const [left, width] = g.blockX(ghost.midi), top = g.yOf(ghost.end), height = g.yOf(ghost.start) - top - 1;
-      ctx.globalAlpha = 0.5;
-      ctx.fillStyle = HAND_COLOR[ghost.hand];
       ctx.beginPath();
       ctx.roundRect(left, top, width, Math.max(height, 2), Math.min(4, width / 3));
-      ctx.fill();
-      ctx.globalAlpha = 1;
+      if (ghost.seen) {                                    // it fits a block of the video: that has to stay in sight
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = HAND_COLOR[ghost.hand];
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = HAND_COLOR[ghost.hand];
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
     }
     const note = roll.selectedNote();
     if (note && !note.removed && !player.playing) knobs(ctx, note);
@@ -339,11 +361,11 @@ export function setAdding(on) {
     player.pause();
     // The video shows where a note is missing, also before the first one and after the last.
     putBack = underneath();
-    hint(touch.matches ? "Press where a note is missing, slide up for a longer one" : "Press where a note is missing, drag up for a longer one");
+    hint("Press where a note is missing, or drag up");
   } else {
     if (putBack) putBack();
     putBack = null;
-    hint("");
+    hint(null);
   }
   state.dirty = true;
 }
