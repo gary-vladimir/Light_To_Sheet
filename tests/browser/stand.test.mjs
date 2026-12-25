@@ -152,6 +152,15 @@ test("while the song plays, the pages turn by themselves", async () => {
   await turned(2);
   assert.ok(await page.eval(() => !document.querySelector("#stand .playhead").hidden), "the playhead shows");
   await page.waitFor(() => document.querySelector("#stand [data-lit]"));
+  // Turned round while it plays: from one page to two next to each other, and back.
+  for (const [size, columns] of [[{ width: 1440, height: 900 }, 2], [{ width: 768, height: 1024 }, 1]]) {
+    await resize(size);
+    assert.equal(await page.eval(() => document.querySelectorAll(".stand-pane").length), columns);
+    await page.eval(() => { window.video2notes.state.dirty = true; });
+    await drawn();
+    assert.deepEqual(await page.eval(() => [window.video2notes.player.playing, window.video2notes.state.dirty]), [true, false], "it plays, and is drawn");
+    await page.waitFor(() => document.querySelector("#stand .playhead:not([hidden])")?.closest(".stand-pane"));
+  }
   await page.key("p");
   assert.equal(await page.eval(() => window.video2notes.player.playing), false);
   await close();

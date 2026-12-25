@@ -69,19 +69,35 @@ function showAlternatives(doc) {
   $("maybe").hidden = !alternatives.length;
 }
 
+// What has been asked of the server, but not answered yet. The next change
+// builds on it, however quickly it follows: a set of settings is sent as a whole.
+let pending = { settings: null, answers: 0 };
+for (const event of ["open", "leave"]) {
+  on(event, () => {
+    pending = { settings: null, answers: 0 };
+    $("notation").classList.remove("busy");
+  });
+}
+
 /** Change some of the settings, or (reset) go back to what was detected. */
 export async function applySettings(patch, reset = false) {
-  const doc = currentDoc();
+  const doc = currentDoc(), mine = pending;
   if (!doc) return;
-  const panel = $("notation");
-  panel.classList.add("busy");
+  mine.settings = reset ? {} : { ...(mine.settings || doc.settings), ...patch };
+  mine.answers++;
+  $("notation").classList.add("busy");
+  let failed = null;
   try {
-    await update({ settings: reset ? {} : { ...doc.settings, ...patch } });
+    await update({ settings: mine.settings });
   } catch (err) {
-    alert(explain(err)[0]);
-    showSong(doc, { keepPosition: true });            // the controls go back to what is in force
-  } finally {
-    panel.classList.remove("busy");
+    failed = err;
+  }
+  if (mine !== pending) return;                       // the song has been left
+  if (!--mine.answers || failed) mine.settings = null;
+  if (!mine.answers) $("notation").classList.remove("busy");
+  if (failed) {
+    alert(explain(failed)[0]);
+    showSong(currentDoc(), { keepPosition: true });   // the controls go back to what is in force
   }
 }
 
@@ -102,9 +118,10 @@ $("reset-notation").addEventListener("click", () => applySettings({}, true));
 $("notation").addEventListener("click", (e) => {
   const button = e.target.closest("button"), doc = currentDoc();
   if (!button || !doc) return;
-  const settings = doc.settings || {}, music = doc.music;
+  const settings = pending.settings || doc.settings || {};
   if (button.dataset.tempo) {
-    const bpm = Math.round(music.bpm * Number(button.dataset.tempo) * 10) / 10;
+    const now = (pending.settings && pending.settings.bpm) || doc.music.bpm;
+    const bpm = Math.round(now * Number(button.dataset.tempo) * 10) / 10;
     if (bpm >= 20 && bpm <= 400) applySettings({ bpm });
   } else if (button.dataset.shift) {
     applySettings({ downbeat_shift: (settings.downbeat_shift || 0) + Number(button.dataset.shift) });

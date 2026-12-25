@@ -73,4 +73,24 @@ test("the score is written anew in another metre", async () => {
   await engraved();
 });
 
+test("settings changed in quick succession build on each other", async () => {
+  const settings = () => page.eval(() => window.video2notes.state.job.transcription.settings);
+  await page.eval(() => {
+    const change = (id, set) => {
+      const el = document.querySelector(id);
+      set(el);
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    change("#set-chords", (el) => { el.checked = false; });
+    change("#set-time", (el) => { el.value = "3/4"; });
+    for (let i = 0; i < 2; i++) document.querySelector("[data-shift='1']").click();
+  });
+  await page.waitFor(() => !document.querySelector("#notation").classList.contains("busy"), { timeout: 60000 });
+  const { chord_names, time_signature, downbeat_shift } = await settings();
+  assert.deepEqual({ chord_names, time_signature, downbeat_shift }, { chord_names: false, time_signature: "3/4", downbeat_shift: 2 });
+  await page.eval(() => document.querySelector("#reset-notation").click());
+  await page.waitFor(() => !window.video2notes.state.job.transcription.settings.time_signature, { timeout: 60000 });
+  await engraved();
+});
+
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
