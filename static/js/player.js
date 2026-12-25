@@ -169,6 +169,9 @@ export class Player extends EventTarget {
 
   toggle() { return this.playing ? this.pause() : this.play(); }
 
+  /** The page is about to stand still for so many seconds: have the song sound on meanwhile. */
+  bridge(seconds) { if (this.playing) this._schedule(seconds); }
+
   /** Go to t. The "seek" that follows says { round } when it was the loop coming round by itself. */
   seek(t, round = false) {
     t = Math.min(Math.max(t, this.start), this.end);
@@ -224,11 +227,11 @@ export class Player extends EventTarget {
     this._nextBeat = this._firstBeatAt(t);
   }
 
-  _schedule() {
+  _schedule(ahead = 0) {
     const now = this.time;
     if (this.loop && now >= this.loop[1]) {
       this.seek(this.loop[0], true);
-      return this._schedule();
+      return this._schedule(ahead);
     }
     if (now >= this.end) {
       this.pause();
@@ -236,7 +239,7 @@ export class Player extends EventTarget {
       this._emit("ended");
       return;
     }
-    let horizon = now + LOOKAHEAD * this.rate;
+    let horizon = now + Math.max(LOOKAHEAD, ahead) * this.rate;
     if (this.loop) horizon = Math.min(horizon, this.loop[1]);    // nothing from past the repeat
     if (this.holdAt != null) horizon = Math.min(horizon, this.holdAt);
     const whenOf = (t) => this._anchorCtx + (t - this._anchorSong) / this.rate;
