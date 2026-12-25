@@ -32,6 +32,12 @@
 .fix-offer { flex: 1 1 0; }
 .fix-offer:not([hidden]) ~ .fix-lead, .fix-offer:not([hidden]) ~ .roll-line { display: none; }
 .fix-bar .fixes-panel { left: auto; right: -4px; }
+/* On a phone it hangs from the bar: under its button it would reach out of the window. */
+@media (max-width: 500px) {
+  .fix-bar { position: relative; }
+  .fixes { position: static; }
+  .pane-bar .fixes-panel { left: auto; right: 8px; }
+}
 @container (max-width: 660px) { .sheet-bar .fixes { display: none; } }    /* beside the button that corrects the arrows will do, */
 @container (max-width: 520px) { .sheet-bar .fixes-steps [aria-disabled="true"] { display: none; } }       /* and those that can be pressed */
 @media (max-width: 1000px) and (max-height: 500px) {                      /* the bar is a rail at the side */

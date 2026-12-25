@@ -564,6 +564,17 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
     await phone.tap(back);
     await phone.waitFor(() => document.querySelector("#fix-bar").getClientRects().length);
   }
+  // With every place checked there is room for the count, and what it unfolds stays within the window.
+  await phone.tap("#places-check");
+  for (let i = 0; i < 3; i++) await phone.tap("#check-no");
+  for (const bar of ["#fix-bar", "#roll-bar"]) {
+    if (bar === "#roll-bar") await phone.tap("#tab-roll");
+    await phone.waitFor((bar) => document.querySelector(`${bar} #fixes`)?.getClientRects().length, { args: [bar] });
+    await phone.tap("#fixes-more");
+    const { x, w } = await phone.box("#fixes-panel");
+    assert.ok(x >= 0 && x + w <= 375, `${bar}: from ${x} to ${x + w}`);
+    await phone.tap("#fixes-more");
+  }
   assert.deepEqual(phone.problems, []);
   await phone.close();
 });
