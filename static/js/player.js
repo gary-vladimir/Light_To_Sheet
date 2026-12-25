@@ -141,6 +141,9 @@ export class Player extends EventTarget {
     return () => voice && voice.stop();
   }
 
+  /** The page is about to stand still for so many seconds: have the song sound on meanwhile. */
+  bridge(seconds) { if (this.playing) this._schedule(seconds); }
+
   /** Where the song is: as far as one hears it, which is a little behind what is being struck. */
   get time() {
     if (!this.playing || this.stalled) return this._time;
@@ -271,12 +274,12 @@ export class Player extends EventTarget {
     this._nextBeat = this._firstBeatAt(t);
   }
 
-  _schedule() {
+  _schedule(ahead = 0) {
     if (this.stalled) return;
     const now = this._clock();
     if (this.loop && now >= this.loop[1]) {
       this.seek(this.loop[0], true);
-      return this._schedule();
+      return this._schedule(ahead);
     }
     if (now >= this.end) {
       this.pause();
@@ -284,7 +287,7 @@ export class Player extends EventTarget {
       this._emit("ended");
       return;
     }
-    let horizon = now + LOOKAHEAD * this.rate;
+    let horizon = now + Math.max(LOOKAHEAD, ahead) * this.rate;
     if (this.loop) horizon = Math.min(horizon, this.loop[1]);    // nothing from past the repeat
     if (this.holdAt != null) horizon = Math.min(horizon, this.holdAt);
     const whenOf = (t) => this._anchorCtx + (t - this._anchorSong) / this.rate;

@@ -142,11 +142,11 @@ export function modes({ midi, rate }) {
     const hz = partial(midi, n);
     if (hz > rate * 0.44) break;
     const { fast, slow, share } = decay(midi, n);
-    // Up or down at first: that depends on where the hammer hits, and even partials pull the other end of the string the other way.
-    const size = ((Math.sin(Math.PI * n * STRUCK_AT) < 0) !== (n % 2 === 0) ? -1 : 1) * fromDb(level(midi, n));
     const drift = (k) => chance(n, midi + k), either = (k) => (chance(midi + k, n) < 0 ? -1 : 1);
+    // Up or down at first, at random: a soundboard mixes up its partials, and in step they would come out as clicks.
+    const size = either(0.4) * fromDb(level(midi, n));
     const four = [{ hz, size, fall: fast },
-      { hz, size: -size, fall: 8.7 / rise(hz) },               // taken away at first, as the soundboard needs a moment to get going
+      { hz, size: -size, fall: 8.7 / rise(midi, hz) },         // taken away at first: no partial is there at once
       { hz: hz * (1 + apart * (0.7 + 0.4 * drift(0.2))), size: size * share * 0.6 * either(0.2), fall: slow },
       { hz: hz * (1 - apart * (0.7 + 0.4 * drift(0.7))), size: size * share * 0.4 * either(0.7), fall: slow }];
     for (const t of MOMENTS) {
@@ -161,8 +161,12 @@ export function modes({ midi, rate }) {
   return list;
 }
 
-/** How long the soundboard takes to answer, as a time constant in seconds: longer for low sounds. */
-const rise = (hz) => 0.0012 + 0.0045 / (1 + hz / 300);
+/**
+ * How long a partial takes to build up, as a time constant in seconds. The heavy
+ * hammers of low keys stay on the string for longer than the small ones up high,
+ * and the soundboard takes its time with low sounds.
+ */
+const rise = (midi, hz) => 0.001 + 0.0032 * clamp((80 - midi) / 32, 0, 1) + 0.0045 / (1 + hz / 300);
 
 /** The knock of hammer and key: what the soundboard answers to the blow itself, whatever the string does. */
 function knock({ midi }, loudest) {

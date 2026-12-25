@@ -15,23 +15,31 @@ export function keyColor(midi, hand) {
 }
 
 /**
- * In the lanes, when the song has to wait: everything steps back but the next notes.
+ * In the lanes, when the song has to wait: everything steps back but the next
+ * notes. These are left as they are, with whatever else is drawn on them.
  * @param next  what is waited for (see Steps.next), or null when the song goes on
  * @param dark  how far the rest has stepped back: 0 to 1
  */
 export function drawNext(ctx, { w, laneH, yOf, blockX }, next, dark) {
+  const waitedFor = next ? next.moment.notes.filter((note) => !next.found.has(note.midi)) : [];
+  const blocks = waitedFor.map((note) => {
+    const [x, width] = blockX(note.midi), top = yOf(note.end), height = Math.max(yOf(note.start) - top - 1, 2);
+    const block = new Path2D();
+    block.roundRect(x, top, width, height, Math.min(4, width / 3, height / 2));
+    return block;
+  });
+  for (const block of blocks) {
+    const around = new Path2D(block);
+    around.rect(0, 0, w, laneH);
+    ctx.clip(around, "evenodd");
+  }
   ctx.fillStyle = `rgba(5,5,8,${0.62 * dark})`;
   ctx.fillRect(0, 0, w, laneH);
-  for (const note of next ? next.moment.notes : []) {
-    if (next.found.has(note.midi)) continue;
-    const [x, width] = blockX(note.midi), bottom = yOf(note.start), top = yOf(note.end);
-    ctx.fillStyle = (isBlack(note.midi) ? HAND_DARK : HAND_COLOR)[note.hand];
-    ctx.shadowColor = HAND_COLOR[note.hand];
-    ctx.shadowBlur = 16 * dark;
-    ctx.beginPath();
-    ctx.roundRect(x, top, width, Math.max(bottom - top - 1, 4), Math.min(4, width / 3));
-    ctx.fill();
-  }
+  ctx.shadowBlur = 16 * dark;
+  blocks.forEach((block, i) => {
+    ctx.fillStyle = ctx.shadowColor = HAND_COLOR[waitedFor[i].hand];
+    ctx.fill(block);                   // only its glow falls outside of it
+  });
 }
 
 /**

@@ -34,7 +34,7 @@ export const overview = new Overview($("overview"), player);
 export const sheet = new SheetView({
   host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
   playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"), back: $("to-playhead"),
-}, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); } });
+}, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); }, standstill: (seconds) => player.bridge(seconds) });
 
 const listeners = new Map();
 export function on(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }
