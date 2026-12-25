@@ -491,5 +491,5 @@ on("song", (doc) => {
 });
 on("leave", close);
 opener.addEventListener("click", toggle);
-shortcut("o", "Show or hide the original video", toggle, { when: () => !opener.hidden });
+shortcut("o", "Original video", toggle, { when: () => !opener.hidden });
 shortcut("Escape", null, closeByHand, { anywhere: true, when: () => isOpen() && panel.section.contains(document.activeElement) });

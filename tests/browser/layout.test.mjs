@@ -66,6 +66,13 @@ async function print() {
   assert.equal(await page.eval(() => getComputedStyle(document.documentElement).colorScheme), "light", "white margins");
   await page.media();
 }
+/** The buttons that can be seen in a part of the page, by their ids. */
+const buttons = (part) => page.eval((part) => [...document.querySelectorAll(`${part} button`)].filter((el) => el.offsetWidth).map((el) => el.id), part);
+/** What the help says, how far it is scrolled and whether its heading has the focus. */
+const help = () => page.eval(() => {
+  const dialog = document.querySelector("#help-dialog");
+  return { text: dialog.innerText, top: dialog.scrollTop, begun: document.activeElement.id === "help-title" };
+});
 const fine = () => { assert.deepEqual(page.problems, []); return page.close(); };
 
 describe("on a desk", () => {
@@ -134,6 +141,126 @@ describe("on a desk", () => {
     await page.key(" ");
     assert.deepEqual(await now(), [false, "false"], "but it presses the button one has gone to with Tab");
   });
+
+  test("whoever has set the volume or the speed with the mouse has the keys for the song again", async () => {
+    const now = () => page.eval(() => {
+      const { player } = window.video2notes, value = (id) => document.getElementById(id).value;
+      return { playing: player.playing, looping: Boolean(player.loop), time: player.time, volume: value("volume"), speed: value("speed") };
+    });
+    const { x, y, w, h } = await page.box("#volume");
+    const moved = () => page.drag({ x: x + w * 0.8, y: y + h / 2 }, { x: x + w * 0.5, y: y + h / 2 });
+    const chosen = async () => { await page.click("#speed"); await page.key("Escape"); };         // the list itself is the system's
+    for (const use of [moved, chosen]) {
+      await use();
+      await page.key("l");
+      await page.key(" ");
+      const { playing, looping } = await now();
+      assert.deepEqual([playing, looping], [true, true], use.name);
+      await page.key(" ");
+      await page.key("l");
+      const before = await now();
+      await page.key("ArrowRight");
+      assert.deepEqual(await now(), { ...before, time: before.time + 2 }, use.name);
+      await page.key("Home");
+    }
+    // Reached with Tab, the slider has the arrows.
+    await page.eval(() => document.activeElement.blur());
+    await page.eval(() => document.querySelector("#hand-R").focus());
+    await page.key("Tab");
+    const before = await now();
+    await page.key("ArrowLeft");
+    const after = await now();
+    assert.equal(after.time, before.time);
+    assert.ok(Number(after.volume) < Number(before.volume));
+  });
+
+  test("Escape closes what lies on top, and a menu goes with its song", async () => {
+    const open = () => page.eval(() => [["adding", document.querySelector("#add-notes").getAttribute("aria-pressed") === "true"],
+      ["menu", document.querySelector("#song-panel").classList.contains("open")]].filter(([, on]) => on).map(([name]) => name).join(" and "));
+    const menu = async () => { await page.eval(() => document.querySelector("#song-more").focus()); await page.key("Enter"); };
+    await page.key("n");
+    await menu();
+    assert.equal(await open(), "adding and menu");
+    await page.key("Escape");
+    assert.equal(await open(), "adding");
+    const title = () => page.eval(() => document.querySelector("#song-title").textContent), before = await title();
+    await page.click("#song-title");
+    await page.type("Another ");
+    assert.notEqual(await title(), before);
+    await page.key("Escape");
+    assert.deepEqual([await title(), await open()], [before, "adding"], "it only calls off the new title");
+    await page.key("Escape");
+    assert.equal(await open(), "");
+    await menu();
+    await page.key("Tab", { shift: true });
+    assert.equal(await open(), "", "gone with the focus, backwards too");
+    await menu();
+    await page.eval(() => document.querySelector("#new-video").click());
+    await page.waitFor(() => document.querySelector("#app").dataset.scene === "idle");
+    assert.equal(await open(), "");
+    await openSong(page, BASE_URL, SONG_ID);
+  });
+
+  test("a loop stays with its music when its bars get other numbers", async () => {
+    const loop = () => page.eval(() => ({ span: window.video2notes.player.loop, bars: ["#loop-from", "#loop-to"].map((id) => Number(document.querySelector(id).value)) }));
+    const changed = () => page.waitFor(() => !document.querySelector(".busy") && document.querySelector("#paper-status").hidden, { timeout: 40000 });
+    await jump(0.4);
+    await page.key("l");
+    const before = await loop(), [from, to] = before.bars, bar = (before.span[1] - before.span[0]) / (to - from + 1);
+    await page.click("#notation-more");
+    await page.click('[data-tempo="2"]');
+    await changed();
+    const faster = await loop();
+    assert.notDeepEqual(faster.bars, before.bars);
+    for (const end of [0, 1]) assert.ok(Math.abs(faster.span[end] - before.span[end]) < bar / 2, `${before.span} -> ${faster.span}`);
+    await page.click("#reset-notation");
+    await changed();
+    assert.deepEqual(await loop(), before);
+    assert.equal(await page.eval(() => document.activeElement.id), "notation-more", "the button that had the focus is gone");
+    await page.click("#notation-more");
+    await page.key("l");
+  });
+
+  test("whatever can take the focus has a name, and the heading is called what the song is called", async () => {
+    await page.cdp("Accessibility.enable");
+    const { nodes } = await page.cdp("Accessibility.getFullAXTree");
+    const told = nodes.filter((node) => !node.ignored).map((node) => ({
+      role: node.role.value, name: (node.name?.value ?? "").trim(), focusable: Boolean(node.properties?.find((p) => p.name === "focusable")?.value.value),
+    }));
+    assert.deepEqual(told.filter((node) => node.focusable && !node.name), []);
+    assert.deepEqual(told.filter((node) => node.role === "heading").map((node) => node.name), [await page.eval(() => window.video2notes.state.job.title)]);
+    await page.cdp("Accessibility.disable");
+  });
+
+  test("only who comes by keyboard sees a frame around the notes", async () => {
+    const framed = (id) => page.eval((id) => {
+      const el = document.querySelector(id);
+      return [el === document.activeElement, getComputedStyle(el).outlineStyle !== "none"];
+    }, id);
+    for (const id of ["#paper-wrap", "#roll"]) {
+      const { x, y, w, h } = await page.box(id);
+      await page.click({ x: x + w / 2, y: y + h - 12 });
+      await page.key("Home");
+      assert.deepEqual(await framed(id), [true, false], id);
+      await page.key("Tab");
+      await page.key("Tab", { shift: true });
+      assert.deepEqual(await framed(id), [true, true], id);
+    }
+  });
+
+  test("the help opens at its top, every time: first what can be done, then the keys", async () => {
+    await page.size({ width: 1280, height: 500 });                     // too low for all of it
+    for (const open of [() => page.key("?"), () => page.click("#help-open")]) {
+      await open();
+      const { text, top, begun } = await help();
+      assert.match(text, /^Help\s+Click a note in the piano roll/);
+      assert.match(text, /Keys[^]*Loop/);
+      assert.deepEqual([top, begun], [0, true]);
+      assert.ok(await page.eval(() => { const el = document.querySelector("#help-dialog"); el.scrollTo(0, 9999); return el.scrollTop; }) > 0);
+      await page.key("Escape");
+    }
+    await page.size({ width: 1280, height: 800 });
+  });
 });
 
 describe("on a phone", () => {
@@ -154,6 +281,27 @@ describe("on a phone", () => {
     }
     await page.size({ width: 375, height: 812, mobile: true });
     await engraved();
+  });
+
+  test("the menu begins with practising and ends with the help", async () => {
+    await page.tap("#song-more");
+    const rows = await buttons("#song-panel");
+    assert.deepEqual([rows[0], ...rows.slice(-3)], ["practice-open", "rename", "how-read", "help-open"]);
+    await page.tap("#help-open");
+    const { text } = await help();
+    assert.match(text, /^Help\s+Tap a note in the piano roll/);
+    assert.doesNotMatch(text, /Keys/, "there is no keyboard");
+    await page.tap("#help-dialog form button");
+  });
+
+  test("the song can be renamed from the menu", async () => {
+    const title = await page.eval(() => document.querySelector("#song-title").textContent);
+    await page.tap("#song-more");
+    await page.tap("#rename");
+    assert.deepEqual(await page.eval(() => [document.activeElement.id, String(getSelection())]), ["song-title", title]);
+    assert.ok((await page.box("#song-title")).w > 240, "with room to write");
+    await page.key("Escape");
+    assert.deepEqual(await buttons("#view-switch"), ["tab-roll", "tab-sheet"]);
   });
 
   test("whoever jumps sees the place in the score, also while paused", async () => {
@@ -197,5 +345,100 @@ describe("on a phone", () => {
     await page.waitFor(() => window.opensheetmusicdisplay);
     await print();
     assert.equal(await showing(), "roll");
+  });
+});
+
+describe("on every screen", () => {
+  const SCREENS = [[1440, 900], [1024, 768], [768, 1024, true], [375, 812, true], [812, 375, true]];
+  let press;                                   // click or tap, whichever there is
+  /** Go through all of them, with one of the views showing. */
+  async function everywhere(tab, look) {
+    for (const [width, height, mobile = false] of SCREENS) {
+      await page.size({ width, height, mobile });
+      await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));       // the buttons find their places
+      press = (target) => (mobile ? page.tap(target) : page.click(target));
+      await press(tab);
+      await look(`${width}×${height}`, width);
+      assert.equal(await page.eval(() => document.documentElement.scrollWidth - innerWidth), 0, "nothing sticks out");
+    }
+  }
+  before(() => open({ width: 1440, height: 900 }));
+  after(fine);
+
+  test("the tools are in the head as far as there is room", async () => {
+    const shown = [];
+    await everywhere("#tab-sheet", async () => { shown.push((await buttons("#studio-tools")).length); });
+    assert.deepEqual(shown, [3, 3, 2, 0, 0]);
+  });
+
+  test("Loop stays where it is when it is pressed, and nothing else moves", async () => {
+    // The overview gives way, and on a phone lying on its side nobody minds the volume.
+    const places = () => page.eval(() => [...document.querySelectorAll("#transport :is(button, select)")].filter((el) => el.offsetWidth)
+      .map((el) => [el.id, ...["left", "top", "width", "height"].map((side) => Math.round(el.getBoundingClientRect()[side]))].join(" ")));
+    await everywhere("#tab-sheet", async (screen, width) => {
+      const folded = !(await page.box("#loop"));
+      assert.equal(folded, width < 700 || width === 812, `${screen}: Loop is in the bar where there is room for it`);
+      if (folded) await press("#transport-more");
+      const before = await places();
+      await press("#loop");
+      assert.ok(await page.box("#loop-to"), "the bars can be chosen");
+      assert.deepEqual(await places(), before, screen);
+      await press("#loop");
+      assert.equal(await page.box("#loop-to"), null, "the same spot again ends it");
+      if (folded) await press("#transport-more");
+    });
+  });
+
+  test("while notes are added, what to do is said above them, never on top", async () => {
+    await everywhere("#tab-roll", async (screen) => {
+      await press("#add-notes");
+      const { over, ...found } = await page.eval(() => {
+        const [text, bar, roll] = ["#roll-line-text", "#roll-bar", "#roll"].map((id) => document.querySelector(id).getBoundingClientRect());
+        return {
+          said: /^(Click|Tap) where a note is missing/.test(document.querySelector("#roll-line-text").textContent),
+          seen: text.width > 0 && text.bottom <= bar.bottom && text.right <= innerWidth,
+          above: bar.bottom <= roll.top + 1,
+          over: document.querySelector("#said").textContent,
+        };
+      });
+      assert.deepEqual(found, { said: true, seen: true, above: true }, screen);
+      assert.equal(over, "", screen);
+      await press("#add-notes");
+    });
+  });
+
+  test("the repeated bars are marked in the score, whatever becomes of it", async () => {
+    await jump(0);
+    const { last } = await page.eval(() => ({ last: window.video2notes.sheet.measureTimes.length - 1 }));
+    const to = Math.min(6, last);
+    /** The marks and the bars from 2 to this one, by where they begin, end, and how they are told apart. */
+    const look = (to) => page.eval((to) => {
+      const paper = document.querySelector("#paper").getBoundingClientRect(), lines = new Map();
+      for (const bar of window.video2notes.sheet.bars.slice(1, to)) lines.set(bar.line, [lines.get(bar.line)?.[0] ?? bar.x, bar.x + bar.w].map(Math.round));
+      return {
+        marks: [...document.querySelectorAll(".loop-mark")].map((el) => {
+          const { left, right } = el.getBoundingClientRect();
+          return [left - paper.left, right - paper.left].map(Math.round);
+        }),
+        bars: [...lines.values()],
+        ends: [document.querySelectorAll(".loop-mark.begins").length, document.querySelectorAll(".loop-mark.ends").length],
+      };
+    }, to);
+    await page.eval((to) => {
+      document.querySelector("#loop").click();
+      for (const [id, bar] of [["loop-to", to], ["loop-from", 2]]) {
+        document.getElementById(id).value = bar;
+        document.getElementById(id).dispatchEvent(new Event("change"));
+      }
+    }, to);
+    await everywhere("#tab-sheet", async (screen) => {
+      await engraved();
+      const { marks, bars, ends } = await look(to);
+      assert.ok(marks.length, screen);
+      assert.deepEqual(marks, bars, `${screen}: one for each line, as long as the bars`);
+      assert.deepEqual(ends, [1, 1]);
+    });
+    await page.eval(() => document.querySelector("#loop").click());
+    assert.deepEqual((await look(to)).marks, []);
   });
 });

@@ -62,6 +62,10 @@ class Style:
     title_until: float = 0.0         # bright title over lanes and keys, wiped off from the right
     drift: float = 0.0               # lanes beside their keys mid-keyboard, in white-key widths
     sound: bool = False              # a simple piano on the sound track
+    smoke: float = 0.0               # how thick the smoke is that rises from where notes land (0 to 1)
+    smoke_front: float = 0.0         # share of it that drifts in front of the blocks, not behind them
+    smoke_color: tuple | None = None # RGB; as a rule smoke is lit in the colour of its note
+    glow: float = 0.0                # light that blocks throw on what is around them (0 to 1)
 
 
 def _is_black(midi: int) -> bool:
@@ -143,6 +147,67 @@ def _rounded_rect(img, x0, y0, x1, y1, radius, color) -> None:
         cv2.circle(img, (cx, cy), r, color, -1)
 
 
+class _Smoke:
+    """Soft plumes that rise from where notes land, drift, spread over the lanes beside them, and fade.
+
+    A plume is a string of puffs sent up for as long as its note sounds. They
+    are painted small and enlarged, which is quick and leaves no hard edge.
+    """
+    CELL = 16                   # px of the big picture to one of the small
+
+    def __init__(self, geo: _Geometry, notes: list[TruthNote], rng: random.Random) -> None:
+        s = geo.style
+        self.size = (geo.W, geo.kb_top)
+        self.shape = (geo.kb_top // self.CELL, geo.W // self.CELL)
+        self.y, self.x = np.mgrid[0:self.shape[0], 0:self.shape[1]].astype(np.float32) * self.CELL
+        self.thickness = s.smoke
+        height, width = geo.kb_top, geo.white_w
+        puffs = []                              # born, life, x, drift, sway, phase, rise, radius, weight, front, colour
+        for n in notes:
+            x0, x1 = geo.block_span(n.midi)
+            sent, last = n.start, max(n.start + 0.12, min(n.end, n.start + 1.5))
+            while sent < last:
+                puffs.append((sent, rng.uniform(1.3, 2.4), (x0 + x1) / 2 + rng.uniform(-0.6, 0.6) * width,
+                              rng.uniform(-0.9, 0.9) * width, rng.uniform(0.2, 0.9) * width, rng.uniform(0, 6.3),
+                              rng.uniform(0.38, 0.62) * height, rng.uniform(0.7, 1.3) * width, rng.uniform(0.35, 1.0),
+                              rng.random() < s.smoke_front, *(s.smoke_color or s.colors[n.hand])))
+                sent += rng.uniform(0.05, 0.11)
+        self.puffs = np.array(puffs, dtype=np.float32).reshape(-1, 13)
+        self.bottom = height
+
+    def over(self, img: np.ndarray, t: float, front: bool) -> None:
+        """Lay the smoke that is behind (or in ``front`` of) the blocks at time ``t`` over the lanes."""
+        born, life = self.puffs[:, 0], self.puffs[:, 1]
+        now = self.puffs[(born <= t) & (t < born + life) & ((self.puffs[:, 9] > 0) == front)]
+        if not len(now):
+            return
+        age = t - now[:, 0]
+        old = age / now[:, 1]
+        cx = now[:, 2] + now[:, 3] * age + now[:, 4] * np.sin(1.7 * age + now[:, 5]) * old
+        cy = self.bottom - now[:, 6] * age * (1 - 0.25 * old)
+        r = now[:, 7] * (0.7 + 1.8 * old)
+        weight = 1.1 * now[:, 8] * np.minimum(1, age / 0.15) * (1 - old) ** 0.8
+        blobs = np.exp(-(((self.x[None] - cx[:, None, None]) / r[:, None, None]) ** 2
+                         + ((self.y[None] - cy[:, None, None]) / (1.5 * r[:, None, None])) ** 2)) * weight[:, None, None]
+        total = blobs.sum(axis=0)
+        color = np.einsum("nyx,nc->yxc", blobs, now[:, 10:13]) / np.maximum(total, 1e-6)[..., None]
+        opacity = self.thickness * (1 - np.exp(-total))
+        veil = cv2.resize(np.dstack([color * opacity[..., None], opacity]), self.size, interpolation=cv2.INTER_LINEAR)
+        lanes = img[:self.bottom]
+        lanes[:] = np.clip(lanes * (1 - veil[..., 3:]) + veil[..., :3], 0, 255)
+
+
+def _add_glow(img: np.ndarray, geo: _Geometry, blocks: list) -> None:
+    """Let ``blocks`` (rectangle, colour) shine on what is around them."""
+    cell = 8
+    light = np.zeros((geo.H // cell, geo.W // cell, 3), dtype=np.uint8)
+    for box, color in blocks:
+        _rounded_rect(light, *(v / cell for v in box), 0, color)
+    light = cv2.GaussianBlur(light, (0, 0), 0.45 * geo.white_w / cell)
+    light = cv2.resize(light, (geo.W, geo.H), interpolation=cv2.INTER_LINEAR)
+    cv2.add(img, cv2.convertScaleAbs(light, alpha=geo.style.glow), dst=img)
+
+
 def piano(notes: list[TruthNote], seconds: float, rate: int = 22050) -> np.ndarray:
     """What ``notes`` sound like: decaying strings with a few overtones, damped on release."""
     out = np.zeros(int(seconds * rate) + rate, dtype=np.float32)
@@ -194,10 +259,12 @@ def render_video(path: str, notes: list[TruthNote], style: Style | None = None, 
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     ordered = sorted(shifted, key=lambda n: _is_black(n.midi))   # black blocks on top
+    smoke = _Smoke(geo, shifted, rng) if style.smoke else None
     for f in range(n_frames):
         t = f / style.fps
         img = base.copy()
         lit: dict[int, tuple[int, int, int]] = {}
+        falling = []                        # note, its rectangle and its colour
         for n in ordered:
             y_bottom = geo.kb_top - (n.start - t) * speed
             y_top = geo.kb_top - (n.end - t) * speed + style.seam_px * scale
@@ -208,13 +275,20 @@ def render_video(path: str, notes: list[TruthNote], style: Style | None = None, 
                 color = tuple(int(c * style.black_shade) for c in color)
             x0, x1 = geo.block_span(n.midi)
             aside = style.drift * geo.white_w * np.sin(np.pi * (x0 + x1) / 2 / geo.W)
-            x0, x1 = x0 + aside, x1 + aside
+            falling.append((n, (x0 + aside, y_top, x1 + aside, y_bottom), color))
+            if n.start <= t < n.end:
+                lit[n.midi] = color
+        if smoke:
+            smoke.over(img, t, front=False)
+        if style.glow:
+            _add_glow(img, geo, [(box, color) for _, box, color in falling])
+        for n, (x0, y_top, x1, y_bottom), color in falling:
             _rounded_rect(img, x0, y_top, x1, y_bottom, style.corner * geo.white_w, color)
             if style.labels and y_bottom - y_top > 14 * scale:
                 cv2.putText(img, "CDEFGAB"[n.midi % 7], (int(x0 + 2 * scale), int(y_bottom - 4 * scale)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.3 * scale, (20, 20, 20), scale)
-            if n.start <= t < n.end:
-                lit[n.midi] = color
+        if smoke:
+            smoke.over(img, t, front=True)
         if style.sparkles:
             for midi in lit:
                 x0, x1 = geo.block_span(midi)
@@ -311,6 +385,35 @@ def stress_song(low: int = 48, high: int = 84) -> list[TruthNote]:
         notes.append(TruthNote(base + 2, t, t + 0.3, "L"))         # whole-tone pair
         t += 0.4
     return notes
+
+
+def quick_song() -> list[TruthNote]:
+    """Quick notes on a few keys at a time: the same key again and again, a run, a chord.
+
+    In a video with smoke, each of them falls into the smoke of the ones before it.
+    """
+    notes: list[TruthNote] = []
+    t = 0.0
+    for base, hand in ((72, "R"), (48, "L"), (79, "R")):
+        for rest in (0.0, 0.05, 0.1, 0.2):                         # the same key again after a breath
+            notes.append(TruthNote(base + 4, t, t + 0.12, hand))
+            t += 0.12 + rest
+        for step in (0, 2, 1, 5, 7):
+            notes.append(TruthNote(base + step, t, t + 0.1, hand))
+            t += 0.11
+        for step in (0, 4, 7):
+            notes.append(TruthNote(base + step, t, t + 0.35, hand))
+        t += 0.7
+    return notes
+
+
+def smoky_song() -> list[TruthNote]:
+    """A quick figure that raises a lot of smoke, a few notes that fall into it, and quiet company far away."""
+    notes = [TruthNote(midi, 0.2 * i, 0.2 * i + 0.12, "R") for i in range(5) for midi in (72, 76)]
+    notes += [TruthNote(74, 1.2, 1.5, "R"), TruthNote(77, 1.5, 1.8, "R"), TruthNote(72, 1.7, 2.1, "R"),
+              TruthNote(76, 2.2, 2.6, "R")]
+    company = (41, 48, 55, 36, 45, 52, 38, 50, 43, 57, 40, 47, 53, 37, 46, 54, 39, 49)
+    return notes + [TruthNote(midi, 0.5 * i, 0.5 * i + 0.4, "L") for i, midi in enumerate(company)]
 
 
 def _dedupe(notes: list[TruthNote]) -> list[TruthNote]:

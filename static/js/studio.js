@@ -14,7 +14,7 @@
 //   on("leave", () => …)       the studio is not showing any more
 
 import * as api from "./api.js";
-import { $, duration } from "./util.js";
+import { $, factsOf } from "./util.js";
 import { explain, onScene, scene, setScene, showMessage } from "./scenes.js";
 import { Player } from "./player.js";
 import { Overview, RollView } from "./roll.js";
@@ -109,7 +109,7 @@ export function openJob(job) {
   coming(showSong(doc, { keepPosition: false }));
   setScene("studio");
 
-  // The strip stitched from the video, for "show the video underneath".
+  // The strip stitched from the video, for "Video behind the notes".
   roll.setImage(null);
   $("xray").checked = false;
   roll.setXray(false);
@@ -123,7 +123,7 @@ export function openJob(job) {
 }
 
 function showTitle(job) {
-  titleEl.textContent = job.title || "Untitled";
+  writeTitle(job.title || "Untitled");
   document.title = `${titleEl.textContent} — video2notes`;
 }
 
@@ -136,17 +136,11 @@ export function closeJob() {
 
 /** (Re)load everything that depends on the transcription document. */
 export function showSong(doc, { keepPosition }) {
-  const music = doc.music, summary = doc.summary, kb = doc.keyboard || {};
-
-  const length = (summary.last_note ?? 0) - (summary.first_note ?? 0);
-  const keys = music.keys || [];
-  $("song-facts").textContent =
-    `${summary.notes} notes, ${duration(length)}, `
-    + (keys.length > 1 ? keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then ")
-      : `read from a keyboard of ${kb.n_keys || 88} keys`);
+  const music = doc.music;
 
   if (keepPosition) player.setNotes(doc.notes, ...spanOf(doc.notes, music));
   else player.load(doc.notes, ...spanOf(doc.notes, music));
+  $("song-facts").textContent = factsOf(doc, player.duration);
   player.setBeats(music.beats || [], music.beats_per_bar);
   roll.setSong(doc);
   overview.setSong();
@@ -294,11 +288,16 @@ function safeName(title) {
 const titleEl = $("song-title");
 if (titleEl.contentEditable !== "plaintext-only") titleEl.contentEditable = "true";
 
+function writeTitle(title) {
+  titleEl.textContent = title;
+  titleEl.setAttribute("aria-label", title);         // what can be written into isn't read out as a heading's name by itself
+}
+
 let titleBefore = "";
 titleEl.addEventListener("focus", () => { titleBefore = titleEl.textContent; });
 titleEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); titleEl.blur(); }
-  if (e.key === "Escape") { titleEl.textContent = titleBefore; titleEl.blur(); }
+  if (e.key === "Escape") { e.preventDefault(); titleEl.textContent = titleBefore; titleEl.blur(); }     // and ends nothing else
 });
 titleEl.addEventListener("paste", (e) => {
   e.preventDefault();
@@ -309,7 +308,7 @@ titleEl.addEventListener("blur", () => { coming(rename()); });
 
 async function rename() {
   const next = titleEl.textContent.replace(/\s+/g, " ").trim().slice(0, 200);
-  titleEl.textContent = next || titleBefore;
+  writeTitle(next || titleBefore);
   titleEl.scrollLeft = 0;
   if (!next || next === titleBefore || !state.job) return;
   const job = state.job;
@@ -320,10 +319,16 @@ async function rename() {
     setTimeout(() => titleEl.classList.remove("saved"), 900);
     await renew(updated);                          // the title is printed on the score too
   } catch (err) {
-    titleEl.textContent = titleBefore;
+    writeTitle(titleBefore);
     alert(explain(err)[0]);
   }
 }
+
+// From the menu, for those who don't try the title itself.
+$("rename").addEventListener("click", () => {
+  titleEl.focus();
+  getSelection().selectAllChildren(titleEl);
+});
 
 // ============================================================
 // The video underneath, and how it was read
