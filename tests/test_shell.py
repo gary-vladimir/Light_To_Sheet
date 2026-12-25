@@ -203,7 +203,10 @@ def test_it_can_be_installed(client):
     answer = client.get("/manifest.webmanifest")
     assert answer.status_code == 200 and answer.mimetype == "application/manifest+json"
     told = answer.get_json()
-    assert (told["name"], told["display"], told["start_url"], told["scope"]) == ("video2notes", "standalone", "/", "/")
+    assert (told["name"], told["start_url"], told["scope"]) == ("video2notes", "/", "/")
+    # An iPhone goes by "display" alone, and nobody could sign in to an app there (static/js/auth.js).
+    assert (told["display_override"], told["display"]) == (["standalone"], "minimal-ui")
+    assert "apple-mobile-web-app-capable" not in html
     assert f'<meta name="theme-color" content="{told["theme_color"]}">' in html
     shapes = set()
     for icon in told["icons"]:

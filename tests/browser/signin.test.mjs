@@ -149,6 +149,17 @@ test("what goes wrong with signing in is said in plain words", async () => {
   assert.equal(await page.eval(() => document.querySelector("#app").dataset.scene), "idle");
 });
 
+test("on an iPhone's home screen nobody waits for a window that never answers", async () => {
+  await google({});
+  await page.before(() => Object.defineProperty(navigator, "standalone", { value: true }));
+  await page.goto(gate.url);
+  await known();
+  await page.click("#sign-in");
+  await page.waitFor(() => !document.querySelector("#start-error").hidden);
+  assert.match(await messages(), /Sign-in didn't work.\s+.*Open this page in Safari/);
+  assert.equal(await page.eval(() => window.google.asked), undefined);
+});
+
 test("the page is there without Google, and signing in comes later", async () => {
   await google({});
   unreachable = true;
