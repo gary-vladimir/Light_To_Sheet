@@ -863,7 +863,9 @@ html.printing #osmd { width: 794px; }
     display: block !important; overflow: visible !important; height: auto !important; container-type: normal !important;
     background: #fff !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; border: 0 !important;
   }
-  /* One drawing per page, as wide as the paper allows (186 mm inside the margins). */
+  /* One drawing per page, as wide as the paper allows (186 mm inside the margins).
+     A wider box around it would have the browser shrink the whole page. */
+  html.printing #osmd { width: auto; }
   #osmd svg { display: block; width: 186mm !important; height: auto !important; break-after: page; break-inside: avoid; }
   #osmd svg:last-child { break-after: auto; }
 }
