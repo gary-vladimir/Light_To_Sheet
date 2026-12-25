@@ -42,6 +42,14 @@ export async function launch({ args = [] } = {}) {
     "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--force-color-profile=srgb",
     ...(process.env.CI ? ["--no-sandbox"] : []), ...args, "about:blank",
   ], { stdio: "ignore" });
+  // A test that is stopped halfway takes its Chrome along.
+  const tidy = () => {
+    child.kill("SIGKILL");
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* the system tidies up */ }
+  };
+  const stopped = () => process.exit(1), signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  process.once("exit", tidy);
+  for (const signal of signals) process.once(signal, stopped);
 
   const portFile = join(profile, "DevToolsActivePort");
   let address = null;
@@ -86,9 +94,10 @@ export async function launch({ args = [] } = {}) {
       const gone = new Promise((r) => child.once("exit", r));
       try { await Promise.race([send("Browser.close"), sleep(2000)]); } catch { /* already gone */ }
       await Promise.race([gone, sleep(3000)]);
-      child.kill("SIGKILL");
       try { socket.close(); } catch { /* closed */ }
-      try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* the system tidies up */ }
+      process.off("exit", tidy);
+      for (const signal of signals) process.off(signal, stopped);
+      tidy();
     },
   };
 }

@@ -2,6 +2,7 @@
 // speed, volume and which hands are heard.
 
 import { $, clamp, clock } from "./util.js";
+import { barAt, barSpan, countBars } from "./bars.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player } from "./studio.js";
 
@@ -34,27 +35,21 @@ shortcut("Home", "Back to the start", () => player.seek(player.start));
 // ---- repeating a few bars -------------------------------------------
 const loop = { on: false, from: 1, to: 4 };          // bars, counted from 1
 
-function barTimes() {
-  const doc = currentDoc();
-  return (doc && doc.music.measure_times) || [];
-}
-
 /** Make the player repeat the chosen bars (or stop repeating). */
 function applyLoop() {
-  const times = barTimes();
-  const active = loop.on && times.length > 0;
+  const doc = currentDoc(), bars = doc ? countBars(doc) : 0;
+  const active = loop.on && bars > 0;
   $("loop").setAttribute("aria-pressed", String(active));
   $("loop-range").hidden = !active;
   if (!active) { player.setLoop(null); return; }
-  loop.from = clamp(Math.round(loop.from) || 1, 1, times.length);
-  loop.to = clamp(Math.round(loop.to) || loop.from, loop.from, times.length);
+  loop.from = clamp(Math.round(loop.from) || 1, 1, bars);
+  loop.to = clamp(Math.round(loop.to) || loop.from, loop.from, bars);
   for (const [id, value] of [["loop-from", loop.from], ["loop-to", loop.to]]) {
-    $(id).max = String(times.length);
+    $(id).max = String(bars);
     $(id).value = String(value);
   }
-  const start = Math.max(times[loop.from - 1], player.start);
-  const end = loop.to < times.length ? times[loop.to] : player.end;
-  player.setLoop([start, end]);
+  const [start, end] = barSpan(doc, loop.from, loop.to, player.end);
+  player.setLoop([Math.max(start, player.start), end]);
 }
 
 /** Repeat these bars (counted from 1). */
@@ -70,9 +65,7 @@ export function toggleLoop() {
     return;
   }
   // Four bars, starting with the one being played.
-  const times = barTimes();
-  let bar = 1;
-  for (let i = 0; i < times.length; i++) if (times[i] <= player.time + 0.01) bar = i + 1;
+  const bar = currentDoc() ? barAt(currentDoc(), player.time) + 1 : 1;
   loopBars(bar, bar + 3);
 }
 
