@@ -168,7 +168,7 @@ async function showScore(keepPlace) {
   state.dirty = true;
 }
 
-/** When a song with these notes begins and ends, in seconds of the video: [start, end]. */
+/** When a song with these notes begins and ends, in seconds of the video: [start, end]. (_summary_for_card in app.py says the same.) */
 export function spanOf(notes, music) {
   let first = Infinity, last = 0;
   for (const n of notes) { first = Math.min(first, n.start); last = Math.max(last, n.end); }

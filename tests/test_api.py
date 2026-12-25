@@ -71,10 +71,6 @@ def test_whole_journey(client, videos):
     listed = client.get("/api/jobs").get_json()["jobs"]
     assert [j["job_id"] for j in listed] == [job_id]
     assert listed[0]["summary"]["notes"] == job["transcription"]["summary"]["notes"]
-    # Its length is the player's: it begins a moment before the first bar, and the last note rings.
-    notes, bars = job["transcription"]["notes"], job["transcription"]["music"]["measure_times"]
-    begins = max(0, min(bars[0], *(n["start"] for n in notes)) - 0.4)
-    assert listed[0]["summary"]["seconds"] == pytest.approx(max(n["end"] for n in notes) + 0.8 - begins, abs=0.02)
 
     # Rename and re-notate in one go.
     patched = client.patch(f"/api/jobs/{job_id}", json={
@@ -296,6 +292,19 @@ def test_notes_can_be_corrected(client):
 
     listed = client.get("/api/jobs").get_json()["jobs"][0]
     assert listed["summary"]["notes"] == len(notes)
+
+
+@pytest.mark.parametrize("first, last, lines, seconds", [
+    (4.0, 60.0, [4.1, 6.1], 57),         # from 3.6 to 60.8: a moment before the first note until the last has faded
+    (4.0, 60.0, [2.0, 4.0], 59),         # it begins with a rest: from 1.6
+    (0.2, 60.0, [], 60),                 # not before the video
+    (None, None, [], None),
+])
+def test_the_list_gives_a_song_the_length_that_the_player_shows(first, last, lines, seconds):
+    import app as web
+
+    document = {"music": {"measure_times": lines}, "summary": {"notes": 3, "first_note": first, "last_note": last}}
+    assert web._summary_for_card(document)["seconds"] == seconds
 
 
 @pytest.mark.parametrize("edits", [

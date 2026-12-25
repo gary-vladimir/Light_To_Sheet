@@ -4,7 +4,7 @@ import { after, before, test } from "node:test";
 import { launch, openSong } from "./chrome.mjs";
 
 const { BASE_URL, SONG_ID } = process.env;
-const PHONE = { width: 375, height: 812, dpr: 2, mobile: true };
+const PHONE = { width: 375, height: 812, dpr: 2, mobile: true }, LYING = { width: 812, height: 375, dpr: 2, mobile: true };
 let browser, page;
 before(async () => {
   browser = await launch();
@@ -46,10 +46,83 @@ const turned = async (from) => {
   await page.waitFor(() => !document.querySelector(".stand-pane").getAnimations({ subtree: true }).length);
 };
 
-test("no line of the score is cut, on a phone, a tablet and a laptop", async () => {
+/** What stands in the strip beside the pages, as somebody sees it: { "stand-close": 0.5, … }, and the words when they are there. */
+const strip = () => page.eval(() => {
+  const seen = {};
+  for (const el of document.querySelector("#stand-tools").children) {
+    const { visibility, opacity } = getComputedStyle(el);
+    if (visibility === "visible" && +opacity > 0) seen[el.id] = +(+opacity).toFixed(2);
+  }
+  return seen;
+});
+
+test("the first time it says how to turn, beside the notes; and under a finger the way out and the music stay in sight", async () => {
   await page.media({ reducedMotion: true });
+  await page.size(LYING);
   await open();
-  for (const size of [PHONE, { width: 1024, height: 768 }, { width: 1440, height: 900 }, { width: 812, height: 375, dpr: 2, mobile: true }]) {
+  for (const size of [LYING, PHONE]) {
+    if (size === PHONE) await resize(PHONE);
+    const said = await page.eval(() => {
+      const hint = document.querySelector("#stand-hint"), words = document.createRange(), box = (r) => [r.left, r.top, r.right, r.bottom].map(Math.round);
+      words.selectNodeContents(hint);
+      return { text: hint.textContent, words: box(words.getBoundingClientRect()), sheets: box(document.querySelector("#stand-sheets").getBoundingClientRect()),
+        buttons: ["#stand-close", "#stand-play"].map((id) => box(document.querySelector(id).getBoundingClientRect())) };
+    });
+    assert.equal(said.text, "Tap to turn the page, on the left to go back.");
+    assert.deepEqual(Object.keys(await strip()), ["stand-close", "stand-hint", "stand-play"]);
+    const [left, top, right, bottom] = said.words;
+    assert.ok(left >= 0 && top >= 0 && right <= size.width && bottom <= size.height, `${size.width} × ${size.height}: all of it can be read: ${said.words}`);
+    for (const [l, t, r, b] of [said.sheets, ...said.buttons]) {
+      assert.ok(right <= l || left >= r || bottom <= t || top >= b, `${size.width} × ${size.height}: the words ${said.words} lie over ${[l, t, r, b]}`);
+    }
+  }
+  await page.tap("#stand-on");
+  await turned(2);
+  assert.deepEqual(Object.keys(await strip()).filter((id) => id === "stand-hint"), [], "done once, it need not be said any more");
+  assert.equal(Object.keys(await strip()).length, 6, "the tools are there instead");
+
+  await page.waitFor(() => !document.querySelector("#stand-screen").classList.contains("stand-active"));
+  const rest = await strip();
+  assert.deepEqual(Object.keys(rest), ["stand-close", "stand-number", "stand-play"]);
+  assert.ok(rest["stand-close"] <= 0.6 && rest["stand-play"] <= 0.6, "quieter than the notes");
+  await page.tap("#stand-play");
+  await page.waitFor(() => window.video2notes.player.playing);
+  await page.tap("#stand-play");
+  await page.waitFor(() => !window.video2notes.player.playing);
+  assert.equal((await number()).from, 2, "neither of them turns the page");
+  await page.tap("#stand-close");
+  await page.waitFor(() => !document.querySelector("#stand").open && !history.state?.stand);
+
+  await open();
+  assert.ok(!("stand-hint" in await strip()), "said again");
+  await close();
+  await page.eval(() => window.video2notes.player.seek(0));
+  await page.size({ width: 1280, height: 800 });
+});
+
+test("tools that are out of sight are there for a screen reader, but not for a finger", async () => {
+  await page.size(PHONE);
+  await open();
+  await page.eval(() => document.querySelector("#stand-screen").classList.remove("stand-active"));       // as after some seconds
+  const { nodes } = await page.cdp("Accessibility.getFullAXTree");
+  assert.deepEqual(nodes.filter((n) => !n.ignored && n.role.value === "button").map((n) => n.name.value),
+    ["Previous page", "Next page", "Close the music stand", "Smaller notes", "Larger notes", "Dark paper", "Play"]);
+  const dark = () => page.eval(() => document.querySelector("#stand-dark").getAttribute("aria-pressed"));
+  await page.tap("#stand-dark");
+  await page.waitFor(() => document.querySelector("#stand-screen").classList.contains("stand-active"));
+  await page.sleep(150);
+  assert.equal(await dark(), "false", "the first tap only shows them");
+  for (const now of ["true", "false"]) {
+    await page.tap("#stand-dark");
+    await page.waitFor((now) => document.querySelector("#stand-dark").getAttribute("aria-pressed") === now, { args: [now] });
+  }
+  await close();
+  await page.size({ width: 1280, height: 800 });
+});
+
+test("no line of the score is cut, on a phone, a tablet and a laptop", async () => {
+  await open();
+  for (const size of [PHONE, { width: 1024, height: 768 }, { width: 1440, height: 900 }, LYING]) {
     const name = `${size.width} × ${size.height}`;
     await resize(size);
     await page.key("Home");
@@ -167,6 +240,62 @@ test("while the song plays, the pages turn by themselves", async () => {
   await close();
 });
 
+test("bars that are repeated are marked, with the lines they are on, and only as long as they are repeated", async () => {
+  const transport = await page.module("transport.js");
+  /** Go to the middle of a bar, counted from 1: does its shading lie within a mark? */
+  const marked = async (bar) => {
+    await page.eval((bar) => {
+      const { player, sheet: { measureTimes } } = window.video2notes;
+      player.seek((measureTimes[bar - 1] + measureTimes[bar]) / 2);
+    }, bar);
+    await drawn();
+    return page.eval(() => {
+      const shading = document.querySelector("#stand .bar-cursor"), bar = shading.getBoundingClientRect();
+      return [...shading.parentNode.querySelectorAll(".loop-mark")].some((mark) => {
+        const box = mark.getBoundingClientRect(), middle = (bar.left + bar.right) / 2;
+        return !mark.hidden && box.left < middle && box.right > middle && box.top < bar.bottom && box.bottom > bar.top;
+      });
+    });
+  };
+  await page.size(PHONE);
+  await page.eval(async (url) => (await import(url)).loopBars(3, 6), transport);
+  await open();
+  for (const [bar, repeated] of [[2, false], [3, true], [6, true], [7, false]]) {
+    assert.equal(await marked(bar), repeated, `bar ${bar} while 3 to 6 are repeated`);
+  }
+
+  // All of them: then every line has a mark. One that is under the next page, half turned, takes its mark along.
+  await page.eval(async (url) => {
+    const { player, sheet } = window.video2notes;
+    (await import(url)).loopBars(1, sheet.measureTimes.length - 1);
+    player.seek(player.start);
+  }, transport);
+  await page.key("Home");
+  await page.waitFor(() => ![...document.querySelectorAll(".stand-leaf")].some((leaf) => leaf.style.zIndex === "2"));    // that turn is over
+  const last = await page.eval(() => {
+    const sheet = [...document.querySelectorAll(".stand-leaf")].find((leaf) => leaf.style.zIndex === "1"), lines = sheet.querySelectorAll(".stand-face > svg");
+    return Math.min(...[...lines[lines.length - 1].querySelectorAll(":scope > .vf-text")].map((el) => +el.textContent.trim()).filter(Boolean));
+  });
+  await page.eval((bar) => { const { player, sheet } = window.video2notes; player.seek(sheet.measureTimes[bar - 1] + 0.1); }, last);
+  await page.key("p");
+  const seen = await page.eval(async () => {
+    const sheets = () => [...document.querySelectorAll(".stand-leaf")].filter((leaf) => leaf.querySelector("svg"));
+    const end = performance.now() + 10000;
+    while (!sheets().some((leaf) => leaf.style.zIndex === "2") && performance.now() < end) await new Promise(requestAnimationFrame);
+    window.video2notes.player.pause();                           // at once, or the rest of the page follows
+    return sheets().map((leaf) => ({
+      lines: [...leaf.querySelectorAll(".stand-face > svg")].filter((el) => el.style.visibility !== "hidden").length,
+      marks: leaf.querySelectorAll(".loop-mark:not([hidden])").length, hidden: leaf.querySelectorAll(".loop-mark[hidden]").length }));
+  });
+  assert.ok(seen.some(({ hidden }) => hidden), "half a page is turned, the rest of the next one can't be seen yet");
+  for (const { lines, marks } of seen) assert.equal(marks, lines, JSON.stringify(seen));
+
+  await page.eval(async (url) => (await import(url)).endLoop(), transport);
+  assert.equal(await page.eval(() => document.querySelectorAll("#stand .loop-mark").length), 0);
+  await close();
+  await page.size({ width: 1280, height: 800 });
+});
+
 test("notes that are marked for practising are lit, marks of corrections aren't", async () => {
   const lit = () => page.eval(() => document.querySelectorAll("#stand [data-lit]").length);
   const mark = async (hand) => {
@@ -202,10 +331,15 @@ test("opened again in the very moment it is closed, it stays; and the screen may
   assert.deepEqual(await page.eval(() => [document.querySelector("#stand").open, window.awake]), [true, 1]);
   await close();
   assert.equal(await page.eval(() => window.awake), 0);
+  // Closed before the window has filled the screen: without the stand it doesn't go on doing so.
+  await page.eval(() => { document.querySelector("#stand-open").click(); document.querySelector("#stand").close(); });
+  await page.sleep(300);
+  assert.equal(await page.eval(() => Boolean(document.fullscreenElement)), false);
 });
 
 test("afterwards the studio is as it was", async () => {
   await page.size({ width: 1280, height: 800 });
+  await drawn();                                                 // the tabs find their places
   await page.click("#tab-sheet");
   await page.waitFor(() => {
     const spare = document.querySelector("#osmd").clientWidth - window.video2notes.sheet.drawing.width;
@@ -243,6 +377,31 @@ test("the printer gets the studio's score, not the stand", async () => {
   await page.media();
   assert.ok(await shows("#stand"));
   await close();
+});
+
+test("without a score there is no stand, and a song may be left before its score has come", async () => {
+  const other = await browser.page({ width: 1280, height: 800 });
+  await other.cdp("Fetch.enable", { patterns: [{ urlPattern: "*/sheet.musicxml*" }] });
+  const asked = other.next("Fetch.requestPaused");
+  await other.goto(`${BASE_URL}/#${SONG_ID}`);
+  const { requestId } = await asked;
+  await other.eval(() => document.querySelector(".home").click());
+  const came = other.next("Network.loadingFinished");
+  await other.cdp("Fetch.continueRequest", { requestId });
+  await came;
+  await other.sleep(300);
+  assert.deepEqual(other.problems, [], "left before it had come");
+
+  other._hooks.push((method, p) => { if (method === "Fetch.requestPaused") other.cdp("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 404 }); });
+  const refused = other.next("Network.responseReceived", ({ response }) => response.status === 404);
+  await other.goto("about:blank");
+  await other.goto(`${BASE_URL}/#${SONG_ID}`);
+  await refused;
+  await other.waitFor(() => document.querySelector("#stand-open").hidden);
+  await other.key("s");
+  await other.sleep(150);
+  assert.equal(await other.eval(() => document.querySelector("#stand").open), false);
+  await other.close();
 });
 
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));

@@ -201,6 +201,19 @@ describe("on a desk", () => {
     await openSong(page, BASE_URL, SONG_ID);
   });
 
+  test("the list of songs gives a song the length that the studio does", async () => {
+    const { title, facts, clock } = await page.eval(() => ({ title: window.video2notes.state.job.title,
+      facts: document.querySelector("#song-facts").textContent, clock: document.querySelector("#t-end").textContent }));
+    const length = facts.split(",")[0], [minutes, seconds] = clock.split(":").map(Number);
+    assert.equal(length, [minutes && `${minutes} min`, seconds && `${seconds} s`].filter(Boolean).join(" "));
+    await page.click("#new-video");
+    const rows = () => page.eval((title) => [...document.querySelectorAll("#library-list li")]
+      .filter((li) => li.querySelector(".song-name").textContent === title).map((li) => li.querySelector(".song-meta").textContent), title);
+    await page.waitFor(() => document.querySelector("#library-list li"));
+    assert.ok((await rows()).some((meta) => meta.split(", ").includes(length)), `${await rows()} — ${length}`);
+    await openSong(page, BASE_URL, SONG_ID);
+  });
+
   test("a loop stays with its music when its bars get other numbers", async () => {
     const loop = () => page.eval(() => ({ span: window.video2notes.player.loop, bars: ["#loop-from", "#loop-to"].map((id) => Number(document.querySelector(id).value)) }));
     const changed = () => page.waitFor(() => !document.querySelector(".busy") && document.querySelector("#paper-status").hidden, { timeout: 40000 });
@@ -312,7 +325,7 @@ describe("on a phone", () => {
   });
 
   test("whoever scrolls is left alone, until they want back", async () => {
-    await jump(0.7);
+    await jump(0.8);                                                   // none of it can be seen from the top, in a short song either
     await page.eval(() => window.video2notes.player.play());
     await arrived();
     await page.wheel("#paper-wrap", 0, -3000);

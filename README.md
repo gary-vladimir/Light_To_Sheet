@@ -40,7 +40,8 @@ built-in piano. On a phone, one of them fills the screen.
   detected beats.
 - **Read.** The *music stand* shows the score alone on the whole screen, in pages
   that turn by themselves while the song plays, and otherwise with a tap or a
-  page-turning pedal. Notes can be larger or smaller, the paper light or dark.
+  page-turning pedal. Notes can be larger or smaller, the paper light or dark, and
+  both are remembered on the device.
   Point at any note, in the score or the piano roll, and its name appears ("F♯,
   octave 4, right hand").
 - **Fingering, dynamics, pedal.** Switched on, the piano roll says which finger

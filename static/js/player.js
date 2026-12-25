@@ -232,13 +232,18 @@ export class Player extends EventTarget {
 
   toggle() { return this.playing ? this.pause() : this.play(); }
 
+  /** The nearest moment one can go to: in the song, or as far beyond its ends as margin lets one look. */
+  within(t) {
+    const [from, to] = this.margin || [this.start, this.end];
+    return Math.min(Math.max(t, Math.min(from, this.start)), Math.max(to, this.end));
+  }
+
   /**
    * Go to a moment of the song, or as far beyond its ends as margin lets one look.
    * The "seek" that follows says { round } when it was the loop coming round by itself.
    */
   seek(t, round = false) {
-    const [from, to] = this.margin || [this.start, this.end];
-    t = Math.min(Math.max(t, Math.min(from, this.start)), Math.max(to, this.end));
+    t = this.within(t);
     if (this.holdAt != null && this.holdAt < t) this.holdAt = null;       // that moment has been skipped
     if (this.playing && !this.stalled) {
       this._silence();
