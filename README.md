@@ -59,7 +59,8 @@ built-in piano. On a phone, one of them fills the screen.
   split can be changed. Where two readings of the bars fit almost equally well (a
   freely played piece), the other one is offered as a single click. The score,
   the MIDI file and playback follow.
-- **Print.** *Print or save PDF* lays the score out on pages.
+- **Print.** *Print or save PDF* lays the score out on pages, with the notes sized to
+  fill them. What you changed a second ago is in it.
 
 When you come back, the page and your list of songs open at once, even while the
 server is still waking up or you are offline. It can be installed as an app.
