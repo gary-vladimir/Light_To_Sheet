@@ -79,6 +79,7 @@ button { cursor: pointer; }
 .brand-name b { font-weight: 600; color: var(--ink-faint); }
 
 .account { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.account:not(.known) { visibility: hidden; }              /* takes its place already, so that nothing moves */
 .user { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-soft); }
 .user img { border-radius: 50%; background: var(--night-3); }
 
@@ -276,6 +277,18 @@ button { cursor: pointer; }
 .song-when { color: var(--ink-faint); font-size: 13px; white-space: nowrap; }
 .song-meta { grid-column: 1 / -1; color: var(--ink-soft); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .song-delete { margin-right: 6px; font-size: 13px; }
+.library-list li[inert] { opacity: 0.45; }
+
+/* ---------- waiting for the server, or a connection (shell.js) ---------- */
+.waiting { margin: 0; color: var(--ink-soft); }
+.waiting:not(:empty)::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 11px 0 4px; border-radius: 50%;
+  background: currentColor; animation: pulse 1.6s ease-in-out infinite;
+}
+.start > .waiting:not(:empty) { margin-top: 44px; }
+/* Once the songs are there, it is said beside their title. */
+.library:not([hidden]) ~ .waiting { display: none; }
+.library-note.waiting:not(:empty) + .library-note { display: none; }
 
 /* ============================================================
    Check the keyboard
@@ -385,6 +398,8 @@ button { cursor: pointer; }
 
 .meter { height: 3px; max-width: 520px; background: var(--line); border-radius: 2px; overflow: hidden; margin-bottom: 22px; }
 .meter-fill { height: 100%; width: 0; background: var(--ink); transition: width 0.25s linear; }
+.working .waiting { min-height: 1.5em; margin-bottom: 14px; font-size: 14px; }
+.meter + .waiting { margin-top: -6px; }
 
 /* ============================================================
    Studio
@@ -716,6 +731,14 @@ button { cursor: pointer; }
 .note-tip span { font-size: 12.5px; color: var(--ink-soft); }
 .note-tip .note-tip-hint { margin-top: 3px; color: var(--ink-faint); }
 
+/* The same place for what keeps a change to the song waiting. */
+.studio > .waiting:not(:empty) {
+  position: fixed; z-index: 30; left: 50%; bottom: calc(128px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  width: max-content; max-width: calc(100vw - 32px); padding: 9px 16px 9px 12px;
+  background: var(--night-3); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 9px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); font-size: 14px; pointer-events: none;
+}
+
 /* Over the paper: that it is being drawn, and the way back after scrolling off. */
 .paper-status, .to-playhead {
   position: absolute; z-index: 5; left: 50%; transform: translateX(-50%); margin: 0;
@@ -940,7 +963,7 @@ html.printing #osmd { width: 794px; }
   @page { size: A4; margin: 12mm; }
   html { color-scheme: light; }          /* or else the margins come out black */
   html, body, .app { height: auto !important; overflow: visible !important; background: #fff !important; }
-  .topbar, .stage, .studio-head, .heads-up, .roll-pane, .divider, .pane-bar, .notation, .transport,
+  .topbar, .stage, .waiting, .studio-head, .heads-up, .roll-pane, .divider, .pane-bar, .notation, .transport,
   .bar-cursor, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
   .studio, .benches, .sheet-pane, .paper-wrap, .paper {
     display: block !important; overflow: visible !important; height: auto !important; container-type: normal !important;
