@@ -777,9 +777,14 @@ def _summary_for_card(document: dict) -> dict:
     music = document.get("music", {})
     summary = document.get("summary", {})
     first, last = summary.get("first_note"), summary.get("last_note")
+    seconds = None
+    if first is not None and last is not None:
+        # As the player counts it (spanOf in studio.js): from just before the first bar until the last note has rung.
+        first = min([first, *(music.get("measure_times") or [])[:1]])
+        seconds = round(last + 0.8 - max(0.0, first - 0.4), 2)
     return {
         "notes": summary.get("notes"),
-        "seconds": round(last - first, 1) if first is not None and last is not None else None,
+        "seconds": seconds,
         "bpm": music.get("bpm"),
         "key": (music.get("key") or {}).get("name"),
         "time_signature": music.get("time_signature_name"),

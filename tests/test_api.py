@@ -71,6 +71,10 @@ def test_whole_journey(client, videos):
     listed = client.get("/api/jobs").get_json()["jobs"]
     assert [j["job_id"] for j in listed] == [job_id]
     assert listed[0]["summary"]["notes"] == job["transcription"]["summary"]["notes"]
+    # Its length is the player's: it begins a moment before the first bar, and the last note rings.
+    notes, bars = job["transcription"]["notes"], job["transcription"]["music"]["measure_times"]
+    begins = max(0, min(bars[0], *(n["start"] for n in notes)) - 0.4)
+    assert listed[0]["summary"]["seconds"] == pytest.approx(max(n["end"] for n in notes) + 0.8 - begins, abs=0.02)
 
     # Rename and re-notate in one go.
     patched = client.patch(f"/api/jobs/{job_id}", json={
