@@ -305,15 +305,16 @@ def test_corrections_change_the_music():
     assert [n.id for n in plain.notes] == list(range(len(raw)))
 
     flipped = "L" if plain.notes[2].hand == "R" else "R"
-    edits = Edits.from_dict({"deleted": [0, 1], "hands": {"2": flipped, "1": "L"}}, len(raw))
+    document = {"detected": [n.to_dict() for n in raw]}
+    edits = Edits.from_dict({"deleted": [0, 1], "hands": {"2": flipped, "1": "L"}}, document)
     assert edits.hands == {2: flipped}                    # a removed note has no hand
     fixed = interpret(raw, edits=edits)
     assert [n.id for n in fixed.notes] == list(range(2, len(raw)))
     assert fixed.notes[0].hand == flipped
-    assert Edits.from_dict(edits.to_dict(), len(raw)) == edits
+    assert Edits.from_dict(edits.to_dict(), document) == edits
 
     with pytest.raises(ValueError):
-        interpret(raw, edits=Edits.from_dict({"deleted": list(range(len(raw)))}, len(raw)))
+        interpret(raw, edits=Edits.from_dict({"deleted": list(range(len(raw)))}, document))
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +413,7 @@ def test_every_notehead_leads_back_to_its_note():
     # the engine's own choice is remembered so that it can be gone back to.
     victim = music.notes[4]
     other = "L" if victim.hand == "R" else "R"
-    fixed = interpret(raw, edits=Edits.from_dict({"hands": {str(victim.id): other}}, len(raw)))
+    fixed = interpret(raw, edits=Edits(hands={victim.id: other}))
     staves = {h[2] for h in fixed.score.noteheads() if h[0] == victim.id}
     assert staves == {1 if other == "R" else 2}
     entry = next(n for n in fixed.notes_list() if n["id"] == victim.id)

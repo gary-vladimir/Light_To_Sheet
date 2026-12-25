@@ -50,6 +50,7 @@ class Note:
     velocity: int = 80
     id: int = -1          # position among the detected notes; -1 until numbered
     ring: float = 0.0     # seconds it goes on sounding after the key is let go (pedal)
+    unsure: bool = False  # it may not be a note at all: worth a look
 
     @property
     def duration(self) -> float:
@@ -68,6 +69,8 @@ class Note:
             out["velocity"] = self.velocity
         if self.ring > 0:
             out["ring"] = round(self.ring, 2)
+        if self.unsure:
+            out["unsure"] = True
         if self.id >= 0:
             out["id"] = self.id
         return out
