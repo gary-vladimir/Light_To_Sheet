@@ -1,1 +1,100 @@
-/* The original video, playing along. */
+/* The original video, playing along. It has a place of its own and covers
+   nothing: above the piano roll, or above the score where only that shows. */
+
+.head-end > .studio-tools #original-open small { display: none; }        /* a second line, for the menu */
+
+/* ---- its place among the panes ---- */
+.benches.with-original { grid-template-rows: auto minmax(0, 1fr); }
+.with-original > .original { grid-area: 1 / 1; }
+.with-original > .roll-pane { grid-area: 2 / 1; }
+@media (min-width: 1001px), (min-width: 901px) and (min-height: 501px) {
+  /* Next to the score it takes the piano roll's column, also when the roll itself is away. */
+  .benches.with-original:not([data-view="roll"]) { grid-template-columns: minmax(240px, var(--share, 45%)) auto minmax(330px, 1fr); }
+  .benches.with-original[data-view="sheet"] > .divider { display: block; }
+  .with-original > .divider { grid-area: 1 / 2 / 3; }
+  .with-original > .sheet-pane { grid-area: 1 / 3 / 3; }
+  .with-original[data-view="sheet"] > .original { grid-row-end: 3; }
+}
+
+.original { position: relative; min-width: 0; display: flex; flex-direction: column; background: #050508; container-type: inline-size; }
+.original.dropping { box-shadow: inset 0 0 0 2px var(--ink); }
+.original > * { flex: none; }
+
+/* ---- what it says ---- */
+.original-bar { gap: 4px 10px; }
+.original-hear { display: inline-flex; align-items: center; gap: 10px; margin-right: auto; }
+.original-outline { white-space: nowrap; }
+.original-outline i { font-style: normal; }
+.original-close { margin: 0 -6px 0 0; }
+.original-title { margin-right: auto; }
+.original-note {
+  margin: 0; padding: 8px 12px;
+  background: var(--night-2); border-bottom: 1px solid var(--line);
+  color: var(--ink-soft); font-size: 13.5px; line-height: 1.45;
+}
+.original-note .link-btn { margin-right: 10px; font-size: inherit; white-space: nowrap; }
+
+/* ---- the picture ---- */
+.original-stage { position: relative; overflow: hidden; }
+.original-stage video { position: absolute; display: block; max-width: none; cursor: pointer; touch-action: none; }
+.original-outlines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.original-youtube, .original-youtube iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.original-wait {
+  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); margin: 0;
+  padding: 0 16px; border-radius: 18px; line-height: 34px; white-space: nowrap; pointer-events: none;
+  background: var(--night-3); font-size: 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  animation: original-wait 0s 0.25s backwards;                  /* what is there at once needs no such line */
+}
+@keyframes original-wait { from { visibility: hidden; } }
+
+/* ---- asking for the file ---- */
+.original-ask {
+  display: grid; justify-items: start; gap: 10px;
+  max-width: 58ch; padding: 18px 14px 22px;
+  color: var(--ink-soft); line-height: 1.5;
+}
+.original-ask p { margin: 0; }
+.original-ask a { color: var(--ink); }
+.original-ask small { font-size: 13px; color: var(--ink-faint); }
+
+/* ---- its lower edge, to pull ---- */
+.original-edge {
+  position: absolute; z-index: 4; left: 0; right: 0; bottom: -4px; height: 9px;
+  cursor: row-resize; touch-action: none; outline: none;
+}
+.original-edge::before { content: ""; position: absolute; inset: 4px 0; background: var(--line); }
+.original-edge::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 46px; height: 5px; margin: -2.5px 0 0 -23px;
+  border-radius: 3px; background: #55556a; box-shadow: 0 0 0 2px var(--night);
+}
+.original-edge:hover::before, .original-edge.dragging::before, .original-edge:focus-visible::before { background: var(--ink-soft); }
+.original-edge:hover::after, .original-edge.dragging::after, .original-edge:focus-visible::after { background: var(--ink); }
+
+@media (max-width: 900px) {
+  /* One above the other: the video, then what else is showing. */
+  .with-original > .sheet-pane { grid-area: 2 / 1; }
+  .benches.with-original[data-view="both"] {
+    grid-template: auto minmax(150px, calc(var(--share, 45%) * 0.62)) auto minmax(220px, 1fr) / minmax(0, 1fr);
+  }
+  .with-original[data-view="both"] > .divider { grid-area: 3 / 1; }
+  .original-note { padding-inline: 10px; }                      /* in line with the bar */
+  .with-original[data-view="both"] > .sheet-pane { grid-area: 4 / 1; }
+}
+@container (max-width: 420px) {
+  .original-lead, .original-outline i { display: none; }        /* the words that can be done without */
+  .original-bar { column-gap: 8px; }
+}
+@media (max-width: 1000px) and (max-height: 500px) {
+  /* A phone on its side: next to each other. */
+  .benches.with-original { grid-template: minmax(0, 1fr) / minmax(200px, 42%) minmax(0, 1fr); }
+  .with-original > .roll-pane, .with-original > .sheet-pane { grid-area: 1 / 2; }
+  .original { border-right: 1px solid var(--line); }
+}
+@media (hover: none), (pointer: coarse) {
+  .original-hear button, .original-outline { height: 40px; }
+  .original-close { width: 40px; height: 40px; }
+  .original-edge { bottom: -10px; height: 21px; }
+  .original-edge::before { inset: 10px 0; }
+}
+
+@media print { .original { display: none !important; } }

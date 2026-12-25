@@ -391,16 +391,59 @@ describe("keeping time", () => {
     it.run(1.1).press(C);
     it.run(0.3);                               // D, a little early
     assert.ok(it.press(D).done);
-    it.run(3);
-    near(it.time, 4.4);
-    assert.deepEqual([1000, 1500, 2000, 2500].map((ms) => steps.results.get(ms).missed), [0, 0, 1, 1]);
+    it.run(1.1).press(F);
+    it.run(2);
+    near(it.time, 4.5);
+    assert.deepEqual([1000, 1500, 2000, 2500].map((ms) => steps.results.get(ms).missed), [0, 0, 1, 0]);
+  });
+
+  test("before the first key and after the last one nothing has been missed", () => {
+    const steps = new Steps(momentsOf(melody([C, D, E, F, G, A, C, D]), "R"), { wait: false }), it = play(steps);
+    it.run(2).press(E);                        // the third note
+    it.run(1).press(G);                        // the fifth
+    it.run(5);
+    steps.stop();
+    assert.deepEqual([...steps.results.keys()].sort(), [2000, 2500, 3000]);
+    assert.equal(steps.results.get(2500).missed, 1);
+    steps.seek(0);
+    it.time = 0;
+    it.run(5);
+    steps.stop();
+    assert.equal(steps.results.size, 3, "to listen only is fine as well");
+  });
+
+  test("whoever comes too late every time has played all the same", () => {
+    for (const every of [0.5, 2]) {
+      const steps = new Steps(momentsOf(melody([C, D, E, F, G, A], every), "R"), { wait: false }), it = play(steps).run(1.35);
+      for (const midi of [C, D, E, F, G]) {
+        assert.equal(it.press(midi).note, null);
+        it.run(every);
+      }
+      it.press(A);
+      steps.stop();
+      const missed = [1, 2, 3, 4, 5].map((i) => steps.results.get(1000 + i * every * 1000)?.missed);
+      assert.deepEqual(missed, [1, 1, 1, 1, 1], `a note every ${every} seconds`);
+    }
+  });
+
+  test("what is hit right before stopping counts", () => {
+    const steps = quick(), it = play(steps).run(1);
+    it.press(C);
+    it.run(0.98).press(E);
+    steps.stop();
+    assert.deepEqual([1000, 1500, 2000].map((ms) => steps.results.get(ms).missed), [0, 1, 0]);
+    it.run(0.5).press(F);
+    it.run(1);
+    assert.deepEqual([...steps.results.values()].map((r) => r.missed), [0, 1, 0, 0]);
   });
 
   test("a key counts for the closest note it can be meant for", () => {
-    const steps = new Steps(momentsOf(melody([C, C, C], 0.3), "R"), { wait: false }), it = play(steps);
-    it.run(1.25).press(C);                     // the second C (1.3), not the first (1.0)
+    const steps = new Steps(momentsOf(melody([C, C, C, C, C], 0.3), "R"), { wait: false }), it = play(steps);
+    it.run(1).press(C);
+    it.run(0.55).press(C);                     // 1.55: the third C (1.6), not the second (1.3)
+    it.run(0.67).press(C);                     // 2.22: the fifth (2.2), not the fourth (1.9)
     it.run(2);
-    assert.deepEqual([1000, 1300, 1600].map((ms) => steps.results.get(ms).missed), [1, 0, 1]);
+    assert.deepEqual([1000, 1300, 1600, 1900, 2200].map((ms) => steps.results.get(ms).missed), [0, 1, 0, 1, 0]);
   });
 
   test("a rolled chord may be rolled or struck at once", () => {

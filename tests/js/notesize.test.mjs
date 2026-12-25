@@ -1,7 +1,7 @@
 // How large the score is written.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { STEPS, countOnsets, nextStep, zoomFor } from "../../static/js/notesize.js";
+import { STEPS, countOnsets, largestFor, nextStep, zoomFor } from "../../static/js/notesize.js";
 
 test("a phone gets notes one can read, smaller ones only for dense music", () => {
   const sparse = zoomFor(371, { onsets: { mean: 4, most: 8 } }), dense = zoomFor(371, { onsets: { mean: 8.2, most: 16 } });
@@ -35,7 +35,9 @@ test("on a wide screen every step makes a difference", () => {
 
 test("the notes grow until the busiest bar fills a line", () => {
   const busy = { mean: 8.2, most: 16 }, sizeOf = (step) => zoomFor(371, { onsets: busy, step });
-  assert.ok(sizeOf(STEPS.most) > 1 && sizeOf(STEPS.most) < sizeOf(0) * 1.13 ** STEPS.most);
+  assert.ok(sizeOf(STEPS.most) > 0.8 && sizeOf(STEPS.most) < sizeOf(0) * 1.13 ** STEPS.most);
+  // Measured on real songs: with 14 or 16 onsets in a bar the notes keep clear of each other on 390 pixels and more.
+  for (const most of [14, 16]) assert.ok(371 / largestFor(371, { most }) >= 390);
   // … but one bar beyond all measure doesn't make everything small.
   assert.ok(zoomFor(371, { onsets: { mean: 5, most: 60 } }) > 0.8);
 });
@@ -46,6 +48,7 @@ test("a step that changes nothing is skipped", () => {
   assert.equal(nextStep(2, 1, sizeOf), null);
   assert.equal(nextStep(5, -1, sizeOf), 1);                          // chosen on a larger screen
   assert.equal(nextStep(STEPS.least, -1, sizeOf), null);
+  assert.equal(nextStep(0, -1, sizeOf, { least: 0, most: 8 }), null, "where others count the steps differently");
 });
 
 test("onsets are counted once, however many notes they have", () => {

@@ -1,1 +1,132 @@
-/* The music stand: the score alone on the whole screen. */
+/* The music stand: the score alone on the whole screen.
+
+   Everything on it is paper and ink, the tools too: they are drawn at the
+   foot of the page, around its number, in room of their own, so they never
+   cover a note and nothing moves when they come and go. In a dim room the
+   paper turns dark and the ink light. */
+.head-end > .studio-tools #stand-open small { display: none; }        /* a second line, for the menu */
+
+.stand {
+  --sheet: var(--paper);
+  --sheet-ink: var(--paper-ink);
+  --sheet-right: #c4560d;              /* the hands, as they read on paper */
+  --sheet-left: #1466b8;
+  position: fixed; inset: 0;
+  width: 100%; height: 100%; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0;
+  overflow: hidden;
+  background: var(--sheet); color: var(--sheet-ink);
+}
+.stand[data-paper="dark"] {
+  --sheet: #0d0c0b;
+  --sheet-ink: #d8d2c4;
+  --sheet-right: var(--right);
+  --sheet-left: var(--left);
+}
+.stand::backdrop { background: var(--night); }
+/* What the stand covers has no size meanwhile, so nobody lays it out. Only the printer still gets it. */
+html:not(.printing) .benches.covered { display: none; }
+.stand :focus { outline: none; }
+.stand :focus-visible { outline: 2px solid var(--sheet-ink); outline-offset: -4px; }
+.stand-sheets:focus-visible { outline: none; }        /* where the keys go: the whole page */
+
+.stand-screen {
+  height: 100%;
+  display: grid; grid-template-rows: minmax(0, 1fr) 48px;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--sheet);
+  overflow: hidden;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  cursor: none;
+}
+.stand-screen.stand-active { cursor: default; }
+
+/* ---- the sheets ---- */
+.stand-sheets { position: relative; overflow: hidden; }
+.stand-pane { position: absolute; inset: 0; overflow: hidden; scale: var(--stretch, 1); }        /* by two fingers */
+.stand-two .stand-pane { width: 50%; transform-origin: right; }
+.stand-two .stand-pane + .stand-pane { left: 50%; transform-origin: left; border-left: 1px solid color-mix(in srgb, var(--sheet-ink) 16%, var(--sheet)); }
+.stand-pane { animation: stand-in 0.18s ease-out; }
+@keyframes stand-in { from { opacity: 0; } }
+
+/* A sheet is pulled down over the one below; its lower edge is all that shows of that. */
+.stand-leaf {
+  position: absolute; top: 0; left: 0; right: 0; height: calc(100% + 1px);
+  overflow: hidden;
+  background: var(--sheet);
+  border-bottom: 1px solid color-mix(in srgb, var(--sheet-ink) 45%, var(--sheet));
+  box-shadow: 0 2px 9px rgba(0, 0, 0, 0.28);
+  will-change: transform;
+}
+.stand-face { position: absolute; inset: 0; will-change: transform; }
+.stand-face svg { position: absolute; z-index: 1; display: block; overflow: visible; }
+.stand-face [fill="#000000"] { fill: var(--sheet-ink); }
+.stand-face [stroke="#000000"] { stroke: var(--sheet-ink); }
+.stand-face [data-lit="R"] path { fill: var(--sheet-right); stroke: var(--sheet-right); }
+.stand-face [data-lit="L"] path { fill: var(--sheet-left); stroke: var(--sheet-left); }
+.stand .playhead { background: var(--sheet-ink); }
+.stand .bar-cursor { background: color-mix(in srgb, var(--sheet-ink) 7%, transparent); }
+
+.stand-title {
+  position: absolute; left: 0;
+  margin: 0; padding: 0.35em 32px 0.75em;
+  font-family: var(--display); font-weight: 480; font-size: clamp(1.25rem, 2.9vw, 2rem); line-height: 1.15;
+  letter-spacing: -0.015em; text-align: center; text-wrap: balance;
+}
+
+/* ---- while the notes are being engraved: empty music paper ---- */
+.stand-blank { position: absolute; inset: 0; display: none; }
+.stand-waiting .stand-blank { display: block; }
+.stand-waiting .stand-pane { display: none; }
+.stand-blank path { fill: none; stroke: var(--sheet-ink); opacity: 0.28; }
+.stand-status { position: absolute; left: 0; right: 0; bottom: 0; margin: 0; text-align: center; font-size: 14px; }
+.stand-status.error { inset: 0; display: grid; place-items: center; padding: 32px; background: var(--sheet); font-size: 16px; text-wrap: balance; }
+
+/* ---- turning: the left third goes back, the rest goes on ---- */
+.stand-turn { position: absolute; top: 0; bottom: 0; z-index: 4; padding: 0; background: none; border: 0; border-radius: 0; cursor: inherit; }
+#stand-back { left: 0; width: 33.3%; }
+#stand-on { right: 0; width: 66.7%; }
+
+/* ---- the foot of the page: its number, and the tools around it ---- */
+.stand-tools {
+  display: grid; grid-template-columns: 44px 1fr 44px 44px minmax(64px, auto) 44px 44px 1fr 44px; align-items: center;
+  padding: 0 8px;
+}
+.stand-tools button {
+  width: 44px; height: 44px; padding: 10px;
+  background: none; border: 0; border-radius: 50%;
+  opacity: 0; visibility: hidden; transition: opacity 0.25s, visibility 0s 0.25s;
+}
+.stand-active .stand-tools button { opacity: 0.8; visibility: visible; transition: opacity 0.12s; }
+.stand-active .stand-tools button:hover { opacity: 1; background: color-mix(in srgb, var(--sheet-ink) 9%, transparent); }
+.stand-active .stand-tools button[aria-disabled="true"] { opacity: 0.25; background: none; cursor: default; }
+#stand-smaller .icon { width: 17px; height: 17px; margin: 5px 0 0 3px; stroke-width: 2.2; }
+#stand-larger .icon { width: 27px; height: 27px; margin: -2px; }
+#stand-play path { stroke: none; }
+#stand-smaller { grid-column: 3; }
+#stand-larger { grid-column: 4; }
+#stand-dark { grid-column: 6; }
+#stand-play { grid-column: 9; }
+.stand-number { grid-column: 5; text-align: center; font-size: 14px; white-space: nowrap; opacity: 0.6; transition: opacity 0.25s; }
+.stand-active .stand-number { opacity: 0.9; }
+.stand-waiting .stand-number { visibility: hidden; }
+
+/* ---- where the score is engraved ---- */
+.stand-strip { position: absolute; top: 0; left: 0; width: 100%; height: 0; visibility: hidden; pointer-events: none; }
+
+/* On a phone lying on its side height is precious and width is not: the tools stand beside the page. */
+@media (max-height: 480px) and (orientation: landscape) {
+  .stand-screen { grid-template-rows: none; grid-template-columns: minmax(0, 1fr) 52px; }
+  .stand-tools {
+    grid-template-columns: none; grid-template-rows: 44px 1fr 44px 44px 30px 44px 1fr 44px; justify-items: center;
+    padding: 6px 0;
+  }
+  .stand-tools > * { grid-column: 1 !important; }
+  #stand-close { grid-row: 1; }
+  #stand-smaller { grid-row: 3; }
+  #stand-larger { grid-row: 4; }
+  .stand-number { grid-row: 5; font-size: 12px; line-height: 1.15; white-space: normal; }        /* "11–12 / 27" takes two lines */
+  #stand-dark { grid-row: 6; }
+  #stand-play { grid-row: 8; }
+}

@@ -85,6 +85,7 @@ export class Steps {
     this.open = [];          // moments being played: the next one first, later ones once they matter
     this.last = null;        // the one before
     this.fresh = true;       // nothing has been played since the song was started
+    this.gap = [];           // when it doesn't wait: what went by unplayed since the last key
     this.seek(-Infinity);
   }
 
@@ -94,6 +95,7 @@ export class Steps {
     const next = this._try(i < 0 ? this.moments.length : i, 0);
     this.open = next ? [next] : [];
     this.last = null;
+    this.gap = [];
     this.fresh = true;
   }
 
@@ -145,7 +147,6 @@ export class Steps {
   _advance() {
     this._coming(1);
     this.last = this.open.shift();
-    this.fresh = false;
   }
 
   /** What is to be played next: { moment, due, found }, or null. */
@@ -192,10 +193,11 @@ export class Steps {
     const verdict = { hand: null, note: null, wrong: false, done: null, leap: false };
     if (!running) return { ...verdict, ...this._begin(midi) };
     const hit = this.wait ? this._find(midi, now, rate, waited) : this._hit(midi, now, rate);
-    if (hit) return { ...verdict, ...hit };
     const around = ON_TIME * rate;
-    const other = this.rest.find((n) => n.midi === midi && n.start < now + around && n.end > now - around);
+    const other = hit ? null : this.rest.find((n) => n.midi === midi && n.start < now + around && n.end > now - around);
     if (other) return { ...verdict, hand: other.hand };
+    if (!this.wait) this._closeGap();
+    if (hit) return { ...verdict, ...hit };
     return { ...verdict, wrong: this._isWrong(midi, now, rate) };
   }
 
@@ -212,6 +214,7 @@ export class Steps {
       this._note(next, 0);
       this._advance();
     }
+    this.fresh = false;
     return { hand, note, done: moment, leap: true };
   }
 
@@ -227,6 +230,7 @@ export class Steps {
     // To get one's hands to the keys after starting the song is no hesitation.
     this._note(next, this.fresh ? 0 : waited);
     this._advance();
+    this.fresh = false;
     const leap = ahead > FOLLOW;
     if (leap && next.lap) this.goRound();
     return { hand, note, done: moment, leap };
@@ -269,15 +273,25 @@ export class Steps {
     for (let next; (next = this._coming(0)); this._advance()) {
       const until = Math.max(...next.moment.notes.map((n) => n.start)) + next.lap + ON_TIME * rate;
       if (until >= now) return;
-      this._note(next, 0);
+      if (next.found.size || next.wrong) this._note(next, 0); else this.gap.push(next);
     }
+  }
+
+  // Before the first key nobody has begun yet, and after the last one somebody
+  // is about to stop. What goes by in between has been missed.
+  _closeGap() {
+    if (!this.fresh) for (const missed of this.gap) this._note(missed, 0);
+    this.gap = [];
+    this.fresh = false;
   }
 
   /** The song is stopped, after standing still for so long. */
   stop(waited = 0) {
+    if (!this.wait) for (const one of this.open) if (one.found.size === one.moment.keys.size) this._note(one, 0);
     const next = this.wait ? this._coming(0) : null;
     if (this.fresh) waited = 0;
     this.fresh = true;
+    this.gap = [];
     if (!next) return;
     // To give up on a moment is to be held up by it.
     if (next.wrong || next.waited + waited > 1) this._note(next, waited);

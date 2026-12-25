@@ -50,14 +50,33 @@ async function json(path, options) {
   return body;
 }
 
+// What concerns one song goes out in turn: a change is worked into what the one
+// before has left, and whoever opens the song in the meantime sees them all.
+const turns = new Map();
+function inTurn(id, ask) {
+  const turn = (turns.get(id) || Promise.resolve()).then(ask);
+  const over = turn.then(() => {}, () => {});
+  turns.set(id, over);
+  over.then(() => { if (turns.get(id) === over) turns.delete(id); });
+  return turn;
+}
+
 export const listJobs = () => json("/api/jobs");
-export const getJob = (id, signal) => json(`/api/jobs/${id}`, { signal });
+export const getJob = (id, signal) => inTurn(id, () => json(`/api/jobs/${id}`, { signal }));
 export const deleteJob = (id) => json(`/api/jobs/${id}`, { method: "DELETE" });
-export const updateJob = (id, body) => json(`/api/jobs/${id}`, {
-  method: "PATCH",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
-});
+
+/**
+ * Change a song: its title, settings or corrections. Unless it is too large for
+ * that, a change gets through even if the page is closed meanwhile; atOnce, for
+ * that very moment, doesn't wait for its turn.
+ */
+export function updateJob(id, body, { atOnce = false } = {}) {
+  const text = JSON.stringify(body);
+  const ask = () => json(`/api/jobs/${id}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: text, keepalive: text.length < 60000,
+  });
+  return atOnce ? ask() : inTurn(id, ask);
+}
 
 /** A job file as a Blob (the server needs the auth header, so no plain links). */
 export async function getFile(jobId, name) {
@@ -73,12 +92,13 @@ function putChunk(url, blob, headers, onProgress, signal) {
     xhr.open("PUT", url);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded); };
+    const interrupted = () => reject(new ApiError(0, { error: "The upload was interrupted.", error_type: "network" }));
     xhr.onload = () => {
-      let body = null;
-      try { body = JSON.parse(xhr.responseText); } catch { /* ignore */ }
+      let body;
+      try { body = JSON.parse(xhr.responseText); } catch { interrupted(); return; }       // not our server's words
       resolve({ status: xhr.status, body });
     };
-    xhr.onerror = () => reject(new ApiError(0, { error: "The upload was interrupted.", error_type: "network" }));
+    xhr.onerror = interrupted;
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
     if (signal) signal.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(blob);

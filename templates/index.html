@@ -12,12 +12,15 @@
   <meta name="description" content="Turn a Synthesia-style piano video into sheet music, MIDI and a piano roll you can play back. Paste a YouTube link or upload a file.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link id="fonts" rel="stylesheet" media="print" onload="this.media = 'all'"
+  <link id="fonts" rel="stylesheet" media="print"
         href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap">
   <script>
-    // A first visit doesn't wait for Google's fonts, the page shows without them until
-    // they arrive. Later they are in the browser already, and the page starts with them.
-    if (navigator.serviceWorker && navigator.serviceWorker.controller) document.getElementById("fonts").media = "all";
+    // A first visit doesn't wait for Google's fonts: the page shows without them until they
+    // arrive. After that they are in the browser, and the page starts with them.
+    (function (fonts, name) {
+      fonts.onload = function () { fonts.media = "all"; try { localStorage.setItem(name, "true"); } catch (_) { /* then not */ } };
+      try { if (localStorage.getItem(name)) fonts.media = "all"; } catch (_) { /* a first visit every time */ }
+    })(document.getElementById("fonts"), "video2notes.fonts");
   </script>
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/edit.css">
@@ -37,6 +40,10 @@
   <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 8h8.5M18.5 8H20M4 16h1.5M11.5 16H20"/><circle cx="15.5" cy="8" r="2.6"/><circle cx="8.5" cy="16" r="2.6"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m5 19 .9-4L15.6 5.3a1.8 1.8 0 0 1 2.55 0l.55.55a1.8 1.8 0 0 1 0 2.55L9 18.1z"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 5 4.8 9.2 9 13.4M5.2 9.2h8.9a4.9 4.9 0 0 1 0 9.8H8.5"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 5 4.2 4.2-4.2 4.2M18.8 9.2H9.9a4.9 4.9 0 0 0 0 9.8h5.6"/></symbol>
+  <symbol id="i-paper" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><ellipse cx="9" cy="17.2" rx="3.9" ry="2.9" transform="rotate(-22 9 17.2)" fill="currentColor"/><path d="M12.7 16V4.5c.5 3.2 4.3 3.6 3.7 8"/></symbol>
 </svg>
 
@@ -233,13 +240,15 @@
       <div class="head-end" id="head-end">
         <!-- Each tool shows its own button once a song is open. On a phone they are the first thing in the menu. -->
         <div class="studio-tools" id="studio-tools">
-          <button type="button" class="toggle" id="stand-open" hidden>Music stand</button>
-          <button type="button" class="toggle" id="original-open" aria-pressed="false" hidden>Original video</button>
+          <button type="button" class="toggle" id="stand-open" title="The score alone, in pages to turn (S)" hidden>Music stand
+            <small>The score alone, in pages to turn</small></button>
+          <button type="button" class="toggle" id="original-open" aria-pressed="false" title="Watch it in step with the score (O)" hidden>Original video
+            <small>Watch it in step with the score</small></button>
           <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
             <small>The song waits until you have found the notes</small></button>
         </div>
         <div class="song-menu" id="song-menu">
-          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel">
+          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel" aria-label="Print or download, about this song">
             <span class="menu-word">Print or download</span>
             <svg class="icon fold-sign"><use href="#i-fold"/></svg>
             <svg class="icon menu-sign"><use href="#i-more"/></svg>
@@ -276,23 +285,30 @@
       <section class="pane roll-pane" id="roll-pane" aria-label="Piano roll">
         <!-- Above the notes, never on top of them. -->
         <div class="pane-bar roll-bar" id="roll-bar">
-          <p class="roll-fixes" id="fixes">
-            <span id="fixes-text">Select a note to correct it</span>
-            <button type="button" class="link-btn" id="fixes-undo" hidden>Undo</button>
-            <button type="button" class="link-btn" id="fixes-clear" hidden>Undo all</button>
-          </p>
-          <label class="check"><input type="checkbox" id="xray"> Show the video underneath</label>
+          <button type="button" class="toggle" id="add-notes" aria-pressed="false" title="Put in notes that were missed (N)">
+            <svg class="icon"><use href="#i-plus"/></svg>Add notes</button>
+          <button type="button" class="toggle" id="doubts-open" aria-pressed="false" hidden
+                  title="Blocks that may be notes, and notes that may be none"><span class="word" id="doubts-count"></span><span class="short" id="doubts-short"></span></button>
+          <div class="fixes" id="fixes" hidden>
+            <button type="button" class="in-force" id="fixes-more" aria-expanded="false" aria-controls="fixes-panel">
+              <span id="fixes-text"></span><svg class="icon fold-sign"><use href="#i-fold"/></svg></button>
+            <div class="fixes-panel fold" id="fixes-panel">
+              <p id="fixes-what"></p>
+              <button type="button" id="fixes-clear">Undo all</button>
+            </div>
+          </div>
+          <span class="fixes-steps" id="fixes-steps" role="group" aria-label="Corrections" hidden>
+            <button type="button" class="icon-btn" id="fixes-undo" aria-label="Undo" title="Undo"><svg class="icon"><use href="#i-undo"/></svg></button>
+            <button type="button" class="icon-btn" id="fixes-redo" aria-label="Redo" title="Redo"><svg class="icon"><use href="#i-redo"/></svg></button>
+          </span>
+          <p class="roll-line" id="roll-line" role="status"><span id="roll-line-text"></span></p>
+          <label class="check"><input type="checkbox" id="xray"> <span><span class="word">Show the video underneath</span><span class="short">Video</span></span></label>
         </div>
         <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub, select a note to correct it."></canvas>
-        <div class="note-menu" id="note-menu" role="dialog" aria-labelledby="note-menu-title" hidden>
-          <p class="note-menu-title" id="note-menu-title"></p>
-          <button type="button" id="note-hand"></button>
-          <button type="button" id="note-remove"></button>
-        </div>
       </section>
 
       <div class="divider" id="divider" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="roll-pane"
-           aria-label="Share of the piano roll" aria-valuemin="20" aria-valuemax="80" aria-valuenow="45"></div>
+           aria-label="Share of the piano roll" aria-valuemin="20" aria-valuemax="75" aria-valuenow="45"></div>
 
       <section class="pane sheet-pane" id="sheet-pane" aria-label="Score">
         <div class="pane-bar sheet-bar" id="sheet-bar">
@@ -320,20 +336,23 @@
             <button type="button" id="fix-remove" aria-pressed="false">remove it</button>
           </span>
           <span class="fix-count" id="fix-count"></span>
-          <button type="button" class="link-btn" id="fix-undo" hidden>Undo</button>
+          <span class="fix-steps" id="fix-steps" hidden>
+            <button type="button" class="link-btn" id="fix-undo">Undo</button>
+            <button type="button" class="link-btn" id="fix-redo">Redo</button>
+          </span>
           <button type="button" class="link-btn" id="fix-clear" hidden>Undo all</button>
           <button type="button" class="link-btn" id="fix-done">Done</button>
         </div>
 
         <form class="notation fold" id="notation" autocomplete="off" aria-label="How the score is written">
-          <label class="field">
-            <span>Tempo</span>
-            <span class="stepper">
+          <div class="field">
+            <label for="set-bpm">Tempo</label>
+            <span class="stepper" role="group" aria-label="Tempo">
               <button type="button" data-tempo="0.5" title="Half as fast">½×</button>
               <input id="set-bpm" type="number" min="20" max="400" step="1" inputmode="numeric">
               <button type="button" data-tempo="2" title="Twice as fast">2×</button>
             </span>
-          </label>
+          </div>
           <label class="field">
             <span>Time</span>
             <select id="set-time">
@@ -347,14 +366,14 @@
           </label>
           <div class="field">
             <span>Bar lines</span>
-            <span class="stepper">
+            <span class="stepper" role="group" aria-label="Bar lines">
               <button type="button" data-shift="-1" title="Move bar lines one beat earlier">Earlier</button>
               <button type="button" data-shift="1" title="Move bar lines one beat later">Later</button>
             </span>
           </div>
           <div class="field">
             <span>Octave</span>
-            <span class="stepper">
+            <span class="stepper" role="group" aria-label="Octave">
               <button type="button" data-octave="-1" title="One octave lower">Down</button>
               <output id="octave-out">0</output>
               <button type="button" data-octave="1" title="One octave higher">Up</button>
@@ -388,6 +407,51 @@
         <button type="button" class="to-playhead" id="to-playhead" hidden>
           <svg class="icon"><use href="#i-up"/></svg>Back to the playhead</button>
       </section>
+
+      <!-- What has to be said about the corrections, for a moment. -->
+      <p class="said" id="said" role="status"></p>
+    </div>
+
+    <!-- Of the note that is picked in the roll: beside it, or on a phone at the bottom of the window. -->
+    <div class="note-menu" id="note-menu" role="dialog" aria-labelledby="note-menu-title" hidden>
+      <div class="note-menu-head">
+        <p class="note-menu-title" id="note-menu-title"></p>
+        <button type="button" class="icon-btn" id="note-done" aria-label="Done" title="Done"><svg class="icon"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="note-steps" id="note-steps">
+        <div class="field"><span>Pitch</span><span class="stepper" role="group" aria-label="Pitch">
+          <button type="button" data-step="pitch:-1" aria-label="A semitone lower" title="A semitone lower (↓)">−</button>
+          <output id="note-pitch"></output>
+          <button type="button" data-step="pitch:1" aria-label="A semitone higher" title="A semitone higher (↑)">+</button></span></div>
+        <div class="field"><span>Start</span><span class="stepper" role="group" aria-label="Start">
+          <button type="button" data-step="start:-1" aria-label="Earlier" title="Earlier (Alt ←)">‹</button>
+          <output id="note-start"></output>
+          <button type="button" data-step="start:1" aria-label="Later" title="Later (Alt →)">›</button></span></div>
+        <div class="field"><span>Length</span><span class="stepper" role="group" aria-label="Length">
+          <button type="button" data-step="length:-1" aria-label="Shorter" title="Shorter (Shift ←)">−</button>
+          <output id="note-length"></output>
+          <button type="button" data-step="length:1" aria-label="Longer" title="Longer (Shift →)">+</button></span></div>
+      </div>
+      <div class="note-actions">
+        <button type="button" id="note-hand"></button>
+        <button type="button" id="note-as-read">Put it back as it was read</button>
+        <button type="button" id="note-remove"></button>
+      </div>
+    </div>
+
+    <!-- Places where the engine wasn't sure, one after the other. -->
+    <div class="note-menu check-card" id="check-card" role="dialog" aria-labelledby="check-title" aria-describedby="check-what" hidden>
+      <div class="note-menu-head">
+        <p class="note-menu-title" id="check-title">Is this a note?</p>
+        <span class="check-count" id="check-count"></span>
+        <button type="button" class="icon-btn" id="check-done" aria-label="Stop checking" title="Stop checking"><svg class="icon"><use href="#i-close"/></svg></button>
+      </div>
+      <p class="check-what" id="check-what"></p>
+      <div class="note-actions">
+        <button type="button" id="check-yes">It's a note <kbd>Y</kbd></button>
+        <button type="button" id="check-no">Not a note <kbd>N</kbd></button>
+        <button type="button" id="check-later">Leave it for now</button>
+      </div>
     </div>
 
     <!-- To practise with (practice.js). -->
@@ -468,6 +532,32 @@
     <h2>Keyboard shortcuts</h2>
     <dl class="keys-list" id="keys-list"></dl>
     <form method="dialog"><button class="quiet-btn">Close</button></form>
+  </dialog>
+
+  <!-- The music stand: the score alone, in pages to turn (stand.js). -->
+  <dialog class="stand" id="stand" aria-label="Music stand">
+    <div class="stand-screen" id="stand-screen">
+      <div class="stand-sheets" id="stand-sheets" tabindex="-1" autofocus>
+        <button type="button" class="stand-turn" id="stand-back" aria-label="Previous page"></button>
+        <button type="button" class="stand-turn" id="stand-on" aria-label="Next page"></button>
+        <p class="stand-status" id="stand-status" role="status"></p>
+      </div>
+      <div class="stand-tools" id="stand-tools" role="toolbar" aria-label="Music stand">
+        <button type="button" id="stand-close" aria-label="Close the music stand" title="Close (Esc)">
+          <svg class="icon"><use href="#i-close"/></svg></button>
+        <button type="button" id="stand-smaller" aria-label="Smaller notes" title="Smaller notes (−)">
+          <svg class="icon"><use href="#i-note"/></svg></button>
+        <button type="button" id="stand-larger" aria-label="Larger notes" title="Larger notes (+)">
+          <svg class="icon"><use href="#i-note"/></svg></button>
+        <output class="stand-number" id="stand-number"></output>
+        <button type="button" id="stand-dark" aria-pressed="false" aria-label="Dark paper" title="Dark paper (D)">
+          <svg class="icon"><use href="#i-paper"/></svg></button>
+        <button type="button" id="stand-play" aria-label="Play" title="Play (P)">
+          <svg class="icon"><path id="stand-play-icon" d="M7 4l14 8-14 8z" fill="currentColor"/></svg></button>
+      </div>
+      <!-- Where the score is engraved before it is cut into pages. -->
+      <div class="stand-strip" id="stand-strip" aria-hidden="true"><div id="stand-osmd"></div></div>
+    </div>
   </dialog>
 </div>
 

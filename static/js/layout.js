@@ -7,11 +7,10 @@ import { fold } from "./fold.js";
 import { shortcut, showShortcuts } from "./keys.js";
 import { on, player, sheet, state } from "./studio.js";
 import { SHARE, nextView, shareAfter, shareAt, viewFor } from "./views.js";
-import { wentRound } from "./follow.js";
 import { countOnsets, nextStep, zoomFor } from "./notesize.js";
 
-// Small: a phone, on its side or not, or a tablet held upright. (app.css asks the same questions.)
-const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
+// Small: a phone, on its side or not, or a tablet held upright. (The styles ask the same questions.)
+export const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
 export const small = window.matchMedia(`(max-width: 900px), ${lying.media}`);
 // A tablet held upright: small, but with room for one pane above the other.
 const upright = window.matchMedia("(min-width: 640px) and (min-height: 860px)");
@@ -120,6 +119,7 @@ on("song", (doc) => {
   markWhole();
 });
 on("open", () => { headsUp.open = false; });
+on("song", () => { $("song-facts").title = $("song-facts").textContent; });      // the head may be too narrow for all of it
 
 // Folding it up again puts it away. If there is no more to it than the line, a click does so at once.
 const isWhole = () => !headsUp.open && !rest.childElementCount && firstLine.scrollWidth <= firstLine.clientWidth;
@@ -145,12 +145,11 @@ $("heads-up-done").addEventListener("click", putAway);
 // Whoever jumps or presses play wants to see the place in the score, too. Two
 // things look like a jump and are none: a repeated passage starting over, and
 // the notes of the song being loaded again after a change.
-let before = 0, jumped = false;
-player.addEventListener("seek", () => { jumped ||= !wentRound(before, player.time, player.loop); });
+let jumped = false;
+player.addEventListener("seek", (e) => { jumped ||= !e.round; });
 player.addEventListener("state", () => { jumped ||= player.playing; });
 on("song", () => { jumped = false; });
-on("frame", (time) => {
-  before = time;
+on("frame", () => {
   if (jumped) sheet.jump();
   jumped = false;
 });

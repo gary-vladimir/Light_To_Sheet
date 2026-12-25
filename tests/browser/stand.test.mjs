@@ -1,0 +1,208 @@
+// The music stand in a real browser: whole lines on every page, all the ways to turn one, and nothing left behind.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { launch, openSong } from "./chrome.mjs";
+
+const { BASE_URL, SONG_ID } = process.env;
+const PHONE = { width: 375, height: 812, dpr: 2, mobile: true };
+let browser, page;
+before(async () => {
+  browser = await launch();
+  page = await browser.page({ width: 1280, height: 800 });
+  // Large notes, so that a short song has pages to turn too.
+  await page.before(() => localStorage.setItem("video2notes.stand.size", "8"));
+  await openSong(page, BASE_URL, SONG_ID);
+});
+after(() => browser.close());
+
+const open = async () => {
+  await page.eval(() => document.querySelector("#stand-open").click());
+  await laidOut();
+};
+const laidOut = () => page.waitFor(() => document.querySelector(".stand-pane svg") && !document.querySelector("#stand .stand-waiting"));
+/** Give the window another size, and wait for the sheets that are laid out for it. */
+const resize = async (size) => {
+  await page.eval(() => { for (const pane of document.querySelectorAll(".stand-pane")) pane.classList.add("before"); });
+  await page.size(size);
+  await page.waitFor(() => document.querySelector(".stand-pane:not(.before) svg") && !document.querySelector("#stand .stand-waiting"));
+};
+/** After two more pictures, everything that waits for the next one has been done. */
+const drawn = () => page.eval(async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); });
+const close = async () => {
+  await page.key("Escape");
+  await page.waitFor(() => !document.querySelector("#stand").open && !document.fullscreenElement && !history.state?.stand);
+};
+/** The numbers at the foot: "3–4 / 9" is { from: 3, to: 4, of: 9 }. */
+const number = () => page.eval(() => {
+  const [, from, to, of] = /^(\d+)(?:–(\d+))? \/\s(\d+)$/.exec(document.querySelector("#stand-number").textContent);
+  return { from: +from, to: +(to || from), of: +of };
+});
+const turned = async (from) => {
+  await page.waitFor((n) => document.querySelector("#stand-number").textContent.startsWith(`${n}`), { args: [from] });
+  await page.waitFor(() => !document.querySelector(".stand-pane").getAnimations({ subtree: true }).length);
+};
+
+test("no line of the score is cut, on a phone, a tablet and a laptop", async () => {
+  await page.media({ reducedMotion: true });
+  await open();
+  for (const size of [PHONE, { width: 1024, height: 768 }, { width: 1440, height: 900 }, { width: 812, height: 375, dpr: 2, mobile: true }]) {
+    const name = `${size.width} × ${size.height}`;
+    await resize(size);
+    await page.key("Home");
+    const numbers = [];
+    for (let done = false; !done;) {
+      const seen = await page.eval(() => {
+        const area = document.querySelector("#stand-sheets").getBoundingClientRect(), cut = [], numbers = [];
+        for (const pane of document.querySelectorAll(".stand-pane")) {
+          const { left, right } = pane.getBoundingClientRect();
+          const sheet = [...pane.children].find((leaf) => leaf.style.zIndex === "1");
+          let free = area.top - 1;
+          for (const line of sheet.querySelectorAll(".stand-face > svg")) {
+            const ink = [...line.children].map((el) => el.getBoundingClientRect()).filter((r) => r.width || r.height);
+            const box = [Math.min(...ink.map((r) => r.left)), Math.min(...ink.map((r) => r.top)), Math.max(...ink.map((r) => r.right)), Math.max(...ink.map((r) => r.bottom))];
+            if (box[0] < left - 1 || box[1] < free || box[2] > right + 1 || box[3] > area.bottom + 1) cut.push(box.map(Math.round));
+            free = box[3] - 1;
+            numbers.push(...[...line.children].map((el) => el.textContent.trim()).filter((text) => /^\d+$/.test(text)).map(Number));
+          }
+        }
+        return { cut, numbers, last: document.querySelector("#stand-on").getAttribute("aria-disabled") === "true" };
+      });
+      assert.deepEqual(seen.cut, [], `${name}: lines that are cut or run into each other`);
+      numbers.push(...seen.numbers);
+      done = seen.last;
+      if (!done) { const { to } = await number(); await page.key("ArrowRight"); await turned(to + 1); }
+    }
+    assert.ok(numbers.length > 2 && numbers.every((n, i) => !i || n > numbers[i - 1]), `${name}: bars in order, none twice: ${numbers}`);
+  }
+  await close();
+  await page.media();
+});
+
+test("a page is turned by key and pedal, by a tap and by a swipe", async () => {
+  await page.size(PHONE);
+  await open();
+  await turned(1);
+  const { of } = await number();
+  assert.ok(of >= 3, "enough pages for this test");
+  let at = 1;
+  const goes = async (by, act, to) => { await act(); await turned(to).catch(() => assert.fail(`${by} should lead to page ${to}`)); at = to; };
+  for (const key of ["ArrowRight", "ArrowLeft", "PageDown", "PageUp", " ", "ArrowUp", "ArrowDown", "Home"]) {
+    const on = ["ArrowRight", "PageDown", " ", "ArrowDown"].includes(key);
+    await goes(key, () => page.key(key), key === "Home" ? 1 : at + (on ? 1 : -1));
+  }
+  await goes("End", () => page.key("End"), of);
+  await goes("Home", () => page.key("Home"), 1);
+  await goes("a tap on the right", () => page.tap({ x: 300, y: 400 }), 2);
+  await goes("a tap on the left", () => page.tap({ x: 40, y: 400 }), 1);
+  await goes("a swipe to the left", () => page.swipe({ x: 300, y: 400 }, { x: 80, y: 410 }), 2);
+  await goes("a swipe to the right", () => page.swipe({ x: 80, y: 400 }, { x: 300, y: 390 }), 1);
+  await page.key("ArrowLeft");
+  assert.equal((await number()).from, 1, "there is nothing before the first page");
+  await close();
+});
+
+test("two fingers change the size of the notes, and it stays", async () => {
+  await open();
+  const { of } = await number();
+  const pinch = (type, apart) => page.cdp("Input.dispatchTouchEvent", { type,
+    touchPoints: apart ? [{ x: 187 - apart / 2, y: 300, id: 0 }, { x: 187 + apart / 2, y: 300, id: 1 }] : [] });
+  await pinch("touchStart", 240);
+  for (let apart = 230; apart >= 120; apart -= 10) await pinch("touchMove", apart);
+  await pinch("touchEnd");
+  await page.waitFor((of) => +document.querySelector("#stand-number").textContent.split("/")[1] < of, { args: [of] });
+  const kept = await page.eval(() => JSON.parse(localStorage.getItem("video2notes.stand.size")));
+  assert.ok(kept < 8);
+  for (let i = kept; i < 8; i++) await page.key("+");
+  await page.waitFor((of) => +document.querySelector("#stand-number").textContent.split("/")[1] === of, { args: [of] });
+  await close();
+});
+
+test("while the song plays, the pages turn by themselves", async () => {
+  await page.size({ width: 1024, height: 768 });
+  await open();
+  await page.key("Home");
+  const { of } = await number();
+  assert.ok(of >= 2);
+  // From just before the second page.
+  const first = await page.eval(() => {
+    const line = document.querySelectorAll(".stand-pane .stand-leaf")[1].querySelector(".stand-face > svg");
+    return Math.min(...[...line.children].map((el) => +el.textContent.trim()).filter(Boolean)) - 1;
+  });
+  await page.eval((bar) => { const { player, sheet } = window.video2notes; player.seek(sheet.measureTimes[bar] - 0.5); }, first);
+  await page.key("p");
+  await turned(2);
+  assert.ok(await page.eval(() => !document.querySelector("#stand .playhead").hidden), "the playhead shows");
+  await page.waitFor(() => document.querySelector("#stand [data-lit]"));
+  await page.key("p");
+  assert.equal(await page.eval(() => window.video2notes.player.playing), false);
+  await close();
+});
+
+test("notes that are marked for practising are lit, marks of corrections aren't", async () => {
+  const lit = () => page.eval(() => document.querySelectorAll("#stand [data-lit]").length);
+  const mark = async (hand) => {
+    await page.eval((hand) => {
+      const { player, sheet, state } = window.video2notes;
+      sheet.setMarks(new Map(player.notes.slice(0, 3).map(({ id }) => [id, hand])));
+      state.dirty = true;
+    }, hand);
+    await drawn();
+  };
+  const correcting = () => page.eval(() => document.querySelector("#fix-mode").click());
+  await page.eval(() => { const { player } = window.video2notes; player.seek(player.start); });
+  await open();
+  await mark("R");
+  assert.ok(await lit() >= 3, "before anything is played");
+  await mark("removed");
+  assert.equal(await lit(), 0);
+  await correcting();
+  await mark("R");
+  assert.equal(await lit(), 0);
+  await correcting();
+  await mark("removed");
+  await page.eval(() => window.video2notes.sheet.setMarks(new Map()));
+  await close();
+});
+
+test("afterwards the studio is as it was", async () => {
+  await page.size({ width: 1280, height: 800 });
+  await page.click("#tab-sheet");
+  await page.waitFor(() => {
+    const spare = document.querySelector("#osmd").clientWidth - window.video2notes.sheet.drawing.width;
+    return spare >= 0 && spare < 12 && document.querySelector("#paper-status").hidden;
+  });
+  const state = () => page.eval(() => ({ view: document.querySelector("#benches").dataset.view, focus: document.activeElement.id,
+    scrolled: document.querySelector("#paper-wrap").scrollTop, width: document.querySelector("#osmd svg").getBoundingClientRect().width,
+    lines: document.querySelectorAll("#osmd svg .staffline").length, color: document.querySelector('meta[name="theme-color"]')?.content }));
+  await page.eval(() => { document.querySelector("#paper-wrap").scrollTop = 120; document.querySelector("#stand-open").focus(); });
+  await drawn();
+  const before = await state();
+  await page.eval(() => { window.drawing = window.video2notes.sheet.drawing; });
+  for (const leave of [() => page.key("Escape"), () => page.click("#stand-close"), () => page.eval(() => history.back())]) {
+    await open();
+    await page.key("ArrowRight");
+    await page.key("d");
+    await page.size({ width: 1440, height: 900 });               // as when it goes full screen
+    await page.move({ x: 600, y: 400 });
+    await page.sleep(400);                                       // it would have begun by then
+    assert.ok(await page.eval(() => window.video2notes.sheet.drawing === window.drawing), "the studio engraves nothing meanwhile");
+    await laidOut();
+    await page.size({ width: 1280, height: 800 });
+    await leave();
+    await page.waitFor(() => !document.querySelector("#stand").open && !document.fullscreenElement && document.activeElement !== document.body);
+    await drawn();
+    assert.deepEqual(await state(), before);
+  }
+});
+
+test("the printer gets the studio's score, not the stand", async () => {
+  await open();
+  await page.media({ print: true });
+  const shows = (selector) => page.eval((s) => document.querySelector(s).getClientRects().length > 0, selector);
+  assert.deepEqual([await shows("#stand"), await shows("#osmd svg")], [false, true]);
+  await page.media();
+  assert.ok(await shows("#stand"));
+  await close();
+});
+
+test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
