@@ -10,6 +10,8 @@
 
 .fixes { flex: none; position: relative; }
 .fixes .in-force { margin: 0 -4px; color: var(--ink-soft); font-size: 13.5px; }
+#fixes-number { display: none; }
+@container (max-width: 480px) { #fixes-text { display: none; } #fixes-number { display: inline; } }
 .fixes-panel {
   position: absolute; z-index: 8; top: calc(100% + 6px); left: -4px; width: max-content; max-width: min(280px, 90vw);
   padding: 6px;
@@ -24,8 +26,17 @@
 .fixes-panel button:hover { background: rgba(255, 255, 255, 0.09); }
 .fixes-steps { flex: none; display: inline-flex; margin: 0 -4px; }
 .fixes-steps .icon { width: 20px; height: 20px; }
-.fix-steps { display: inline-flex; gap: 12px; }
-.fix-steps button:disabled { opacity: 0.4; cursor: default; }
+/* With little room there is either the line or the arrows: these come in with the first correction. */
+@container (max-width: 450px) { .roll-bar .fixes-steps:not(:has([aria-disabled="false"])) { display: none; } }
+/* Where only the score shows. */
+.fix-bar:has(> .roll-line) > .fix-lead { display: none; }                /* the line says so, too */
+.fix-bar .fixes-panel { left: auto; right: -4px; }
+@container (max-width: 660px) { .sheet-bar .fixes { display: none; } }    /* beside the button that corrects the arrows will do, */
+@container (max-width: 520px) { .sheet-bar .fixes-steps [aria-disabled="true"] { display: none; } }       /* and those that can be pressed */
+@media (max-width: 1000px) and (max-height: 500px) {                      /* the bar is a rail at the side */
+  .sheet-bar .fixes { display: none; }
+  .sheet-bar .fixes-steps { flex-direction: column; margin: 0; }
+}
 
 /* One line that says what can be done. When it doesn't fit it is left out, not
    cut: its text wraps into a second line nobody sees. */
@@ -74,7 +85,9 @@
   .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
   .fixes-steps { margin: 0; }
 }
-@container (max-width: 510px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
+@container (max-width: 580px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
+@container (max-width: 410px) { .roll-bar:has(#doubts-open:not([hidden])) .more { display: none; } }
+@container (max-width: 340px) { .roll-bar .more { display: none; } }
 
 /* ---- the menu of the note that is picked ---- */
 .note-menu {

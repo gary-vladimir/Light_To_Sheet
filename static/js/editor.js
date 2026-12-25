@@ -13,8 +13,9 @@
 // with two fingers, or by going on to the edge of the picture.
 
 import { $, clamp, isBlack, press } from "./util.js";
-import { correct, freeId, hint, noteOf, now, preview } from "./corrections.js";
+import { correct, freeId, noteOf, now, preview } from "./corrections.js";
 import { add, asRead, limitsOf, nameOf, reshape } from "./edits.js";
+import { hint } from "./fixbar.js";
 import { escapeFrom, shortcut } from "./keys.js";
 import { asSheet, closeMenu, inSight, lastKey, letGo, menuOpen, openMenu, pick, picked, rollPane, sound, veilMenu } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";

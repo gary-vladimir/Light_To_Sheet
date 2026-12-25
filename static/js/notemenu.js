@@ -4,8 +4,9 @@
 
 import { $, clamp } from "./util.js";
 import { Card, beside } from "./card.js";
-import { correct, noteOf, now, onCorrected, tellOf } from "./corrections.js";
+import { correct, noteOf, now, onCorrected } from "./corrections.js";
 import { FIRST_ADDED, asIn, isAsRead, limitsOf, nameOf, neighbour, remove, reshape } from "./edits.js";
+import { tellOf } from "./fixbar.js";
 import { escapeFrom, shortcut } from "./keys.js";
 import { gridOf, lengthName, placeName, stepLength, stepTime } from "./snap.js";
 import { on, player, roll } from "./studio.js";

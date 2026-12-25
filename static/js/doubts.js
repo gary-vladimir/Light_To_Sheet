@@ -4,9 +4,10 @@
 // Every answer is a correction like any other, so it can be undone.
 
 import { $ } from "./util.js";
-import { correct, freeId, hint, now, onCorrected, say } from "./corrections.js";
+import { correct, freeId, now, onCorrected, say } from "./corrections.js";
 import { nameOf, settle } from "./edits.js";
 import { isAdding, setAdding } from "./editor.js";
+import { hint } from "./fixbar.js";
 import { escapeFrom, shortcut } from "./keys.js";
 import { asSheet, letGo, menuOpen, newCard, rollPane, sound } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
