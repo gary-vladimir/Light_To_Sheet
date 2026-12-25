@@ -49,6 +49,13 @@ def _paint(notes: list[TruthNote], light: int = 230, front: int = 0, seconds: fl
                 rows_per_second=float(RATE), time_origin=0.0)
 
 
+def _over(roll: Roll, other: Roll) -> Roll:
+    """Both rolls in one."""
+    for look, more in ((roll.rgb, other.rgb), (roll.activity, other.activity), (roll.confirm, other.confirm)):
+        np.maximum(look, more, out=look)
+    return roll
+
+
 def _smoke(look: np.ndarray, midi: float, start: float, end: float, light: int = 240) -> None:
     """Let smoke gather over a key and the ones beside it from ``start``, and thin out again until ``end``."""
     rows = np.arange(int(start * RATE), int(end * RATE))
@@ -82,10 +89,7 @@ def test_blocks_with_a_bright_front_are_read_to_their_end():
 
 def test_a_dim_block_right_behind_a_bright_one_is_read_too():
     bright, dim = TruthNote(62, 3.0, 3.4), TruthNote(62, 3.4, 3.9)
-    roll, other = _paint(COMPANY + [bright]), _paint([dim], light=120)
-    for look, more in ((roll.rgb, other.rgb), (roll.activity, other.activity), (roll.confirm, other.confirm)):
-        np.maximum(look, more, out=look)
-    notes, maybe = _read(roll)
+    notes, maybe = _read(_over(_paint(COMPANY + [bright]), _paint([dim], light=120)))
     s = score(COMPANY + [bright, dim], notes, 0.02)
     assert s.recall == s.precision == 1.0
     assert not maybe
@@ -114,7 +118,19 @@ def test_what_opens_between_two_blocks_is_no_note(what, crack):
     # A very short note is only left out if everything speaks against it.
     seen = {"seconds": 0.06, "came": 0.33, "left": 0.33, "clear_ends": False, "touches": False, "beside": True, **what}
     note = Note(70, 22.09, 22.09 + seen.pop("seconds"))
-    assert _Block(note, is_black=True, light=250.0, tiny=False, **seen).is_crack == crack
+    assert _Block(note, is_black=True, light=250.0, company=1.0, tiny=False, **seen).is_crack == crack
+
+
+@pytest.mark.parametrize("start, end, is_note", [(3.0, 3.4, False), (3.02, 3.4, False), (3.42, 3.52, True), (3.45, 3.6, True)])
+def test_only_what_comes_and_goes_with_the_block_beside_it_is_its_shine(start, end, is_note):
+    bright, dim = TruthNote(64, 3.0, 3.4), TruthNote(63, start, end)
+    roll = _over(_paint(COMPANY + [bright]), _paint([dim], light=130))
+    for look in (roll.activity, roll.confirm):
+        _smoke(look, 63, 2.0, 5.0, light=60)
+    notes, maybe = _read(roll)
+    s = score(COMPANY + [bright, dim] if is_note else COMPANY + [bright], notes, 0.03)
+    assert not s.missed and not s.extra
+    assert not maybe
 
 
 def test_smoke_alone_is_no_note():

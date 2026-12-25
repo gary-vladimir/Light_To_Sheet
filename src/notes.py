@@ -25,7 +25,7 @@ only when it leaves, isn't a note but a doubt for people to look at.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Callable
+from typing import Callable, Iterator
 
 import cv2
 import numpy as np
@@ -399,7 +399,8 @@ class _Block:
     clear_ends: bool    # both could be judged: the blocks beside it weren't in the way
     light: float        # how bright it is where nothing else shines, without the smoke behind it
     touches: bool       # it follows another block of its key without a rest
-    beside: bool        # there is a block right beside it
+    beside: bool        # there is a block right beside it when it comes
+    company: float      # for how much of its time there is one (0..1)
     tiny: bool          # shorter than notes usually are
 
     @property
@@ -431,7 +432,7 @@ class _Block:
         That comes and goes with the block, but its light is much weaker than
         that of other blocks on such keys.
         """
-        return (self.beside and not self.touches and self.light < 0.55 * usual[self.is_black]
+        return (self.company > 0.8 and not self.touches and self.light < 0.55 * usual[self.is_black]
                 and (self.tiny or max(self.came, self.left) < CLEAR))
 
 
@@ -563,7 +564,7 @@ class _Reader:
                         color=(int(bgr[2]), int(bgr[1]), int(bgr[0])),
                     )
                     blocks.append(_Block(note, key.is_black, came, left, clear_ends, bright, touches,
-                                         own.beside(key, r0), b - a < min_rows))
+                                         own.beside(key, r0), own.company(key, r0, r1), b - a < min_rows))
                     previous_end = b
         return blocks, busy
 
@@ -575,15 +576,17 @@ class _OwnColumns:
         self.white_on, self.black_on, self.footprints, self.sharp = white_on, black_on, footprints, sharp
         self.n_white, _, self.s = footprints.shape
 
-    def _around(self, span: int, row: int) -> int:
-        """Which blocks reach into a white key's width around this row, numbered like the footprints."""
-        near = slice(max(row - 6, 0), row + 7)
-        found = 0
+    def _reaching(self, span: int) -> Iterator[tuple[int, np.ndarray]]:
+        """The keys whose blocks reach into a white key's width, numbered like the footprints, and the rows they are on."""
         for bit, keys, index in ((16, self.white_on, span - 1), (8, self.black_on, span), (4, self.white_on, span),
                                  (2, self.black_on, span + 1), (1, self.white_on, span + 1)):
-            if 0 <= index < keys.shape[1] and keys[near, index].any():
-                found += bit
-        return found
+            if 0 <= index < keys.shape[1]:
+                yield bit, keys[:, index]
+
+    def _around(self, span: int, row: int) -> int:
+        """Which of these blocks are there around this row."""
+        near = slice(max(row - 6, 0), row + 7)
+        return sum(bit for bit, on in self._reaching(span) if on[near].any())
 
     def _spans(self, key) -> list[tuple[int, int]]:
         """The white keys' widths a block lies in, and its number in the footprints there."""
@@ -601,6 +604,11 @@ class _OwnColumns:
 
     def beside(self, key, row: int) -> bool:
         return any(self._around(span, row) & ~bit for span, bit in self._spans(key))
+
+    def company(self, key, first: int, last: int) -> float:
+        """For how much of the time between two rows there is a block right beside this one."""
+        others = [on[first:last] for span, own in self._spans(key) for bit, on in self._reaching(span) if bit != own]
+        return float(np.any(others, axis=0).mean())
 
     def sides(self, key, row: int) -> tuple[bool, bool]:
         """Whether a block's left and right edge can be seen."""
