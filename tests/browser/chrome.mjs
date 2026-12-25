@@ -171,6 +171,11 @@ export class Page {
     return result.value;
   }
 
+  /** The address of one of the page's own modules, to import() in eval: another address would load a second copy. */
+  module(name) {
+    return this.eval((n) => new URL(n, document.querySelector("script[type=module][src]").src).href, name);
+  }
+
   /** Wait until something in the page is true; resolves with it. */
   async waitFor(fn, { timeout = 15000, every = 50, args = [] } = {}) {
     const end = Date.now() + timeout;
