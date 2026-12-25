@@ -102,8 +102,8 @@ export function openJob(job) {
 
   exportsEl.append(
     fileButton("Print or save PDF", () => sheet.print()),
-    fileButton("Download MusicXML", () => download("sheet.musicxml", `${base}.musicxml`), "for MuseScore and other notation apps"),
-    fileButton("Download MIDI", () => download("song.mid", `${base}.mid`), "for music software and keyboards"),
+    fileButton("Download MusicXML", () => download("sheet.musicxml", `${base}.musicxml`), "For MuseScore and other notation apps"),
+    fileButton("Download MIDI", () => download("song.mid", `${base}.mid`), "For music software and keyboards"),
   );
 
   showSong(doc, { keepPosition: false });
