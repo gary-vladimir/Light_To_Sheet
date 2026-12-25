@@ -18,6 +18,8 @@ From timed notes to written music.
    that exist (a note five sixteenths long is a quarter tied to a sixteenth),
    then beamed.
 
+What stands beside the notes (loudness, pedal) comes from ``src/dynamics.py``.
+
 Everything is counted in ticks: 12 per quarter note, so sixteenths (3 ticks)
 and triplet eighths (4 ticks) are both whole numbers.
 """
@@ -28,6 +30,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .dynamics import Marks, Struck, read_marks
 from .harmony import ChordName, Key, name_chord
 from .notes import Note
 from .rhythm import Meter, chord_onsets, rolled_chords
@@ -112,6 +115,8 @@ class Score:
     beat_ticks: int
     #: Seconds at which each bar starts, for syncing playback with the page.
     measure_times: list[float] = field(default_factory=list)
+    #: Loudness and pedal, in ticks from the first bar line; empty unless asked for.
+    marks: Marks = field(default_factory=Marks)
 
     def noteheads(self) -> list[list[int]]:
         """Every notehead on the page and the note it stands for.
@@ -138,6 +143,7 @@ class _Quantised:
     id: int = -1        # the note it came from
     sound: float = 0.0  # when it stops sounding, which with the pedal is later than ``off``
     rolled: bool = False
+    velocity: int = 80
 
 
 #: One hand's chord: ``(start, end, pitches, ids, held)`` in ticks from the
@@ -212,7 +218,7 @@ def _quantise(notes: list[Note], meter: Meter) -> tuple[list[_Quantised], dict[s
             off = max(int(round(off / EIGHTH)) * EIGHTH, on + beat_ticks)
         out.append(_Quantised(midi=n.midi, hand=n.hand, on=on, off=off, id=n.id,
                               sound=max(float(sound_pos[i]) * beat_ticks, off) if n.ring > 0 else off,
-                              rolled=i in rolled))
+                              rolled=i in rolled, velocity=n.velocity))
     return out, triplet_beats
 
 
@@ -656,96 +662,52 @@ def _engrave_staff(
     return bars
 
 
-def _choose_clefs(bars: list[list[Segment]], home: str) -> list[str]:
-    """Pick a clef for every bar of one staff.
+#: The middle line of the staff in each clef (B4, D3), in steps of the scale.
+MIDDLE_LINE = {"G": 7 * 4 + 6, "F": 7 * 3 + 1}
+# What it costs the reader to find a new clef, an octave line, one more bar under
+# such a line, and either of the two in the middle of a tie. To compare: a chord
+# on n ledger lines costs (n - 1)² / 2, so that one is nothing and five are work.
+_NEW_CLEF, _NEW_LINE, _UNDER_LINE, _CUT_TIE = 14, 12, 2, 20
+
+
+def _choose_clefs(bars: list[list[Segment]], home: str) -> list[tuple[str, int]]:
+    """Choose a clef and an octave line (1: 8va, -1: 8vb, 0: none) for every bar of one staff.
 
     Each hand keeps its own staff, but hands wander: a left hand that climbs
     above middle C for a few bars is far easier to read in treble clef than
-    on a ladder of ledger lines. The clef changes only when the music has
-    clearly moved, and stays put for at least two bars.
+    on a ladder of ledger lines, and a passage at the top of the keyboard is
+    printed an octave lower under an "8va" line, as publishers do. A page that
+    flickers between them is no easier, though. So this looks for the way
+    through the whole piece that costs the reader least.
     """
-    clefs: list[str] = []
-    current = home
+    ways = [(home, 0), ("F" if home == "G" else "G", 0), (home, 1 if home == "G" else -1)]
+
+    def effort(bar: list[Segment], way: tuple[str, int]) -> float:
+        clef, line = way
+        if line and not any(seg.pitches for seg in bar):
+            return 2 * _NEW_LINE                          # a line does not span an empty bar
+        middle = MIDDLE_LINE[clef] + 7 * line
+        far = [max((abs((7 * p + 5) // 12 - 7 - middle) for p in seg.pitches), default=0) for seg in bar]
+        return sum(max((steps - 4) // 2 - 1, 0) ** 2 / 2 for steps in far) + _UNDER_LINE * abs(line)
+
+    def change(old: tuple[str, int], new: tuple[str, int], bar: list[Segment]) -> float:
+        if old == new:
+            return 0
+        tied = any(seg.tie_in for seg in bar if seg.start == 0)
+        return _NEW_CLEF * (old[0] != new[0]) + _NEW_LINE * abs(old[1] - new[1]) / 2 + _CUT_TIE * tied
+
+    costs, came_from = [0, float("inf"), float("inf")], []
     for bar in bars:
-        pitches = [p for seg in bar for p in seg.pitches]
-        if pitches:
-            centre = sum(pitches) / len(pitches)
-            if current == "F" and centre >= 65:          # around F above middle C
-                current = "G"
-            elif current == "G" and centre <= 53:        # around F below middle C
-                current = "F"
-        clefs.append(current)
-    # Undo one-bar excursions: they cost two clef changes to save a few ledger lines.
-    for i in range(1, len(clefs) - 1):
-        if clefs[i] != clefs[i - 1] and clefs[i + 1] == clefs[i - 1]:
-            clefs[i] = clefs[i - 1]
-    return clefs
+        before = [min(range(3), key=lambda k: costs[k] + change(ways[k], way, bar)) for way in ways]
+        costs = [costs[k] + change(ways[k], way, bar) + effort(bar, way) for k, way in zip(before, ways)]
+        came_from.append(before)
+    at, chosen = costs.index(min(costs)), []
+    for before in reversed(came_from):
+        chosen.append(ways[at])
+        at = before[at]
+    return chosen[::-1]
 
 
-# Pitches at which reading turns into counting ledger lines.
-_HIGH = {"enter": 91, "stay": 84, "floor": 72}      # G6 (4 lines above the treble staff), C6, C5
-_LOW = {"enter": 31, "stay": 36, "ceiling": 50}     # G1 (4 lines below the bass staff), C2, D3
-
-
-def _choose_octaves(bars: list[list[Segment]], clefs: list[str], staff: int) -> list[int]:
-    """Decide where a staff gets an 8va (or 8vb) line.
-
-    A passage far above the treble staff is printed an octave lower under an
-    "8va" bracket, as publishers do: nobody reads six ledger lines at sight.
-    The line starts where the music climbs that high, carries on while it
-    stays up there, and ends as soon as a bar would be pushed below the staff
-    by it. The bass staff gets the mirror image for the very low octaves.
-    """
-    out: list[int] = []
-    current = 0
-    for bar, clef in zip(bars, clefs):
-        pitches = [p for seg in bar for p in seg.pitches]
-        if not pitches:
-            current = 0                                   # a line does not span an empty bar
-        elif staff == TREBLE and clef == "G":
-            top, bottom = max(pitches), min(pitches)
-            if bottom < _HIGH["floor"]:
-                current = 0
-            elif top >= _HIGH["enter"]:
-                current = 1
-            elif top < _HIGH["stay"]:
-                current = 0
-        elif staff == BASS and clef == "F":
-            top, bottom = max(pitches), min(pitches)
-            if top > _LOW["ceiling"]:
-                current = 0
-            elif bottom <= _LOW["enter"]:
-                current = -1
-            elif bottom > _LOW["stay"]:
-                current = 0
-        else:
-            current = 0
-        out.append(current)
-
-    # A page that flickers between 8va and loco is harder to read than
-    # either. Join two lines that are one bar apart when that bar can live an
-    # octave lower too, and drop a one-bar line unless the bar is extreme.
-    def fits(i: int, shift: int) -> bool:
-        pitches = [p for seg in bars[i] for p in seg.pitches]
-        if not pitches:
-            return False
-        return min(pitches) >= _HIGH["floor"] if shift > 0 else max(pitches) <= _LOW["ceiling"]
-
-    for i in range(1, len(out) - 1):
-        if not out[i] and out[i - 1] and out[i - 1] == out[i + 1] and fits(i, out[i - 1]):
-            out[i] = out[i - 1]
-    for i, shift in enumerate(out):
-        alone = shift and (i == 0 or out[i - 1] != shift) and (i == len(out) - 1 or out[i + 1] != shift)
-        if alone:
-            pitches = [p for seg in bars[i] for p in seg.pitches]
-            extreme = max(pitches) >= 96 if shift > 0 else min(pitches) <= 26      # C7 / D1
-            if not extreme:
-                out[i] = 0
-    return out
-
-
-#: The middle line of the staff in each clef (B4, D3), in steps of the scale.
-MIDDLE_LINE = {"G": 7 * 4 + 6, "F": 7 * 3 + 1}
 #: How far each rest reaches above and below the line it stands on, in steps.
 _REST_REACH = {"half": (1, 0), "quarter": (3, 3), "eighth": (2, 2), "16th": (2, 4)}
 
@@ -819,10 +781,12 @@ def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: in
         parts = [(0, hear(a, a + half)), (half, hear(a + half, a + measure_ticks))] if half < measure_ticks else []
         if parts and parts[0][1] and parts[1][1]:
             one, two = parts[0][1], parts[1][1]
-            split = one.root != two.root and min(one.fit, two.fit) >= (whole.fit if whole else 0) - 0.02
+            split = (one.root != two.root and a + half in begins
+                     and min(one.fit, two.fit) >= (whole.fit if whole else 0) - 0.02)
             found = parts if split else [(0, whole or one)]
         else:
-            found = [(0, whole)] if whole else [p for p in parts if p[1]]
+            found = [(0, whole)] if whole else [
+                (tick, chord) for tick, chord in parts if chord and (not tick or a + tick in begins)]
         for tick, chord in found:
             this = (chord.root, chord.kind, chord.bass)
             if this != last:
@@ -832,11 +796,12 @@ def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: in
 
 
 def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitled",
-                keys: list[tuple[int, Key]] | None = None, chord_names: bool = False) -> Score:
+                keys: list[tuple[int, Key]] | None = None, chord_names: bool = False,
+                dynamics: bool = False) -> Score:
     """Notate ``notes`` (which must already have hands assigned).
 
     ``keys`` lists changes of key signature as ``(first bar, key)``; without
-    it ``key`` holds throughout.
+    it ``key`` holds throughout. ``dynamics`` adds loudness and pedal.
     """
     beat_ticks = 18 if meter.compound else 12
     measure_ticks = beat_ticks * meter.beats_per_bar
@@ -868,17 +833,19 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
     regions = keys or [(0, key)]
     key_of = [next(k for first, k in reversed(regions) if i >= first or first == regions[0][0])
               for i in range(n_measures)]
-    names = _name_chords(quantised, n_measures, measure_ticks, beat_ticks) if chord_names \
+    names = _name_chords(quantised, n_measures, measure_ticks, beat_ticks) if chord_names or dynamics \
         else [[] for _ in range(n_measures)]
+    marks = read_marks([Struck(q.on, q.off, q.sound, q.midi, q.velocity, q.hand == "L") for q in quantised],
+                       [i * measure_ticks + tick for i, bar in enumerate(names) for tick, _ in bar],
+                       n_measures, measure_ticks) if dynamics else Marks()
     clefs = {TREBLE: _choose_clefs(both[TREBLE], "G"), BASS: _choose_clefs(both[BASS], "F")}
-    octaves = {staff: _choose_octaves(both[staff], clefs[staff], staff) for staff in (TREBLE, BASS)}
     measures = [
         Measure(number=i + 1,
                 staves={TREBLE: staves[TREBLE][i], BASS: staves[BASS][i]},
-                clefs={TREBLE: clefs[TREBLE][i], BASS: clefs[BASS][i]},
-                octaves={TREBLE: octaves[TREBLE][i], BASS: octaves[BASS][i]},
+                clefs={staff: clefs[staff][i][0] for staff in clefs},
+                octaves={staff: clefs[staff][i][1] for staff in clefs},
                 held={TREBLE: held[TREBLE][i], BASS: held[BASS][i]},
-                key=key_of[i], chords=names[i])
+                key=key_of[i], chords=names[i] if chord_names else [])
         for i in range(n_measures)
     ]
     for measure in measures:
@@ -896,4 +863,5 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
         measure_ticks=measure_ticks,
         beat_ticks=beat_ticks,
         measure_times=measure_times,
+        marks=marks,
     )
