@@ -9,6 +9,8 @@ exist raises.
 from __future__ import annotations
 
 import copy
+import threading
+import time
 import uuid
 
 import pytest
@@ -96,6 +98,9 @@ class _Blob:
     def download_as_bytes(self):
         return self._objects[self._path][0]            # KeyError stands in for NotFound
 
+    def exists(self):
+        return self._path in self._objects
+
     def delete(self):
         del self._objects[self._path]
 
@@ -179,3 +184,63 @@ def test_file_names_are_made_safe():
     assert storage.sanitize_filename('  a/b\\c:d*e?"f<g>h|i  ') == "abcdefghi"
     assert storage.sanitize_filename("") != ""
     assert len(storage.sanitize_filename("x" * 500)) <= 120
+
+
+# ---------------------------------------------------------------------------
+# Opening it
+# ---------------------------------------------------------------------------
+
+class _Google:
+    """Stands in for the two modules of Firebase that open the cloud."""
+
+    def __init__(self):
+        self.reachable = True
+        self.asked = 0
+
+    def client(self):
+        self.asked += 1
+        time.sleep(0.05)                                # long enough for a second request to come along
+        if not self.reachable:
+            raise ConnectionError("Google can't be reached")
+        return FakeFirestore()
+
+    def bucket(self, name):
+        return FakeBucket()
+
+
+@pytest.fixture()
+def google(monkeypatch):
+    google = _Google()
+    monkeypatch.setenv("GCS_BUCKET", "songs")
+    monkeypatch.setattr(storage, "firestore", google)
+    monkeypatch.setattr(storage, "buckets", google)
+    monkeypatch.setattr(storage, "_store", None)
+    monkeypatch.setattr(storage, "_try_again_at", 0.0)
+    return google
+
+
+def test_requests_that_come_together_open_the_library_once(google):
+    stores = []
+    requests = [threading.Thread(target=lambda: stores.append(storage.get_store())) for _ in range(4)]
+    for request in requests:
+        request.start()
+    for request in requests:
+        request.join()
+    assert google.asked == 1
+    assert len(stores) == 4 and len(set(map(id, stores))) == 1
+    assert stores[0].persistent
+
+
+def test_a_failure_to_open_the_library_is_not_for_good(google, monkeypatch, caplog):
+    google.reachable = False
+    with pytest.raises(ConnectionError):
+        storage.connect()                               # the warm-up says so …
+    assert "can't be reached" in caplog.text
+    assert not storage.get_store().persistent           # … and people make do with the disk
+    google.reachable = True
+    assert not storage.get_store().persistent           # doesn't ask again with every request
+    assert google.asked == 1
+    monkeypatch.setattr(storage, "_try_again_at", time.monotonic())
+    storage.connect()
+    assert storage.get_store().persistent
+    assert storage.get_store().list("nobody") == []     # connecting leaves nothing behind

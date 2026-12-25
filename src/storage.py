@@ -81,7 +81,6 @@ def _now() -> str:
 class JobStore(Protocol):
     persistent: bool
 
-    def connect(self) -> None: ...
     def save(self, uid: str, job_id: str, meta: dict, files: dict[str, bytes]) -> dict: ...
     def list(self, uid: str, limit: int = 200) -> list[dict]: ...
     def get(self, uid: str, job_id: str) -> dict | None: ...
@@ -100,9 +99,6 @@ class LocalStore:
 
     def __init__(self, root: str = LOCAL_ROOT) -> None:
         self.root = root
-
-    def connect(self) -> None:
-        pass                         # a disk is always there
 
     def _user_dir(self, uid: str) -> str:
         return os.path.join(self.root, re.sub(r"[^A-Za-z0-9_-]", "_", uid)[:128] or "_")
@@ -219,9 +215,9 @@ class CloudStore:
         self._bucket = bucket
 
     def connect(self) -> None:
-        """Open the connections now, by asking for a song that does not exist."""
+        """Open the connections, by asking for a song that does not exist. Raises if we are not let in."""
         self.get("nobody", "nothing")
-        self.read("nobody", "nothing", "song.mid")
+        self._bucket.blob(self._path("nobody", "nothing", "song.mid")).exists()
 
     def _doc(self, uid: str, job_id: str):
         return self._db.collection("users").document(uid).collection("jobs").document(job_id)
@@ -328,6 +324,15 @@ def load() -> None:
     if configured():
         firestore.load()
         buckets.load()
+
+
+def connect() -> None:
+    """Open the library ahead of its first use. Raises if it can't be reached."""
+    store = get_store()
+    if isinstance(store, CloudStore):
+        store.connect()
+    elif configured():
+        raise ConnectionError("The library in the cloud could not be opened")
 
 
 def get_store() -> JobStore:

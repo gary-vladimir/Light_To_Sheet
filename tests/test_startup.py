@@ -1,0 +1,237 @@
+"""Starting up: little before the page is out, the rest right afterwards, and nothing broken on the way.
+
+Most of this can only be seen in a Python that has loaded nothing yet, so these
+tests start one each.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import textwrap
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+os.environ["DEBUG"] = "1"           # no sign-in, local library
+
+from src import later, storage  # noqa: E402
+from tests.conftest import needs_ffmpeg  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+NO_SIGN_IN = {"DEBUG": "1"}
+# As deployed, but with Firebase in the state its emulator wants: it then takes
+# tokens that nobody signed, and has no need to ask Google about anything.
+SIGN_IN = {"GOOGLE_CLOUD_PROJECT": "demo", "FIREBASE_AUTH_EMULATOR_HOST": "127.0.0.1:9", "NO_GCE_CHECK": "true"}
+
+
+def _environment(tmp_path, **more) -> dict:
+    """Ours, without anything that could lead to a real Google account."""
+    mine = {name: value for name, value in os.environ.items()
+            if name not in ("DEBUG", "GCS_BUCKET", "DOWNLOAD_PROXY_URL", "GOOGLE_APPLICATION_CREDENTIALS")}
+    return {**mine, "CLOUDSDK_CONFIG": str(tmp_path / "no-account"), **more}
+
+
+@pytest.fixture()
+def fresh(tmp_path):
+    """Runs a script in a Python of its own and returns what it printed last, as JSON."""
+    def run(script: str, **env):
+        done = subprocess.run([sys.executable, "-W", "ignore", "-c", textwrap.dedent(script)], cwd=ROOT,
+                              env=_environment(tmp_path, **env), capture_output=True, text=True, timeout=240)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout.splitlines()[-1])
+    return run
+
+
+def _token(uid: str, project: str = "demo") -> str:
+    """A sign-in as Firebase's emulator hands them out."""
+    now = int(time.time())
+    claims = {"iss": f"https://securetoken.google.com/{project}", "aud": project, "sub": uid,
+              "iat": now, "auth_time": now, "exp": now + 3600}
+    parts = [base64.urlsafe_b64encode(json.dumps(part).encode()).decode().rstrip("=")
+             for part in ({"alg": "none", "typ": "JWT"}, claims)]
+    return ".".join([*parts, ""])
+
+
+# ---------------------------------------------------------------------------
+# Before the page is out
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("env", [NO_SIGN_IN, SIGN_IN], ids=["no sign-in", "sign-in"])
+def test_the_page_needs_little(fresh, env):
+    """Everything on these lists is waited for by whoever wakes the server up. Think twice before adding to them."""
+    found = fresh("""
+        import json, sys
+        before = set(sys.modules)
+        import app
+        app.warm_up.start = lambda: None            # that is for later
+        client = app.app.test_client()
+        paths = "/", "/api/config", "/static/css/app.css", "/static/icons/icon-192.png", "/robots.txt", "/xmlrpc.php"
+        print(json.dumps([[client.get(path).status_code for path in paths], sorted(set(sys.modules) - before)]))
+    """, **env)
+    codes, modules = found
+    assert codes == [200, 200, 200, 200, 200, 404]
+    packages = {name.split(".")[0] for name in modules} - set(sys.stdlib_module_names)
+    assert packages <= {"app", "src", "flask", "werkzeug", "jinja2", "markupsafe", "itsdangerous", "blinker", "click"}
+    assert {name for name in modules if name.startswith("src.")} == {
+        "src.errors", "src.later", "src.page", "src.storage"}
+
+
+@pytest.mark.parametrize("path, begins", [
+    ("/", True), ("/api/config", True),
+    ("/static/css/app.css", False), ("/robots.txt", False), ("/xmlrpc.php", False), ("/api/jobs", False)])
+def test_the_rest_is_loaded_for_people_not_for_robots(monkeypatch, path, begins):
+    import app as web
+
+    begun = []
+    monkeypatch.setattr(web.warm_up, "start", lambda: begun.append(path))
+    answer = web.app.test_client().get(path)
+    assert not begun                                # the answer goes out first
+    answer.close()
+    assert bool(begun) == begins
+
+
+# ---------------------------------------------------------------------------
+# Afterwards
+# ---------------------------------------------------------------------------
+
+@needs_ffmpeg
+def test_everything_is_loaded_soon_after(fresh):
+    ready, missing = fresh("""
+        import json, sys, app
+        client = app.app.test_client()
+        client.get("/").close()
+        ready = client.get("/api/ready")
+        parts = "cv2", "numpy", "yt_dlp", "src.pipeline", "src.inspection", "src.video_downloader"
+        print(json.dumps([[ready.status_code, ready.get_json()], [p for p in parts if p not in sys.modules]]))
+    """, **NO_SIGN_IN)
+    assert ready == [200, {"ready": True}]
+    assert missing == []
+
+
+def test_a_part_that_is_broken_is_reported_and_holds_nothing_up(monkeypatch, caplog):
+    import app as web
+
+    monkeypatch.setattr(later, "stand_ins", [])
+    done = []
+    warm_up = later.WarmUp(
+        loading=[("engine", later.Later("no_such_module").load), ("downloads", lambda: done.append("downloads"))],
+        meanwhile=[("library", lambda: 1 / 0), ("FFmpeg", lambda: done.append("FFmpeg"))])
+    monkeypatch.setattr(web, "warm_up", warm_up)
+    answer = web.app.test_client().get("/api/ready")
+    assert sorted(done) == ["FFmpeg", "downloads"]
+    assert answer.status_code == 503
+    assert answer.get_json()["ready"] is False and sorted(answer.get_json()["failed"]) == ["engine", "library"]
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 2 and "no_such_module" in caplog.text and "ZeroDivisionError" in caplog.text
+
+
+def test_who_needs_the_engine_meanwhile_waits_for_it(fresh, tmp_path, monkeypatch):
+    from tests.test_api import _saved_song
+
+    monkeypatch.setattr(storage, "_store", storage.LocalStore(str(tmp_path / "library")))
+    song = _saved_song()
+    codes, notes = fresh(f"""
+        import importlib, json, threading, time
+        import app
+        from src import storage
+
+        storage._store = storage.LocalStore({str(tmp_path / "library")!r})
+        load, loading = importlib.import_module, threading.Event()
+
+        def slowly(name):
+            if name == "src.pipeline":
+                loading.set()
+                time.sleep(0.5)
+            return load(name)
+
+        importlib.import_module = slowly
+        app.app.test_client().get("/").close()
+        assert loading.wait(60)
+        answers = []
+
+        def transpose(by):
+            answers.append(app.app.test_client().patch("/api/jobs/{song}", json={{"settings": {{"transpose": by}}}}))
+
+        people = [threading.Thread(target=transpose, args=(by,)) for by in (1, 2, 3)]
+        for person in people: person.start()
+        for person in people: person.join()
+        print(json.dumps([[a.status_code for a in answers],
+                          [len(a.get_json()["transcription"]["notes"]) for a in answers]]))
+    """, **NO_SIGN_IN)
+    assert codes == [200, 200, 200]
+    assert notes[0] > 20 and notes == [notes[0]] * 3
+
+
+def test_the_first_sign_ins_after_waking_up_work(fresh, tmp_path):
+    codes = fresh(f"""
+        import json, threading
+        import app
+        from src import storage
+
+        storage._store = storage.LocalStore({str(tmp_path / "library")!r})
+        codes = {{}}
+
+        def songs(token):
+            headers = {{"Authorization": "Bearer " + token}}
+            codes[token] = app.app.test_client().get("/api/jobs", headers=headers).status_code
+
+        tokens = {[_token("ana"), _token("ben"), _token("eve", "another-app"), "nonsense"]!r}
+        people = [threading.Thread(target=songs, args=(token,)) for token in tokens]      # all at once
+        for person in people: person.start()
+        for person in people: person.join()
+        print(json.dumps([codes[token] for token in tokens]))
+    """, **SIGN_IN)
+    assert codes == [200, 200, 401, 401]
+
+
+# ---------------------------------------------------------------------------
+# The container
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(shutil.which("gunicorn") is None, reason="gunicorn is not installed")
+@needs_ffmpeg
+def test_the_container_starts_and_stops(tmp_path):
+    """What the Dockerfile does: load every single part, note the files, and start with them read ahead."""
+    env = _environment(tmp_path, **SIGN_IN)
+    made = subprocess.run([sys.executable, "-W", "ignore", "-m", "src.headstart"], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=240)
+    assert made.returncode == 0, made.stderr
+    files = made.stdout.splitlines()
+    first = [next(i for i, path in enumerate(files) if f"{os.sep}{package}{os.sep}" in path)
+             for package in ("gunicorn", "flask", "firebase_admin", "cv2", "yt_dlp")]
+    assert first == sorted(first)                               # what the page needs comes first
+    assert all(os.path.isfile(path) for path in files) and not any(" " in path for path in files)
+    (tmp_path / "files.txt").write_text(made.stdout)
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = _environment(tmp_path, PORT=str(port), PYTHONPATH=ROOT, OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES", **NO_SIGN_IN)
+    with open(tmp_path / "log", "w") as log:
+        server = subprocess.Popen(["sh", os.path.join(ROOT, "start.sh")], cwd=tmp_path, env=env, stdout=log, stderr=log)
+    try:
+        until, ready = time.monotonic() + 120, None
+        while ready is None and time.monotonic() < until and server.poll() is None:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ready", timeout=90) as answer:
+                    ready = json.load(answer)
+            except urllib.error.HTTPError:
+                break                                           # it is there, but something is broken
+            except OSError:
+                time.sleep(0.1)
+        assert ready == {"ready": True}, (tmp_path / "log").read_text()
+        server.send_signal(signal.SIGTERM)                      # as Cloud Run does
+        assert server.wait(30) == 0
+    finally:
+        server.kill()
+    assert "rror" not in (tmp_path / "log").read_text()

@@ -202,6 +202,11 @@ def manifest():
     return static_file("manifest.webmanifest")
 
 
+@app.route("/robots.txt")
+def robots():
+    return static_file("robots.txt")
+
+
 @app.route("/static/<path:name>")
 def static_file(name: str):
     """A file of the page, under its plain address or the lasting one with a version in it."""
@@ -235,7 +240,6 @@ def api_config():
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         "chunk_bytes": CHUNK_BYTES,
         "max_minutes": MAX_DURATION_SECONDS // 60,
-        "library_persistent": storage.configured(),
     })
 
 
@@ -253,7 +257,7 @@ warm_up = WarmUp(
     ],
     meanwhile=[
         *([("keys for sign-in", lambda: signin.fetch_keys())] if AUTH_ENABLED else []),
-        ("connection to the library", lambda: storage.get_store().connect()),
+        ("connection to the library", storage.connect),
         ("FFmpeg", lambda: video.check_ffmpeg()),
     ])
 
