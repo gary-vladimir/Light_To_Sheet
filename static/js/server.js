@@ -24,7 +24,7 @@ export const notOurs = (response) => (response.status === 429 || response.status
   && !/json/.test(response.headers.get("Content-Type") || "");
 
 /** Files may come from the browser, or from the edge (edge/): only what is under /api/ proves that our server is there. */
-const isFromServer = (response) => new URL(response.url).pathname.startsWith("/api/");
+const isFromServer = (response) => /^[^/]+\/\/[^/]+\/api\//.test(response.url);
 
 /** How long to wait before the next try: soon at first, and hardly ever in a page that was left open for days. */
 const backOff = (tries) => Math.min(300 * 1.7 ** tries, tries < 20 ? 5000 : 60000);
