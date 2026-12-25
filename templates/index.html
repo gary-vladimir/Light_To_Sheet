@@ -26,6 +26,8 @@
   <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 8h8.5M18.5 8H20M4 16h1.5M11.5 16H20"/><circle cx="15.5" cy="8" r="2.6"/><circle cx="8.5" cy="16" r="2.6"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m5 19 .9-4L15.6 5.3a1.8 1.8 0 0 1 2.55 0l.55.55a1.8 1.8 0 0 1 0 2.55L9 18.1z"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-paper" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><ellipse cx="9" cy="17.2" rx="3.9" ry="2.9" transform="rotate(-22 9 17.2)" fill="currentColor"/><path d="M12.7 16V4.5c.5 3.2 4.3 3.6 3.7 8"/></symbol>
 </svg>
 
@@ -426,16 +428,16 @@
       </div>
       <div class="stand-tools" id="stand-tools" role="toolbar" aria-label="Music stand">
         <button type="button" id="stand-close" aria-label="Close the music stand" title="Close (Esc)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          <svg class="icon"><use href="#i-close"/></svg></button>
         <button type="button" id="stand-smaller" aria-label="Smaller notes" title="Smaller notes (−)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.6 16.4V8.2"/><ellipse cx="11.2" cy="16.4" rx="2.5" ry="1.8" transform="rotate(-20 11.2 16.4)"/></svg></button>
+          <svg class="icon"><use href="#i-note"/></svg></button>
         <button type="button" id="stand-larger" aria-label="Larger notes" title="Larger notes (+)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.6 17.6V3.6"/><ellipse cx="11.4" cy="17.6" rx="4.3" ry="3.1" transform="rotate(-20 11.4 17.6)"/></svg></button>
+          <svg class="icon"><use href="#i-note"/></svg></button>
         <output class="stand-number" id="stand-number"></output>
         <button type="button" id="stand-dark" aria-pressed="false" aria-label="Dark paper" title="Dark paper (D)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path class="solid" d="M12 4a8 8 0 0 1 0 16z"/></svg></button>
+          <svg class="icon"><use href="#i-paper"/></svg></button>
         <button type="button" id="stand-play" aria-label="Play" title="Play (P)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" id="stand-play-icon" d="M7 4l14 8-14 8z"/></svg></button>
+          <svg class="icon"><path id="stand-play-icon" d="M7 4l14 8-14 8z" fill="currentColor"/></svg></button>
       </div>
       <!-- Where the score is engraved before it is cut into pages. -->
       <div class="stand-strip" id="stand-strip" aria-hidden="true"><div id="stand-osmd"></div></div>

@@ -10,7 +10,7 @@
 // themselves (pages.js says when and how). The studio behind the stand stays
 // exactly as it was left.
 
-import { $, clamp, reducedMotion } from "./util.js";
+import { $, clamp, recall, reducedMotion, remember } from "./util.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, sheet, state } from "./studio.js";
 import { SheetView } from "./sheet.js";
@@ -35,23 +35,13 @@ let shown = [];                                     // what is on the screen: [{
 let engraved = "";                                  // the width and size the pieces were made at
 let anchor = 0;                                     // the bar to stay at when everything is laid out again
 
+// Chosen here and remembered on this device: how large, and on which paper.
+let size = clamp(Math.round(recall("stand.size", SIZES.indexOf(1))) || 0, 0, SIZES.length - 1);
+let dark = recall("stand.dark", false) === true;
+
 const score = new SheetView({
   host: $("stand-osmd"), paper: $("stand-strip"), wrap: $("stand-strip"), status: $("stand-status"), playhead, barCursor,
 }, {}, { zoom: () => plan.zoom, title: false, alone: true });
-
-// ============================================================
-// What is remembered on this device
-// ============================================================
-const kept = { size: SIZES.indexOf(1), dark: false };
-try {
-  const { size, dark } = JSON.parse(localStorage.getItem("stand")) || {};
-  if (SIZES[size]) kept.size = size;
-  kept.dark = Boolean(dark);
-} catch { /* nothing kept, or not allowed to: as it comes */ }
-
-function keep() {
-  try { localStorage.setItem("stand", JSON.stringify(kept)); } catch { /* then only for now */ }
-}
 
 // ============================================================
 // Laying out the pages
@@ -79,7 +69,7 @@ async function layOutOnce() {
   const side = Math.round(clamp(width * 0.03, 8, 36));
   room = { side, top: Math.round(clamp(height * 0.022, 8, 22)), height: 0 };
   room.height = height - room.top - 6;
-  plan = layoutFor(width - 2 * side, room.height, SIZES[kept.size], { gutter: 2 * side, dots: window.devicePixelRatio || 1 });
+  plan = layoutFor(width - 2 * side, room.height, SIZES[size], { gutter: 2 * side, dots: window.devicePixelRatio || 1 });
 
   if (!sheet.xml || score.xml !== sheet.xml || engraved !== `${plan.width} ${plan.zoom}`) {
     showBlank(width, height);
@@ -489,25 +479,24 @@ tools.addEventListener("pointerout", () => { overTools = false; });
 screen.addEventListener("click", (e) => { if (e.detail) sheets.focus({ preventScroll: true }); });
 
 function dress() {
-  dialog.dataset.paper = kept.dark ? "dark" : "light";
-  $("stand-dark").setAttribute("aria-pressed", String(kept.dark));
-  $("stand-smaller").disabled = kept.size === 0;
-  $("stand-larger").disabled = kept.size === SIZES.length - 1;
+  dialog.dataset.paper = dark ? "dark" : "light";
+  $("stand-dark").setAttribute("aria-pressed", String(dark));
+  $("stand-smaller").disabled = size === 0;
+  $("stand-larger").disabled = size === SIZES.length - 1;
   if (theme) theme.content = getComputedStyle(dialog).backgroundColor;
 }
 
 function setSize(step) {
-  const size = clamp(kept.size + step, 0, SIZES.length - 1);
-  if (size === kept.size) return;
-  kept.size = size;
-  keep();
+  if (!SIZES[size + step]) return;
+  size += step;
+  remember("stand.size", size);
   dress();
   layOut();
 }
 
 function setDark() {
-  kept.dark = !kept.dark;
-  keep();
+  dark = !dark;
+  remember("stand.dark", dark);
   dress();
 }
 

@@ -97,8 +97,9 @@
 .active .stand-tools button { opacity: 0.8; visibility: visible; transition: opacity 0.12s; }
 .active .stand-tools button:hover { opacity: 1; background: color-mix(in srgb, var(--sheet-ink) 9%, transparent); }
 .active .stand-tools button:disabled { opacity: 0.25; background: none; cursor: default; }
-.stand-tools svg { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
-.stand-tools ellipse, .stand-tools .solid { fill: currentColor; stroke: none; }
+#stand-smaller .icon { width: 17px; height: 17px; margin: 5px 0 0 3px; stroke-width: 2.2; }
+#stand-larger .icon { width: 27px; height: 27px; margin: -2px; }
+#stand-play path { stroke: none; }
 #stand-smaller { grid-column: 3; }
 #stand-larger { grid-column: 4; }
 #stand-dark { grid-column: 6; }
