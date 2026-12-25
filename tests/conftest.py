@@ -14,7 +14,9 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tests.synth import Style, TruthNote, demo_song, render_video, stress_song  # noqa: E402
+from tests.synth import (  # noqa: E402
+    Style, TruthNote, demo_song, quick_song, render_video, smoky_song, stress_song,
+)
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
 
@@ -54,6 +56,11 @@ VIDEOS = {
         Style(low=36, high=84, width=854, height=480, crop=(0.055, 0.09), sound=True),
         lambda: demo_song(seconds=9, low=48, high=77),
     ),
+    # Quick notes that raise smoke, and fall through that of the ones before them.
+    "smoke": (Style(low=36, high=96, background=(4, 4, 6), guide_lines=False, smoke=0.6, smoke_front=0.3), quick_song),
+    # Smoke that can hardly be seen through, in front of everything.
+    "thick_smoke": (
+        Style(low=36, high=96, background=(4, 4, 6), guide_lines=False, smoke=0.95, smoke_front=1.0), smoky_song),
 }
 
 

@@ -2,9 +2,9 @@
 // speed, volume and which hands are heard.
 
 import { $, clamp, clock } from "./util.js";
-import { barAt, barSpan, barStarts, countBars } from "./bars.js";
+import { barAt, barsIn, barSpan, barStarts, countBars, loopPieces } from "./bars.js";
 import { shortcut } from "./keys.js";
-import { currentDoc, on, player } from "./studio.js";
+import { currentDoc, on, player, sheet } from "./studio.js";
 
 // ---- play and the clock ---------------------------------------------
 function syncPlayButton() {
@@ -36,23 +36,22 @@ for (const hand of ["L", "R"]) {
 
 shortcut("Space", "Play or pause", () => player.toggle());
 shortcut("ArrowLeft", "Back two seconds", () => player.seek(player.time - 2));
-shortcut("ArrowRight", "On two seconds", () => player.seek(player.time + 2));
+shortcut("ArrowRight", "Forward two seconds", () => player.seek(player.time + 2));
 shortcut("Home", "Back to the start", () => player.seek(player.start));
 
 // ---- repeating a few bars -------------------------------------------
-const loop = { on: false, from: 1, to: 4 };          // bars, counted from 1
+// The same bar has another number once the tempo, the time signature or the bar lines have
+// been put right. So it is the passage that is remembered, as it was chosen: in seconds.
+const loop = { passage: null, from: 1, to: 4 };      // and the bars it is just now, counted from 1
 
-/** Make the player repeat the chosen bars (or stop repeating). */
+/** Make the player repeat these bars. */
 function applyLoop() {
-  const doc = currentDoc(), bars = doc ? countBars(doc) : 0;
-  const active = loop.on && bars > 0;
-  $("loop").setAttribute("aria-pressed", String(active));
-  $("loop-range").hidden = !active;
-  if (!active) { player.setLoop(null); return; }
-  loop.from = clamp(Math.round(loop.from) || 1, 1, bars);
-  loop.to = clamp(Math.round(loop.to) || loop.from, loop.from, bars);
+  const doc = currentDoc();
+  $("loop").setAttribute("aria-pressed", String(Boolean(loop.passage)));
+  $("loop-range").hidden = !loop.passage;
+  if (!loop.passage) { player.setLoop(null); return; }
   for (const [id, value] of [["loop-from", loop.from], ["loop-to", loop.to]]) {
-    $(id).max = String(bars);
+    $(id).max = String(countBars(doc));
     $(id).value = String(value);
   }
   const [start, end] = barSpan(doc, loop.from, loop.to, player.end);
@@ -61,36 +60,67 @@ function applyLoop() {
 
 /** Repeat these bars (counted from 1). */
 export function loopBars(from, to) {
-  Object.assign(loop, { on: true, from, to });
+  const doc = currentDoc(), bars = countBars(doc);
+  if (!bars) return;
+  loop.from = clamp(Math.round(from) || 1, 1, bars);
+  loop.to = clamp(Math.round(to) || loop.from, loop.from, bars);
+  loop.passage = barSpan(doc, loop.from, loop.to, player.end);
   applyLoop();
 }
 
 export function endLoop() {
-  loop.on = false;
+  loop.passage = null;
   applyLoop();
 }
 
+/** The bars that are being repeated: [first, last], counted from 0, or null. */
+export const loopedBars = () => (player.loop ? [loop.from - 1, loop.to - 1] : null);
+
+/**
+ * The passage that was chosen to be repeated, or null. It stays the same array while
+ * the notation changes and its bars get other numbers; another choice is another array.
+ */
+export const loopedPassage = () => loop.passage;
+
 export function toggleLoop() {
-  if (loop.on) return endLoop();
+  if (loop.passage) return endLoop();
   // Four bars, starting with the one being played.
   const bar = currentDoc() ? barAt(barStarts(currentDoc()), player.time) + 1 : 1;
   loopBars(bar, bar + 3);
 }
 
-on("open", () => { loop.on = false; });
-on("song", applyLoop);                               // loading the notes again ended the repeat
+on("open", () => { loop.passage = null; });
+on("song", (doc) => {                                // opened, or changed: the same music, whatever bars that is now
+  if (loop.passage) [loop.from, loop.to] = barsIn(barStarts(doc), loop.passage).map((bar) => bar + 1);
+  applyLoop();
+});
 $("loop").addEventListener("click", toggleLoop);
 $("loop-from").addEventListener("change", () => {
-  loop.from = Number($("loop-from").value);
-  loop.to = Math.max(loop.to, loop.from);
-  applyLoop();
+  const from = Number($("loop-from").value) || loop.from;                  // emptied: as it was
+  loopBars(from, Math.max(loop.to, from));
 });
 $("loop-to").addEventListener("change", () => {
-  loop.to = Number($("loop-to").value);
-  loop.from = Math.min(loop.from, loop.to) || 1;
-  applyLoop();
+  const to = Number($("loop-to").value) || loop.to;
+  loopBars(Math.min(loop.from, to), to);
 });
-shortcut("l", "Repeat a few bars", toggleLoop);
+shortcut("l", "Loop", toggleLoop);
+
+// They are marked in the score, a little beyond its staves above and below.
+const BEYOND = 8;
+function markLoop() {
+  // By the bar lines of the score on the page, which may still be the one before a change.
+  const pieces = player.loop ? loopPieces(sheet.bars, barsIn(sheet.measureTimes, player.loop)) : [];
+  $("loop-marks").replaceChildren(...pieces.map(({ x, y, w, h, begins, ends }) => {
+    const mark = document.createElement("div");
+    mark.className = `loop-mark${begins ? " begins" : ""}${ends ? " ends" : ""}`;
+    mark.style.transform = `translate(${x}px, ${y - BEYOND}px)`;
+    mark.style.width = `${w}px`;
+    mark.style.height = `${h + 2 * BEYOND}px`;
+    return mark;
+  }));
+}
+player.addEventListener("loop", markLoop);
+on("drawn", markLoop);
 
 // ---- metronome ------------------------------------------------------
 function toggleMetronome() {
@@ -98,4 +128,4 @@ function toggleMetronome() {
   $("metronome").setAttribute("aria-pressed", String(player.metronome));
 }
 $("metronome").addEventListener("click", toggleMetronome);
-shortcut("m", "Tick on every beat", toggleMetronome);
+shortcut("m", "Metronome", toggleMetronome);

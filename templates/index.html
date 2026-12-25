@@ -244,8 +244,7 @@
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
       </button>
       <div class="song" id="song">
-        <h1 class="song-title" id="song-title" contenteditable="plaintext-only" spellcheck="false"
-            aria-label="Song title (click to rename)"></h1>
+        <h1 class="song-title" id="song-title" contenteditable="plaintext-only" spellcheck="false" title="Rename"></h1>
         <p class="song-facts" id="song-facts"></p>
       </div>
 
@@ -256,31 +255,33 @@
       </div>
 
       <div class="head-end" id="head-end">
-        <!-- Each tool shows its own button once a song is open. On a phone they are the first thing in the menu. -->
+        <!-- Each tool shows its own button once a song is open. With little room some of them, or all, are the first thing in the menu. -->
         <div class="studio-tools" id="studio-tools">
+          <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
+            <small>The song waits until you have found the notes</small></button>
           <button type="button" class="toggle" id="stand-open" title="The score alone, in pages to turn (S)" hidden>Music stand
             <small>The score alone, in pages to turn</small></button>
           <button type="button" class="toggle" id="original-open" aria-pressed="false" title="Watch it in step with the score (O)" hidden>Original video
             <small>Watch it in step with the score</small></button>
-          <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
-            <small>The song waits until you have found the notes</small></button>
         </div>
         <div class="song-menu" id="song-menu">
-          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel" aria-label="Print or download, about this song">
+          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel" aria-label="Print or download, and more">
             <span class="menu-word">Print or download</span>
             <svg class="icon fold-sign"><use href="#i-fold"/></svg>
             <svg class="icon menu-sign"><use href="#i-more"/></svg>
           </button>
           <div class="song-panel fold" id="song-panel">
+            <div class="studio-tools" id="menu-tools"></div>
             <!-- (Not id="exports": a global of that name confuses UMD scripts.) -->
             <div class="exports" id="downloads"></div>
             <div class="song-about" id="song-about">
               <ul class="song-notes" id="song-notes"></ul>
-              <button type="button" class="link-btn" id="how-read">How it was read</button>
+              <button type="button" id="rename">Rename</button>
+              <button type="button" id="how-read">How it was read</button>
             </div>
           </div>
         </div>
-        <button type="button" class="icon-btn keys-open" id="keys-open" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+        <button type="button" class="icon-btn help-open" id="help-open" title="Help (?)"><span class="sign" aria-hidden="true">?</span><span class="word">Help</span></button>
       </div>
     </header>
 
@@ -320,7 +321,7 @@
             <button type="button" class="icon-btn" id="fixes-redo" aria-label="Redo" title="Redo"><svg class="icon"><use href="#i-redo"/></svg></button>
           </span>
           <p class="roll-line" id="roll-line" role="status"><span id="roll-line-text"></span></p>
-          <label class="check"><input type="checkbox" id="xray"> <span><span class="word">Show the video underneath</span><span class="short">Video</span></span></label>
+          <label class="check"><input type="checkbox" id="xray"> <span><span class="word">Video behind the notes</span><span class="short">Video behind</span></span></label>
         </div>
         <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub, select a note to correct it."></canvas>
       </section>
@@ -337,7 +338,7 @@
             <span class="in-force-words" id="in-force">Notation</span>
             <svg class="icon fold-sign"><use href="#i-fold"/></svg>
           </button>
-          <button type="button" class="link-btn" id="reset-notation" hidden>Back to detected</button>
+          <button type="button" class="link-btn" id="reset-notation" hidden>Back to how it was read</button>
           <button type="button" class="toggle" id="fix-mode" aria-pressed="false"
                   title="Move single notes to the other staff, or remove them">
             <svg class="icon"><use href="#i-pencil"/></svg><span class="word">Correct notes</span></button>
@@ -366,9 +367,9 @@
           <div class="field">
             <label for="set-bpm">Tempo</label>
             <span class="stepper" role="group" aria-label="Tempo">
-              <button type="button" data-tempo="0.5" title="Half as fast">½×</button>
+              <button type="button" data-tempo="0.5" title="Write it at half the tempo. It sounds the same.">½×</button>
               <input id="set-bpm" type="number" min="20" max="400" step="1" inputmode="numeric">
-              <button type="button" data-tempo="2" title="Twice as fast">2×</button>
+              <button type="button" data-tempo="2" title="Write it at twice the tempo. It sounds the same.">2×</button>
             </span>
           </div>
           <label class="field">
@@ -412,9 +413,10 @@
           </p>
         </form>
 
-        <div class="paper-wrap" id="paper-wrap" tabindex="0">
+        <div class="paper-wrap" id="paper-wrap" tabindex="0" role="group" aria-label="Sheet music">
           <div class="paper" id="paper">
             <div id="osmd"></div>
+            <div id="loop-marks"></div>
             <div class="bar-cursor" id="bar-cursor" hidden></div>
             <div class="playhead" id="playhead" hidden></div>
             <div class="note-ring" id="note-ring" hidden></div>
@@ -483,13 +485,13 @@
         </span>
         <button type="button" class="toggle" id="practice-wait" aria-pressed="true"
                 title="Off: the song keeps going, and you play along with it">Wait for me</button>
-        <label class="check" id="practice-own" hidden><input type="checkbox" id="practice-silent"> My piano has its own sound</label>
       </div>
       <div class="practice-news">
         <p id="practice-say" role="status"></p>
         <button type="button" class="quiet-btn" id="practice-act" hidden></button>
         <button type="button" class="link-btn" id="practice-whole" hidden>Back to the whole song</button>
         <button type="button" class="link-btn" id="practice-midi" hidden>Connect a digital piano</button>
+        <label class="check" id="practice-own" hidden><input type="checkbox" id="practice-silent"> My piano has its own sound</label>
       </div>
       <button type="button" class="link-btn" id="practice-done">Done</button>
     </section>
@@ -502,7 +504,7 @@
         <span class="clock"><span id="t-now">0:00</span><span class="clock-total"> / <span id="t-end">0:00</span></span></span>
         <canvas class="overview" id="overview" aria-label="Song overview. Click to jump."></canvas>
         <button type="button" class="icon-btn transport-more" id="transport-more" aria-expanded="false" aria-controls="transport-extras"
-                aria-label="Loop, metronome, speed, hands and volume" title="Loop, metronome, speed, hands and volume"><svg class="icon"><use href="#i-tune"/></svg></button>
+                aria-label="Metronome, volume and more" title="Metronome, volume and more"><svg class="icon"><use href="#i-tune"/></svg></button>
       </div>
       <div class="transport-extras" id="transport-extras">
         <div class="loop">
@@ -546,9 +548,19 @@
     <form method="dialog"><button class="quiet-btn">Close</button></form>
   </dialog>
 
-  <dialog class="sheet-dialog" id="keys-dialog">
-    <h2>Keyboard shortcuts</h2>
-    <dl class="keys-list" id="keys-list"></dl>
+  <!-- What can be done, for whoever asks; with a keyboard also the keys for it (help.js). -->
+  <dialog class="sheet-dialog help" id="help-dialog" aria-labelledby="help-title">
+    <h2 id="help-title" tabindex="-1" autofocus>Help</h2>
+    <p><span class="press">Click</span> a note in the piano roll to change its pitch, time, length or hand, or to remove it.</p>
+    <p><span class="press">Click</span> in the score to jump there.</p>
+    <p><b>Practice</b> waits until you have found the right keys. <b>Loop</b> repeats a few bars, <b>Speed</b> slows the song down.</p>
+    <p>Corrections are saved with the song.</p>
+    <div id="help-keys">
+      <h3>Keys</h3>
+      <dl class="keys-list" id="keys-list"></dl>
+      <p>On the music stand: <kbd>←</kbd>, <kbd>→</kbd> and <kbd>Space</kbd> turn the page, <kbd>P</kbd> plays, <kbd>+</kbd> and <kbd>−</kbd>
+        make the notes larger and smaller, <kbd>D</kbd> makes the paper dark, <kbd>Esc</kbd> closes.</p>
+    </div>
     <form method="dialog"><button class="quiet-btn">Close</button></form>
   </dialog>
 

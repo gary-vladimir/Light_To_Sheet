@@ -19,7 +19,7 @@ import { barsOf, describeBar, momentsOf, nameBars, pack, recapOf, Steps, summary
 import { drawBars, drawKeysToPress, drawNext } from "./practice-view.js";
 import { howToBegin, howToGoOn, howToStart, listOf } from "./practice-words.js";
 import { currentDoc, on, overview, player, roll, sheet, state } from "./studio.js";
-import { endLoop, loopBars, setSpeed } from "./transport.js";
+import { endLoop, loopBars, loopedBars, loopedPassage, setSpeed } from "./transport.js";
 
 const opener = $("practice-open"), bar = $("practice-bar"), says = $("practice-say");
 const touch = window.matchMedia("(pointer: coarse)");
@@ -32,7 +32,7 @@ const SONGS = 20;                      // so many songs are remembered
 
 let steps = null;                      // somebody on their way through the notes; null while practising is off
 let song = "";                         // the id of the song
-let part = recall("practice.part", "R"), wait = recall("practice.wait", true);
+let part = "R", wait = true;           // which hand somebody plays, and whether the song waits for it
 let moments = [], starts = [];         // what there is to play, and where the bars begin
 let known = new Map();                 // how each moment went when it was last played, on whatever day …
 let before = new Map();                // … as it was when this go began
@@ -41,8 +41,9 @@ let bars = [], newBars = [];           // the same, bar by bar
 let ready = false;                     // stopped, and playing the next notes starts the song
 let waited = 0;                        // how long the song has been standing still, as of the last picture
 let summary = null, summed = false;    // what is said about a go (at first the last one), and whether this one has been summed up
-let intro = "";                        // what to say before the song starts
-let detour = null;                     // the passage repeated from here, and the speed to go back to afterwards
+let intro = null;                      // says what to do before the song starts
+let passage = null;                    // the one that is repeated, as it was chosen
+let detour = null;                     // while that was chosen in here: the speed to go back to afterwards
 let timer = 0;
 let lively = 0, alarm = 0;             // when something happened last, and a timer for when nothing does
 let stuck = false;                     // the song waits, and nothing comes
@@ -60,9 +61,9 @@ function open() {
   bar.hidden = false;
   opener.setAttribute("aria-pressed", "true");
   for (const button of bar.querySelectorAll("[data-part]")) button.disabled = !momentsOf(doc, button.dataset.part).length;
-  if ($(`part-${part}`).disabled) part = $("part-R").disabled ? "L" : "R";
+  const usual = recall("practice.part", "R");
   marked = wanted = null;
-  choose(part, wait);
+  choose($(`part-${usual}`).disabled ? ($("part-R").disabled ? "L" : "R") : usual, recall("practice.wait", true));
 
   // One thing at a time: the video would play the part as well, and a small screen has no room for corrections.
   if (videoOpen()) $("original-open").click();
@@ -108,19 +109,18 @@ function close() {
   player.setHold(null);
   if (!isCorrecting()) sheet.setMarks(new Map());
   $("scene-studio").classList.remove("practising");
+  const within = bar.contains(document.activeElement);
   bar.hidden = true;
   opener.setAttribute("aria-pressed", "false");
+  if (within) (opener.offsetParent ? opener : $("song-more")).focus({ preventScroll: true });
   state.dirty = true;
 }
 
 opener.addEventListener("click", () => (steps ? close() : open()));
 // After a click the space bar should play and pause, not press the same button again.
 bar.addEventListener("click", (e) => { if (e.detail) document.activeElement.blur(); });
-$("practice-done").addEventListener("click", () => {
-  close();
-  (opener.offsetParent ? opener : $("song-more")).focus({ preventScroll: true });
-});
-shortcut("p", "Practise: the song waits for your notes", () => opener.click(), { when: () => !opener.hidden });
+$("practice-done").addEventListener("click", close);
+shortcut("p", "Practice", () => opener.click(), { when: () => !opener.hidden });
 
 const videoOpen = () => $("original-open").getAttribute("aria-pressed") === "true";
 new MutationObserver(() => { if (videoOpen()) close(); }).observe($("original-open"), { attributeFilter: ["aria-pressed"] });
@@ -129,7 +129,9 @@ on("open", close);
 on("leave", close);
 on("song", (doc) => {
   opener.hidden = !doc.notes.length;
-  if (steps) follow();                 // a correction: go on with the notes as they are now
+  if (!steps) return;
+  follow();                            // go on with the notes and the bars as they are now
+  if (summary) { summary = summed ? review() : recap(); refresh(); }
 });
 on("engraved", () => { marked = null; state.dirty = true; });
 
@@ -141,24 +143,27 @@ function choose(newPart, newWait) {
   if (steps) { steps.stop(waited); save(); }
   part = newPart;
   wait = newWait;
-  remember("practice.part", part);
-  remember("practice.wait", wait);
   for (const button of bar.querySelectorAll("[data-part]")) button.setAttribute("aria-pressed", String(button.dataset.part === part));
   $("practice-wait").setAttribute("aria-pressed", String(wait));
   known = unpack(stored()[chosen()]);
   today = new Map();
-  intro = "";
+  intro = null;
   follow();
   startGo();
   ready = !player.playing;
-  summary = ready ? recapOf(barsOf(moments, known), { wait }) : null;
-  if (summary && !wait) summary.text = `The song won't wait. ${summary.text}`;
+  summary = ready ? recap() : null;
   refresh();
 }
 for (const button of bar.querySelectorAll("[data-part]")) {
-  button.addEventListener("click", () => { if (button.dataset.part !== part) choose(button.dataset.part, wait); });
+  button.addEventListener("click", () => {
+    remember("practice.part", button.dataset.part);
+    if (button.dataset.part !== part) choose(button.dataset.part, wait);
+  });
 }
-$("practice-wait").addEventListener("click", () => choose(part, !wait));
+$("practice-wait").addEventListener("click", () => {
+  remember("practice.wait", !wait);
+  choose(part, !wait);
+});
 
 /** Follow the song's notes from where it is. */
 function follow() {
@@ -168,6 +173,7 @@ function follow() {
   steps = new Steps(moments, {
     wait, rest: doc.notes.filter((note) => !part.includes(note.hand)), results: steps ? steps.results : new Map(), noted,
   });
+  passage = loopedPassage();
   steps.setLoop(player.loop, player.time);
   steps.seek(player.time);
   player.mine = { L: part.includes("L"), R: part.includes("R") };
@@ -208,6 +214,12 @@ function refresh() {
   state.dirty = true;
 }
 
+/** The notes that are to be played next and haven't been found yet. */
+function awaited() {
+  const { next } = steps;
+  return next ? next.moment.notes.filter((note) => !next.found.has(note.midi)) : [];
+}
+
 /** Nothing comes for a while, though the song waits: does somebody play a piano that can't be heard? */
 function isStuck() {
   const waits = player.playing ? player.waited > STUCK : ready && !summary && !intro;
@@ -234,7 +246,7 @@ player.addEventListener("state", () => {
     startGoIfRepeated();
     ready = false;
     summary = null;
-    intro = "";
+    intro = null;
   } else {
     steps.stop(waited);
     timer = setTimeout(sumUp, SETTLED);
@@ -259,10 +271,13 @@ player.addEventListener("ended", () => {
 });
 player.addEventListener("loop", () => {
   if (!steps) return;
-  const changed = String(player.loop) !== String(steps.loop);
   steps.setLoop(player.loop, player.time);
-  if (changed) startGo();
-  if (detour && String(player.loop) !== detour.loop) detour = null;       // somebody has other plans
+  // In another tempo or metre the bars lie a little elsewhere: that is no other passage.
+  if (loopedPassage() !== passage) {
+    passage = loopedPassage();
+    detour = null;
+    startGo();
+  }
   refresh();
 });
 
@@ -283,8 +298,16 @@ on("frame", () => {
 // ============================================================
 // What was hard, and doing it again
 // ============================================================
+/** What is said about this go, and what about the last one before another is begun. */
+const review = () => summaryOf(barsOf(moments, steps.results, before), { wait, least: steps.size });
+function recap() {
+  const told = recapOf(barsOf(moments, known), { wait });
+  if (told && !wait) told.text = `The song won't wait. ${told.text}`;
+  return told;
+}
+
 function sumUp() {
-  summary = summaryOf(barsOf(moments, steps.results, before), { wait, least: steps.size });
+  summary = review();
   summed ||= Boolean(summary);
   save();
   refresh();
@@ -295,9 +318,11 @@ $("practice-act").addEventListener("click", () => {
   const { from, to } = summary, speed = detour ? detour.speed : player.rate;
   setSpeed(player.rate > 0.75 ? 0.75 : 0.5);
   loopBars(from + 1, to + 1);
-  detour = { loop: String(player.loop), speed };
-  const named = nameBars(from, to);
-  intro = `${named[0].toUpperCase()}${named.slice(1)} at ${player.rate === 0.75 ? "¾" : "half"} speed, over and over.`;
+  detour = { speed };
+  intro = () => {
+    const named = nameBars(...loopedBars());
+    return `${named[0].toUpperCase()}${named.slice(1)} at ${player.rate === 0.75 ? "¾" : "half"} speed, over and over.`;
+  };
   summary = null;
   player.seek(player.loop[0]);
 });
@@ -312,7 +337,7 @@ function backToWhole() {
 }
 $("practice-whole").addEventListener("click", () => {
   summary = null;
-  intro = `The whole song again. ${howToStart(keys, wait)} to go on from here.`;
+  intro = () => `The whole song again. ${howToStart(keys, wait)} to go on from here.`;
   backToWhole();
 });
 
@@ -345,6 +370,7 @@ const keys = new Keys({
     if (done && !running) player.play();
     return { hand, note };
   },
+  next: () => (steps.next ? steps.next.moment.notes : []),
   changed() {
     $("practice-own").hidden = !keys.names.length;
     measure();
@@ -428,7 +454,7 @@ function markScore() {
   const now = next ? `${next.moment.ms} ${next.found.size}` : "";
   if (now === marked) return;
   marked = now;
-  sheet.setMarks(new Map(next ? next.moment.notes.filter((n) => !next.found.has(n.midi)).map((n) => [n.id, n.hand]) : []));
+  sheet.setMarks(new Map(next ? awaited().map((n) => [n.id, n.hand]) : []));
 }
 
 // ---- in words ----
@@ -436,14 +462,17 @@ function words() {
   if (summary) return summary.text;
   const { next } = steps;
   if (!next) return player.loop ? "There is nothing for you to play in these bars." : "";
+  if (wait && !keys.names.length && !small.matches && currentView() === "sheet") {
+    return "The keys are out of sight. Choose Both to see them, or switch off Wait for me and play along.";
+  }
   if (stuck) return howToGoOn(keys);
   const comesLater = (next.due - player.time) / player.rate > 4 ? `You come in at bar ${next.moment.bar + 1}.` : "";
   if (player.playing) {
     if (player.waited < LOST) return comesLater;
     if (keys.lost.length) return howToGoOn(keys);
-    return `Waiting for ${listOf(next.moment.notes.filter((n) => !next.found.has(n.midi)).map((n) => n.name || midiName(n.midi)))}`;
+    return `Waiting for ${listOf(awaited().map((n) => n.name || midiName(n.midi)))}`;
   }
   if (!ready) return "Press play to go on.";
   if (!intro) return [howToBegin(keys, wait), comesLater].filter(Boolean).join(" ");
-  return [intro, wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
+  return [intro(), wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
 }

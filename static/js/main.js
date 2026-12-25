@@ -27,6 +27,7 @@ import "./fingering.js";
 import "./stand.js";
 import { keepVideo } from "./original.js";
 import "./practice.js";
+import "./help.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

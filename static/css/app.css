@@ -13,6 +13,7 @@
   --night-3: #171722;
   --line: rgba(255, 255, 255, 0.09);
   --line-strong: rgba(255, 255, 255, 0.2);
+  --line-field: rgba(255, 255, 255, 0.36);        /* where only the line tells that something can be entered: 3 to 1 */
   --ink: #f4f4f8;
   --ink-soft: #b9b9c8;
   --ink-faint: #8a8a9e;
@@ -47,6 +48,8 @@ body {
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+/* Clicked, not reached with the keyboard: it shows no frame, also not once a key is pressed (keys.js). */
+.quiet:focus-visible { outline: none; }
 
 /* ---------- shell ---------- */
 .app {
@@ -500,7 +503,10 @@ button { cursor: pointer; }
 }
 .menu-btn:hover, .menu-btn[aria-expanded="true"] { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.34); }
 .menu-sign { display: none; }
-.keys-open { font-size: 15px; }
+.help-open { font-size: 15px; }
+/* A question mark in the head, a word in the menu. */
+.head-end > .help-open .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.song-panel .help-open .sign { display: none; }
 
 /* What can be taken away, what there is to know. */
 .song-panel {
@@ -511,16 +517,18 @@ button { cursor: pointer; }
   border: 1px solid var(--line-strong); border-radius: 12px;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
 }
-.song-panel .exports button, .song-panel .studio-tools button {
-  display: grid; gap: 1px; width: 100%; height: auto; min-height: 44px; align-content: center;
+.song-menu .song-panel button {
+  display: grid; gap: 1px; width: 100%; height: auto; min-height: 44px; align-content: center; justify-items: start;
   padding: 8px 12px; border: 0; border-radius: 8px;
   background: none; color: var(--ink); font-size: 15px; line-height: 1.3; text-align: left; white-space: normal;
 }
-.song-panel .exports button:hover, .song-panel .studio-tools button:hover { background: rgba(255, 255, 255, 0.08); }
+.song-menu .song-panel button:hover { background: rgba(255, 255, 255, 0.08); }
 .song-panel small { font-size: 13px; color: var(--ink-faint); }
-.song-about { display: grid; justify-items: start; gap: 8px; margin-top: 6px; padding: 12px 12px 8px; border-top: 1px solid var(--line); }
-.song-about .song-facts { order: -1; color: var(--ink-soft); font-size: 13.5px; line-height: 1.45; text-wrap: pretty; }
-.song-notes { list-style: none; display: grid; gap: 6px; margin: 0; padding: 0; color: var(--ink-faint); font-size: 13.5px; line-height: 1.45; }
+.song-panel .studio-tools { display: grid; gap: 0; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.studio-tools:not(:has(> :not([hidden]))) { display: none; }
+.song-about { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.song-about .song-facts { padding: 6px 12px; color: var(--ink-soft); font-size: 13.5px; line-height: 1.45; text-wrap: pretty; }
+.song-notes { list-style: none; display: grid; gap: 6px; margin: 0; padding: 6px 12px; color: var(--ink-faint); font-size: 13.5px; line-height: 1.45; }
 .song-notes:empty { display: none; }
 
 /* ---- one line the engine wants to have said ---- */
@@ -624,7 +632,7 @@ button { cursor: pointer; }
 .field select, .field input[type="number"], .stepper button, .stepper output {
   height: 32px;
   background: var(--night-3);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-field);
   border-radius: 6px;
   padding: 0 8px;
   font-size: 14px;
@@ -677,7 +685,7 @@ button { cursor: pointer; }
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 18px 40px rgba(0, 0, 0, 0.45);
   padding: 10px 4px 30px;
 }
-#osmd { position: relative; z-index: 1; }
+#osmd { position: relative; z-index: 1; user-select: none; -webkit-user-select: none; }      /* a double click is no wish for a chord name in blue */
 #osmd svg { display: block; }
 .bar-cursor {
   position: absolute; top: 0; left: 0; z-index: 0;
@@ -685,6 +693,20 @@ button { cursor: pointer; }
   border-radius: 3px;
   pointer-events: none;
 }
+/* The bars that are repeated: their paper is a shade darker, and they stand in brackets. There is one piece
+   for each line of the score. The music stand shows them, too. */
+.loop-mark {
+  --mark: var(--sheet-ink, var(--paper-ink));
+  position: absolute; top: 0; left: 0; z-index: 0;
+  background: color-mix(in srgb, var(--mark) 5%, transparent);
+  pointer-events: none;
+}
+.loop-mark.begins::before, .loop-mark.ends::after {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 8px;
+  border: 2px solid color-mix(in srgb, var(--mark) 70%, transparent);
+}
+.loop-mark.begins::before { left: 0; border-left-width: 3px; border-right: 0; }
+.loop-mark.ends::after { right: 0; border-right-width: 3px; border-left: 0; }
 .playhead {
   position: absolute; top: 0; left: 0; z-index: 2; width: 2px;
   background: var(--paper-ink);
@@ -774,11 +796,11 @@ button { cursor: pointer; }
 }
 .toggle:hover { border-color: rgba(255, 255, 255, 0.34); }
 .toggle[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--night); }
-.loop { display: inline-flex; align-items: center; gap: 8px; }
+.loop { display: inline-flex; flex-direction: row-reverse; align-items: center; gap: 8px; }      /* the button stays where it is when the bars come in beside it */
 .loop-range { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-faint); white-space: nowrap; }
 .loop-range input {
   width: 46px; height: 30px; text-align: center;
-  background: var(--night-3); border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--night-3); border: 1px solid var(--line-field); border-radius: 6px;
   font-size: 14px; color: var(--ink); -moz-appearance: textfield;
 }
 .loop-range input::-webkit-inner-spin-button { display: none; }
@@ -793,9 +815,18 @@ button { cursor: pointer; }
 .sheet-dialog h2 { font-family: var(--display); font-weight: 480; margin: 0 0 12px; font-size: 1.4rem; }
 .sheet-dialog img { display: block; width: 100%; height: auto; border-radius: 6px; background: #000; }
 .sheet-dialog p { color: var(--ink-soft); max-width: 78ch; }
-.keys-list { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 8px 22px; margin: 0 0 18px; }
+.sheet-dialog h2:focus { outline: none; }                  /* only there for the page to be read from its top */
+
+/* Help: first what can be done, then the keys for it. */
+.help { width: 860px; }
+.help h3 { margin: 22px 0 10px; font-size: 14px; font-weight: 600; }
+.help p { margin: 0 0 8px; line-height: 1.45; text-wrap: pretty; }
+.help b { font-weight: 500; color: var(--ink); }
+.keys-list { columns: 2; column-gap: 36px; margin: 0 0 12px; }
+.keys-list div { display: grid; grid-template-columns: 124px 1fr; gap: 12px; align-items: baseline; padding: 2px 0; break-inside: avoid; }
 .keys-list dt { color: var(--ink-faint); font-size: 13.5px; white-space: nowrap; }
-.keys-list dd { margin: 0; color: var(--ink-soft); }
+.keys-list dd { margin: 0; color: var(--ink-soft); font-size: 14px; }
+.help form { margin-top: 20px; }
 kbd {
   display: inline-block; min-width: 24px; padding: 2px 7px; margin-right: 3px;
   border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 6px;
@@ -805,9 +836,6 @@ kbd {
 /* ============================================================
    Small screens
    ============================================================ */
-@media (hover: none), (pointer: coarse) {
-  .keys-open { display: none; }                            /* for keyboards */
-}
 @media (pointer: coarse) {
   /* A finger needs 40 pixels. Pills and links keep their looks and catch it around them. */
   .studio .icon-btn { min-width: 40px; min-height: 40px; }
@@ -820,11 +848,10 @@ kbd {
   .loop-range input, .volume input { height: 40px; }
   .studio .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
   .home { min-width: 40px; justify-content: center; }
+  .sheet-dialog .quiet-btn { min-height: 40px; }
 }
-@media (max-width: 1060px) {
-  /* The line to play with keeps to play, the clock and the overview; the rest unfolds above it. */
-  .transport { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
-  .transport-line { flex: none; }
+/* The bar at the bottom: what isn't needed all the time folds away behind a button. */
+@media (max-width: 1160px) {
   .transport-more { display: inline-grid; position: relative; }
   .transport-more[aria-expanded="true"] { background: rgba(255, 255, 255, 0.1); color: var(--ink); }
   /* Something in there is switched on. */
@@ -832,8 +859,34 @@ kbd {
     content: ""; position: absolute; right: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%;
     background: var(--ink); box-shadow: 0 0 0 2px var(--night-2);
   }
+}
+/* On a tablet and in a narrow window that is what one sets once: the metronome and the
+   volume. They unfold into a row above, ended by an empty line as wide as the bar. */
+@media (min-width: 701px) and (max-width: 1160px) and (min-height: 501px), (min-width: 1001px) and (max-width: 1160px) {
+  .transport { flex-wrap: wrap; row-gap: 5px; }
+  .transport-line, .transport-extras { display: contents; }
+  .transport-more { order: 1; }
+  .transport:has(> .open)::before { content: ""; order: -1; flex-basis: 100%; }
+  #metronome, .volume { order: -2; }
+  #metronome { margin-left: auto; }
+  .transport-extras:not(.open) > :is(#metronome, .volume) { display: none; }
+}
+@media (min-width: 701px) and (max-width: 900px) and (min-height: 501px) {
+  .hand-toggles { order: -2; }
+  .transport-extras:not(.open) > .hand-toggles { display: none; }
+}
+/* On a phone it is all but play, the clock and the overview. */
+@media (max-width: 700px), (max-width: 1000px) and (max-height: 500px) {
+  .transport { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
+  .transport-line { flex: none; }
   .transport-extras { flex-wrap: wrap; gap: 8px 12px; }
   .transport-extras:not(.open) { display: none; }
+  .loop { order: 1; margin-left: auto; }
+}
+@media (max-width: 700px), (max-width: 780px) and (max-height: 500px) {
+  /* A row of its own, also while there is only the button in it: nothing moves when the bars come in beside it. */
+  .loop { flex: 1 0 100%; flex-direction: row; min-height: 40px; }
+  .transport-extras .volume, .volume input { flex: 1; }
 }
 @media (max-width: 1000px) {
   /* The room goes to the title. */
@@ -848,14 +901,14 @@ kbd {
   .home { padding: 0 6px 0 2px; }
   .song-title { font-size: 1.2rem; }
   .head-end { flex: none; gap: 4px; }
+  .studio-head:has(.song-title:focus) .view-switch { display: none; }      /* a new name wants more room than is left there */
   .song-panel { right: 0; width: 360px; }
-  .song-panel .studio-tools { display: grid; gap: 0; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
-  .song-panel .studio-tools:not(:has(> :not([hidden]))) { display: none; }
   .pane-bar { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
 
-  /* The paper reaches from edge to edge. */
+  /* The paper reaches from edge to edge. It would lie on the frame around it, so it has the frame itself. */
   .paper-wrap { padding: 0; }
-  .paper-wrap:focus-visible { outline-color: var(--paper-ink); }
+  .paper-wrap:focus-visible { outline: none; }
+  .paper-wrap:not(.quiet):focus-visible .paper { outline: 2px solid var(--paper-ink); outline-offset: -4px; }
   .paper {
     border-radius: 0; box-shadow: none;
     padding: 4px max(2px, env(safe-area-inset-right)) 24px max(2px, env(safe-area-inset-left));
@@ -931,7 +984,6 @@ kbd {
   .clock-total { display: none; }
   .clock { min-width: 34px; }
   .home .brand-mark { display: none; }
-  .transport-extras .volume, .volume input { flex: 1; }
 }
 @media (max-width: 400px) {
   .view-switch button { padding: 0 11px; }                 /* leaves some more of the title */
@@ -954,7 +1006,7 @@ html.printing #osmd { width: 794px; }
   html { color-scheme: light; }          /* or else the margins come out black */
   html, body, .app { height: auto !important; overflow: visible !important; background: #fff !important; }
   .topbar, .stage, .waiting, .studio-head, .heads-up, .roll-pane, .divider, .pane-bar, .notation, .transport,
-  .bar-cursor, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
+  .bar-cursor, #loop-marks, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
   .studio, .benches, .sheet-pane, .paper-wrap, .paper {
     display: block !important; overflow: visible !important; height: auto !important; container-type: normal !important;
     background: #fff !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; border: 0 !important;
