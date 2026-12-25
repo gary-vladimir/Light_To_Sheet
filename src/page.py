@@ -23,6 +23,8 @@ import hashlib
 import json
 import os
 
+from . import CHUNK_BYTES, MAX_DURATION_SECONDS, MAX_UPLOAD_BYTES
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAMP = "page.json"
 VERSION_LENGTH = 10
@@ -30,6 +32,23 @@ VERSION_LENGTH = 10
 # What the service worker keeps from the start. Not the sample video: that one
 # is only fetched when somebody asks for it.
 _KEPT_FOLDERS = ("css/", "js/", "icons/", "fonts/")
+
+
+def page_settings(auth: bool = True) -> dict:
+    """What the page knows from its first moment, without having to ask: a server
+    that is still waking up would keep it waiting. ``auth``: people sign in.
+    """
+    # Whether browsers keep the page (static/sw.js). SERVICE_WORKER=off is the
+    # emergency exit. While developing, which is without sign-in, a kept page
+    # would only confuse: there it takes /?sw=1.
+    off = os.environ.get("SERVICE_WORKER", "").lower() == "off"
+    return {
+        "auth": auth,
+        "max_upload_bytes": MAX_UPLOAD_BYTES,
+        "chunk_bytes": CHUNK_BYTES,
+        "max_minutes": MAX_DURATION_SECONDS // 60,
+        "worker": "off" if off else "on" if auth else "ask",
+    }
 
 
 def _files(root: str) -> list[str]:
