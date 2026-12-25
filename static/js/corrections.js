@@ -97,10 +97,10 @@ function pickNote(note, point) {
   noteMenu.hidden = false;
 
   // Under the pointer if there is room, above it otherwise.
-  const pane = $("roll-pane");
+  const pane = $("roll-pane"), y = $("roll").offsetTop + point.y;
   const w = noteMenu.offsetWidth, h = noteMenu.offsetHeight;
-  let top = point.y + 14;
-  if (top + h > pane.clientHeight - 8) top = Math.max(8, point.y - h - 14);
+  let top = y + 14;
+  if (top + h > pane.clientHeight - 8) top = Math.max(8, y - h - 14);
   noteMenu.style.left = `${clamp(point.x - w / 2, 8, Math.max(8, pane.clientWidth - w - 8))}px`;
   noteMenu.style.top = `${top}px`;
   (note.removed ? $("note-remove") : $("note-hand")).focus({ preventScroll: true });

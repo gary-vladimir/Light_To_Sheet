@@ -12,6 +12,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/edit.css">
+  <link rel="stylesheet" href="/static/css/stand.css">
+  <link rel="stylesheet" href="/static/css/original.css">
+  <link rel="stylesheet" href="/static/css/practice.css">
 </head>
 <body>
 <div class="app" id="app" data-scene="idle">
@@ -179,23 +183,32 @@
 
     <ul class="heads-up" id="heads-up" hidden></ul>
 
-    <div class="view-switch" role="tablist" aria-label="View">
-      <button type="button" role="tab" id="tab-roll" aria-selected="true" data-view="roll">Piano roll</button>
-      <button type="button" role="tab" id="tab-sheet" aria-selected="false" data-view="sheet">Sheet music</button>
+    <div class="studio-bar" id="studio-bar">
+      <div class="view-switch" role="tablist" aria-label="View">
+        <button type="button" role="tab" id="tab-roll" aria-selected="true" data-view="roll">Piano roll</button>
+        <button type="button" role="tab" id="tab-sheet" aria-selected="false" data-view="sheet">Sheet music</button>
+      </div>
+      <!-- Each tool shows its own button once a song is open. -->
+      <div class="studio-tools" id="studio-tools">
+        <button type="button" class="toggle" id="stand-open" hidden>Music stand</button>
+        <button type="button" class="toggle" id="original-open" aria-pressed="false" hidden>Original video</button>
+        <button type="button" class="toggle" id="practice-open" aria-pressed="false" hidden>Practice</button>
+      </div>
     </div>
 
     <div class="benches" id="benches" data-view="roll">
       <section class="pane roll-pane" id="roll-pane" aria-label="Piano roll">
-        <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub, select a note to correct it."></canvas>
-        <div class="roll-tools">
+        <!-- Above the notes, never on top of them. -->
+        <div class="roll-bar" id="roll-bar">
+          <p class="roll-fixes" id="fixes">
+            <span id="fixes-text">Select a note to correct it</span>
+            <button type="button" class="link-btn" id="fixes-undo" hidden>Undo</button>
+            <button type="button" class="link-btn" id="fixes-clear" hidden>Undo all</button>
+          </p>
           <label class="check"><input type="checkbox" id="xray"> Show the video underneath</label>
           <button type="button" class="link-btn" id="how-read">How it was read</button>
         </div>
-        <p class="roll-fixes" id="fixes">
-          <span id="fixes-text">Select a note to correct it</span>
-          <button type="button" class="link-btn" id="fixes-undo" hidden>Undo</button>
-          <button type="button" class="link-btn" id="fixes-clear" hidden>Undo all</button>
-        </p>
+        <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub, select a note to correct it."></canvas>
         <div class="note-menu" id="note-menu" role="dialog" aria-labelledby="note-menu-title" hidden>
           <p class="note-menu-title" id="note-menu-title"></p>
           <button type="button" id="note-hand"></button>
@@ -247,6 +260,8 @@
             <select id="set-split"></select>
           </label>
           <label class="check"><input type="checkbox" id="set-chords"> Chord names</label>
+          <label class="check" hidden><input type="checkbox" id="set-fingering"> Fingering</label>
+          <label class="check" hidden><input type="checkbox" id="set-dynamics"> Dynamics and pedal</label>
           <button type="button" class="toggle" id="fix-mode" aria-pressed="false"
                   title="Move single notes to the other staff, or remove them">Correct notes</button>
           <button type="button" class="link-btn" id="reset-notation" hidden>Back to detected</button>

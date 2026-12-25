@@ -77,7 +77,7 @@ export function openJob(job) {
   const base = safeName(job.title);
   $("benches").hidden = !doc;
   document.querySelector(".transport").hidden = !doc;
-  document.querySelector(".view-switch").hidden = !doc;
+  $("studio-bar").hidden = !doc;
 
   if (!doc) {
     // Made before the engine wrote scores: offer what exists, explain the rest.

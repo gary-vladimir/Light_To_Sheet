@@ -440,27 +440,21 @@ button { cursor: pointer; }
 .pane { min-width: 0; min-height: 0; position: relative; }
 
 /* ---- the light: piano roll ---- */
-.roll-pane { background: #050508; border-right: 1px solid var(--line); }
+.roll-pane { display: grid; grid-template-rows: auto minmax(0, 1fr); background: #050508; border-right: 1px solid var(--line); }
 #roll { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none; }
 #roll:active { cursor: grabbing; }
 #roll:focus-visible { box-shadow: inset 0 0 0 2px var(--ink); }
-.roll-tools {
-  position: absolute; top: 10px; left: 12px; right: 12px;
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+.roll-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px;
+  padding: 8px 14px;
+  background: var(--night-2); border-bottom: 1px solid var(--line);
   font-size: 13.5px; color: var(--ink-soft);
-  pointer-events: none;
 }
-.roll-tools > * { pointer-events: auto; background: rgba(5, 5, 8, 0.72); padding: 3px 8px; border-radius: 6px; }
+.roll-bar .link-btn { font-size: 13.5px; }
 .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 .check input { accent-color: var(--ink); margin: 0; }
-.roll-fixes {
-  position: absolute; top: 40px; left: 12px; margin: 0;
-  display: flex; align-items: center; gap: 12px;
-  font-size: 13.5px; color: var(--ink-faint);
-  background: rgba(5, 5, 8, 0.72); padding: 3px 8px; border-radius: 6px;
-}
+.roll-fixes { display: flex; align-items: center; gap: 12px; margin: 0 auto 0 0; color: var(--ink-faint); }
 .roll-fixes.active { color: var(--ink-soft); }
-.roll-fixes .link-btn { font-size: 13.5px; }
 
 /* Correcting one note: a small menu where the note was picked. */
 .note-menu {
@@ -720,7 +714,7 @@ html.printing #osmd { width: 794px; }
   /* The score is laid out for A4; on other paper the browser scales it to fit. */
   @page { size: A4; margin: 12mm; }
   html, body, .app { height: auto !important; overflow: visible !important; background: #fff !important; }
-  .topbar, .stage, .studio-head, .heads-up, .view-switch, .roll-pane, .notation, .transport,
+  .topbar, .stage, .studio-head, .heads-up, .studio-bar, .roll-pane, .notation, .transport,
   .bar-cursor, .playhead, .paper-status, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
   .studio, .benches, .sheet-pane, .paper-wrap, .paper {
     display: block !important; overflow: visible !important; height: auto !important;
