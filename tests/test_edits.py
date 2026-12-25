@@ -686,6 +686,28 @@ def test_corrections_whose_answer_got_lost_can_be_sent_again(client):       # no
     assert _change(client, job_id, **{**sent, "edits": {}}).status_code == 409
 
 
+def test_the_last_change_of_a_page_that_is_closed_is_kept(client):          # noqa: F811
+    """It goes out right behind the one before, whose answer nobody waits for any more."""
+    job_id = _saved_song()
+    based = _open(client, job_id)["edits_version"]
+    first = {"edits_version": based, "edits": {"deleted": [1]}}
+    last = {"edits_version": based, "edits": {"deleted": [1, 2]}, "edits_sent": first["edits"]}
+
+    def after(before: dict, *changes) -> tuple:
+        _correct(client, job_id, edits=before)
+        return [_change(client, job_id, **change).status_code for change in changes], _open(client, job_id)["edits"]["deleted"]
+
+    assert after({}, first, last) == ([200, 200], [1, 2])
+    assert after({}, last, first) == ([200, 409], [1, 2])                   # one overtook the other: the newer one stays
+    assert after({"deleted": [7]}, last) == ([409], [7])                    # this was done on another device
+    # The one before may have been refused. That is no reason to refuse this one, nor to let it through.
+    unlucky = {**last, "edits_sent": {"deleted": [10 ** 6]}}
+    assert after({}, unlucky) == ([200], [1, 2]) and after({"deleted": [7]}, unlucky) == ([409], [7])
+    # Without it nothing is taken for granted, not even that there are no corrections.
+    elsewhere = {"edits_version": "of another day", "edits": {"deleted": [3]}, "edits_sent": None}
+    assert after({}, elsewhere) == ([409], [])
+
+
 def test_the_version_of_corrections_differs_when_they_do_and_only_then(client, tmp_path):    # noqa: F811
     job_id = _saved_song()
 

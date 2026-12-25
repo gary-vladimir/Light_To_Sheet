@@ -926,10 +926,26 @@ def api_job_update(user, job_id: str):
     optional. ``settings`` and ``edits`` each replace what was there before.
     So that nobody wipes out what somebody did on another device, ``edits``
     may come with the ``edits_version`` it is based on. When the corrections
-    are others by now, the answer is 409 with the song as it is.
+    are others by now, the answer is 409 with the song as it is. A page that
+    is closed can't wait for the answer to the change before: it sends that
+    one's corrections along as ``edits_sent``, and those are fine as well.
     """
     # Read before its turn comes: a connection that is stuck holds up nobody else.
     return _update(user, job_id, _change())
+
+
+def _changed_elsewhere(body: dict, edits: pipeline.Edits, document: dict) -> bool:
+    """Whether the stored corrections are none that the sender of these knows about."""
+    if body.get("edits_version") is None:
+        return False
+    # The same ones once more are fine: then only the answer had got lost.
+    known = [body["edits_version"], _version_of(edits.to_dict())]
+    if body.get("edits_sent") is not None:
+        try:
+            known.append(_version_of(pipeline.Edits.from_dict(body["edits_sent"], document).to_dict()))
+        except ValueError:
+            pass                                # those were refused, so they aren't what is stored
+    return _version_of(document.get("edits")) not in known
 
 
 @in_turn
@@ -957,16 +973,13 @@ def _update(user, job_id: str, body: dict):
         # A new title alone also goes through here: it is printed on the score.
         settings = pipeline.Settings.from_dict(body["settings"]) if "settings" in body else None
         edits = pipeline.Edits.from_dict(body["edits"], document) if "edits" in body else None
-        if edits is not None and body.get("edits_version") is not None:
-            # The same corrections once more are fine: then only the answer had got lost.
-            known = body["edits_version"], _version_of(edits.to_dict())
-            if _version_of(document.get("edits")) not in known:
-                return jsonify({
-                    "error_type": "changed_elsewhere",
-                    "error": "This song has been corrected on another device in the meantime. "
-                             "Reload the page to see it as it is now.",
-                    "job": _job_payload(job, document),
-                }), 409
+        if edits is not None and _changed_elsewhere(body, edits, document):
+            return jsonify({
+                "error_type": "changed_elsewhere",
+                "error": "This song has been corrected on another device in the meantime. "
+                         "Reload the page to see it as it is now.",
+                "job": _job_payload(job, document),
+            }), 409
         try:
             result = pipeline.reinterpret(document, settings, title or job.get("title"), edits)
         except TranscriptionError as e:
