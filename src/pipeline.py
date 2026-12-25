@@ -27,6 +27,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import MAX_DURATION_SECONDS
 from .corrections import FIRST_ADDED, Edits
 from .hands import Track, assign_hands
 from .harmony import Key, detect_key, key_from_fifths, key_regions
@@ -44,7 +45,6 @@ from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoError, VideoInfo, probe
 
 FORMAT_VERSION = 7
-MAX_DURATION_SECONDS = 30 * 60
 
 #: Files written for every transcription, in the order the UI lists them.
 OUTPUT_FILES = ("transcription.json", "sheet.musicxml", "song.mid", "roll.jpg", "keyboard.jpg")
