@@ -183,8 +183,8 @@ def test_a_long_roll_is_read_piece_by_piece_with_the_same_result(monkeypatch):
         assert everything() == in_one_go
 
 
-@pytest.mark.parametrize("step", [measure_look_offset, lambda roll: edges.follow(roll, roll.activity)])
-def test_looking_for_edges_takes_less_memory_than_the_roll_itself(step):
+@pytest.mark.parametrize("step, share", [(measure_look_offset, 0.6), (lambda roll: edges.follow(roll, roll.activity), 0.65)])
+def test_looking_for_edges_takes_less_memory_than_the_roll_itself(step, share):
     """That of a long video has hundreds of megabytes, and the server has only two gigabytes for everything."""
     short = _paint(COMPANY)
     roll = replace(short, **{name: np.concatenate([getattr(short, name)] * 120) for name in ("rgb", "activity", "confirm")})
@@ -192,7 +192,7 @@ def test_looking_for_edges_takes_less_memory_than_the_roll_itself(step):
     step(roll)
     most = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
-    assert most < 0.8 * (roll.rgb.nbytes + roll.activity.nbytes + roll.confirm.nbytes)
+    assert most < share * (roll.rgb.nbytes + roll.activity.nbytes + roll.confirm.nbytes)
 
 
 # ---------------------------------------------------------------------------
