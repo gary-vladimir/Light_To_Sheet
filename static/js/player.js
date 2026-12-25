@@ -1,9 +1,10 @@
-// Playback: a clock that follows the audio hardware, and a small synthesised
-// piano so the transcription can be heard, not just seen. For practising it
-// can repeat a passage and tick on the detected beats.
+// Playback: a clock that follows the audio hardware and strikes the built-in
+// piano, so the transcription can be heard, not just seen. For practising it
+// can repeat a passage, tick on the detected beats and wait at a moment.
+
+import { Piano } from "./piano.js";
 
 const LOOKAHEAD = 0.18;        // seconds of music scheduled ahead of the clock
-const MAX_VOICES = 64;
 
 export class Player extends EventTarget {
   constructor() {
@@ -15,6 +16,7 @@ export class Player extends EventTarget {
     this.volume = 0.8;
     this.hands = { L: true, R: true };
     this.loop = null;              // [start, end] in seconds, or null
+    this.holdAt = null;            // stand still at this moment (see setHold)
     this.beats = [];               // beat times; the first one is a downbeat
     this.beatsPerBar = 4;
     this.metronome = false;
@@ -26,7 +28,6 @@ export class Player extends EventTarget {
     this._next = 0;
     this._nextBeat = 0;
     this._timer = 0;
-    this._voices = new Set();
   }
 
   /** notes: [{midi, start, end, hand}] sorted or not; times in seconds. */
@@ -37,6 +38,7 @@ export class Player extends EventTarget {
     this.end = end;
     this._time = start;
     this.loop = null;
+    this.holdAt = null;
     this._emit("seek");
   }
 
@@ -58,9 +60,46 @@ export class Player extends EventTarget {
     this._emit("loop");
   }
 
+  /**
+   * Play up to this moment (seconds) and stand still there until told
+   * otherwise: a later moment, or null to play on. The song is still
+   * "playing" while it waits.
+   */
+  setHold(t) {
+    if (this.waiting) this._anchor(this.holdAt);      // carry on from here, not from where the clock has got to
+    this.holdAt = t;
+  }
+
+  /** Whether the song is standing still at the moment set with setHold. */
+  get waiting() { return this.playing && this.holdAt != null && this._running() >= this.holdAt; }
+
+  /** Follow another clock, such as a video playing alongside: now is t. What sounds is left alone. */
+  sync(t) {
+    t = Math.min(Math.max(t, this.start), this.end);
+    if (this.playing) this._anchor(t); else this._time = t;
+  }
+
+  /** Sound a key right now, whatever the song is doing. Returns a function that lets it go. */
+  strike(midi, strength = 1, length = 8) {
+    const ctx = this._audio();
+    if (ctx.state === "suspended") ctx.resume();
+    const voice = this._piano.play(midi, ctx.currentTime, length, strength);
+    return () => voice && voice.stop();
+  }
+
   get time() {
     if (!this.playing) return this._time;
-    return this._anchorSong + (this._ctx.currentTime - this._anchorCtx) * this.rate;
+    const t = this._running();
+    return this.holdAt != null ? Math.min(t, this.holdAt) : t;
+  }
+
+  // Where the clock has got to, not minding a hold.
+  _running() { return this._anchorSong + (this._ctx.currentTime - this._anchorCtx) * this.rate; }
+
+  // From now on the song goes on from t (after a moment's delay).
+  _anchor(t, delay = 0) {
+    this._anchorCtx = this._ctx.currentTime + delay;
+    this._anchorSong = t;
   }
 
   get duration() { return Math.max(this.end - this.start, 0); }
@@ -77,6 +116,7 @@ export class Player extends EventTarget {
       squash.threshold.value = -16;
       squash.ratio.value = 5;
       this._master.connect(squash).connect(this._ctx.destination);
+      this._piano = new Piano(this._ctx, this._master);
     }
     return this._ctx;
   }
@@ -87,8 +127,7 @@ export class Player extends EventTarget {
     if (ctx.state === "suspended") await ctx.resume();
     if (this._time >= this.end - 0.05) this._time = this.start;
     if (this.loop && this._time >= this.loop[1] - 0.05) this._time = this.loop[0];
-    this._anchorCtx = ctx.currentTime + 0.06;
-    this._anchorSong = this._time;
+    this._anchor(this._time, 0.06);
     this._rewind(this._time);
     this.playing = true;
     this._timer = setInterval(() => this._schedule(), 30);
@@ -111,8 +150,7 @@ export class Player extends EventTarget {
     t = Math.min(Math.max(t, this.start), this.end);
     if (this.playing) {
       this._silence();
-      this._anchorCtx = this._ctx.currentTime + 0.03;
-      this._anchorSong = t;
+      this._anchor(t, 0.03);
       this._rewind(t);
     } else {
       this._time = t;
@@ -123,8 +161,7 @@ export class Player extends EventTarget {
   setRate(rate) {
     if (this.playing) {
       const now = this.time;
-      this._anchorCtx = this._ctx.currentTime;
-      this._anchorSong = now;
+      this._anchor(now);
       this._silence();
       this._rewind(now);
     }
@@ -176,13 +213,16 @@ export class Player extends EventTarget {
     }
     let horizon = now + LOOKAHEAD * this.rate;
     if (this.loop) horizon = Math.min(horizon, this.loop[1]);    // nothing from past the repeat
+    if (this.holdAt != null) horizon = Math.min(horizon, this.holdAt);
     const whenOf = (t) => this._anchorCtx + (t - this._anchorSong) / this.rate;
     while (this._next < this.notes.length && this.notes[this._next].start < horizon) {
       const note = this.notes[this._next++];
       if (!this.hands[note.hand]) continue;
       // As long as it sounded, pedal included, and as loud as it was played.
       const length = (note.end + (note.ring || 0) - note.start) / this.rate;
-      this._voice(note.midi, Math.max(whenOf(note.start), this._ctx.currentTime), length, (note.velocity || 80) / 80);
+      const voice = this._piano.play(note.midi, Math.max(whenOf(note.start), this._ctx.currentTime), length,
+        (note.velocity || 80) / 80);
+      if (voice) voice.song = true;
     }
     while (this._nextBeat < this.beats.length && this.beats[this._nextBeat] < horizon) {
       const index = this._nextBeat++;
@@ -209,61 +249,9 @@ export class Player extends EventTarget {
     osc.onended = () => amp.disconnect();
   }
 
-  // One struck string: bright attack that mellows, long decay, quick damp on release.
-  _voice(midi, when, length, strength = 1) {
-    if (this._voices.size >= MAX_VOICES) return;
-    const ctx = this._ctx;
-    const freq = 440 * Math.pow(2, (midi - 69) / 12);
-    const loud = 0.16 * Math.pow(2, (60 - midi) / 48) * Math.pow(strength, 1.4);    // tame the treble a little
-    const ring = Math.min(Math.max(2.6 - (midi - 36) * 0.028, 0.5), 3.2);
-    const stop = when + Math.max(length, 0.06);
-
-    const amp = ctx.createGain();
-    amp.gain.setValueAtTime(0, when);
-    amp.gain.linearRampToValueAtTime(loud, when + 0.006);
-    amp.gain.exponentialRampToValueAtTime(loud * 0.42, when + 0.22);
-    amp.gain.setTargetAtTime(0.0001, when + 0.22, ring);
-    amp.gain.cancelScheduledValues(stop);
-    amp.gain.setTargetAtTime(0.0001, stop, 0.07);
-
-    const tone = ctx.createBiquadFilter();
-    tone.type = "lowpass";
-    tone.Q.value = 0.6;
-    tone.frequency.setValueAtTime(Math.min(freq * 7, 14000), when);
-    tone.frequency.exponentialRampToValueAtTime(Math.min(freq * 2.6, 9000), when + 0.4);
-
-    const parts = [["triangle", 1, 1], ["sine", 2, 0.34], ["sine", 3.01, 0.12]];
-    const oscillators = parts.map(([type, multiple, gain]) => {
-      const osc = ctx.createOscillator();
-      osc.type = type;
-      osc.frequency.value = freq * multiple;
-      const g = ctx.createGain();
-      g.gain.value = gain;
-      osc.connect(g).connect(tone);
-      osc.start(when);
-      osc.stop(stop + 0.5);
-      return osc;
-    });
-    tone.connect(amp).connect(this._master);
-
-    const voice = { amp, oscillators };
-    this._voices.add(voice);
-    oscillators[0].onended = () => {
-      this._voices.delete(voice);
-      amp.disconnect();
-    };
-  }
-
+  // The song falls silent; keys struck by hand (see strike) sound on.
   _silence() {
-    if (!this._ctx) return;
-    const now = this._ctx.currentTime;
-    for (const voice of this._voices) {
-      voice.amp.gain.cancelScheduledValues(now);
-      voice.amp.gain.setTargetAtTime(0.0001, now, 0.015);
-      for (const osc of voice.oscillators) {
-        try { osc.stop(now + 0.1); } catch { /* already stopped */ }
-      }
-    }
-    this._voices.clear();
+    if (!this._piano) return;
+    for (const voice of this._piano.voices) if (voice.song) voice.stop();
   }
 }
