@@ -314,15 +314,16 @@ export class SheetView {
 
   /** Where a moment is on the page: { index, part, x }, the bar, how much of it is over, and how far along the line; null before the first bar. */
   place(time) {
-    const [index, fraction] = this._barAt(time);
+    let [index, part] = this._barAt(time);
+    if (this.bars.length && index >= this.bars.length) [index, part] = [this.bars.length - 1, 1];      // the last notes ring on after the last bar
     const bar = this.bars[index];
     if (!bar) return null;
-    const rel = fraction * this.barLength;
+    const rel = part * this.barLength;
     const a = bar.anchors;
     let k = 0;
     while (k < a.length - 2 && a[k + 1][0] <= rel) k++;
     const span = a[k + 1][0] - a[k][0];
-    return { index, part: fraction, x: a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0) };
+    return { index, part, x: a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0) };
   }
 
   /** Move the playhead to a time; scrolls the page along while playing. */

@@ -132,6 +132,7 @@ function putAway() {
   panes = [];
   shown = [];
   followed = "";
+  byHand = false;
   showNumber();
 }
 
@@ -325,6 +326,7 @@ function turn(step) {
 function goTo(page) {
   if (page < 0 || page >= pages.length || !shown.length) return;
   anchor = pages[page].first;
+  byHand = true;
   show(spreadOf(page, plan.columns), BY_HAND);
 }
 
@@ -332,29 +334,38 @@ function goTo(page) {
 // Playing along
 // ============================================================
 let followed = "";                                  // the last view that playing asked for
+let byHand = false;                                 // whether what is shown was turned to by hand
+let jumped = false;                                 // whether the playhead has gone somewhere else
 let headsOf = new Map();                            // note id -> the heads it is written with
 const lit = new Map();                              // the same, of the notes that sound
 
+const barAt = (time) => { const place = score.place(time); return place ? place.index : 0; };
+
 function viewNow() {
-  const place = score.place(player.time);
-  const until = player.loop ? score.place(player.loop[1] - 0.01) : null;
-  return viewAt(pages, { bar: place ? place.index : 0, part: place ? place.part : 0 },
-    { columns: plan.columns, until: until ? until.index : Infinity });
+  const place = score.place(player.time) || { index: 0, part: 0 }, { loop } = player;
+  return viewAt(pages, { bar: place.index, part: place.part },
+    { columns: plan.columns, loop: loop && [barAt(loop[0] + 0.01), barAt(loop[1] - 0.01)] });
 }
+
+// A jump, or a repeat going back: whatever was turned by hand before no longer matters.
+player.addEventListener("seek", () => { jumped = true; followed = ""; byHand = false; });
 
 on("frame", (time) => {
   if (!dialog.open || !pages.length) return;
   const place = score.place(time);
   point(place);
   light(player.playing || time > player.start ? time : -1);
-  if (!player.playing) return;
+  if (!player.playing && !jumped) return;
+  jumped = false;
   anchor = place ? place.index : 0;
-  const view = viewNow(), key = JSON.stringify(view);
+  const view = player.playing ? viewNow() : spreadOf(pageOf(pages, anchor), plan.columns), key = JSON.stringify(view);
   if (key === followed) return;
   followed = key;
   // Whoever was quicker and has turned the page already keeps it.
   const ahead = spreadOf(Math.max(...view.map((v) => v.over ?? v.page)), plan.columns);
-  if (JSON.stringify(shown) !== JSON.stringify(ahead)) show(view, BY_ITSELF);
+  if (byHand && JSON.stringify(shown) === JSON.stringify(ahead)) return;
+  byHand = false;
+  show(view, BY_ITSELF);
 });
 
 /** Put the playhead and the shading of the bar where they belong. */
@@ -397,7 +408,7 @@ function light(time) {
 
 function togglePlay() {
   // It plays what is being looked at: if the playhead is on another page, it comes here.
-  const place = score.place(player.time), page = pageOf(pages, place ? place.index : 0);
+  const page = pageOf(pages, barAt(player.time));
   if (!player.playing && shown.length && !shown.some((v) => v.page === page)) {
     const { first } = pages[Math.min(...shown.map((v) => v.page))];
     player.seek(first ? score.measureTimes[first] : player.start);

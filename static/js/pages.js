@@ -135,6 +135,15 @@ export function spreadOf(page, columns) {
   return Array.from({ length: columns }, (_, i) => ({ page: left + i, over: null }));
 }
 
+/** Whether a bar can be seen in a view. */
+function shows(pages, view, bar) {
+  return view.some(({ page, over }) => {
+    if (over === null) return pageOf(pages, bar) === page;
+    const own = pages[page], next = pages[over].systems;
+    return bar >= own.systems[own.systems.length - 1].first && bar <= next[foldOf(own, pages[over]).shown - 1].last;
+  });
+}
+
 /** On a page of one system: the part of its last bar after which the page is turned. */
 const LATE = 0.7;
 
@@ -156,13 +165,22 @@ const LATE = 0.7;
  * give up before its end: it is turned within its last bar, when that has been
  * read but not quite played.
  *
+ * A passage that is repeated is shown as a whole if that is possible, even
+ * across a turn. Then nothing moves at all, however often it comes round.
+ *
  * @param at       { bar, part }: the bar being played, and how much of it has been
  * @param columns  how many pages are next to each other
- * @param until    the last bar that is played before a repeat goes back
+ * @param loop     [first, last]: the bars that are being repeated, or null
  */
-export function viewAt(pages, { bar, part = 0 }, { columns = 1, until = Infinity } = {}) {
+export function viewAt(pages, { bar, part = 0 }, { columns = 1, loop = null } = {}) {
   const page = pageOf(pages, bar), own = pages[page];
-  const next = page + 1 < pages.length && until > own.last ? page + 1 : null;
+  if (loop && bar >= loop[0] && bar <= loop[1]) {
+    const still = [spreadOf(pageOf(pages, loop[0]), columns), viewAt(pages, { bar: loop[0] }, { columns })]
+      .find((view) => loop.every((end) => shows(pages, view, end)));
+    if (still) return still;
+  }
+  // There is nothing to look ahead to after the last page, nor where a repeat goes back.
+  const next = page + 1 < pages.length && !(loop && bar <= loop[1] && loop[1] <= own.last) ? page + 1 : null;
   if (next === null) return spreadOf(page, columns);
   if (columns > 1) {
     const view = spreadOf(page, columns);

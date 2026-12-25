@@ -115,13 +115,24 @@ test("of two pages the left one turns while the right one is played", () => {
   assert.deepEqual(at(24), [2, 3]);
   assert.deepEqual(at(36), [4, 3]);
   assert.deepEqual(at(50), [4, 5], "the last page has an empty one next to it");
-  assert.deepEqual(at(20, { until: 21 }), [0, 1], "a repeat goes back, so both stay");
+  assert.deepEqual(at(20, { loop: [14, 21] }), [0, 1], "a repeat goes back, so both stay");
 });
 
-test("a repeat keeps the page it goes back to", () => {
-  const pages = pagesOf(lines(...Array(9).fill(200)), { height: 650, gap: 10 });
-  assert.deepEqual(viewAt(pages, { bar: 9 }, { until: 9 }), [{ page: 0, over: null }]);
-  assert.deepEqual(viewAt(pages, { bar: 9 }, { until: 13 }), [{ page: 0, over: 1 }], "it goes on into the next page");
+test("a passage that is repeated stands still if there is a view that has all of it", () => {
+  const pages = pagesOf(lines(...Array(9).fill(200)), { height: 650, gap: 10 });         // three systems of four bars a page
+  const during = (loop, options = {}) => {
+    const views = [];
+    for (let bar = loop[0]; bar <= loop[1]; bar++) views.push(JSON.stringify(viewAt(pages, { bar, part: 0.9 }, { loop, ...options })));
+    return [...new Set(views)].map((view) => JSON.parse(view));
+  };
+  assert.deepEqual(during([1, 11]), [[{ page: 0, over: null }]], "all on one page, its last system too");
+  assert.deepEqual(during([9, 14]), [[{ page: 0, over: 1 }]], "across a turn, the page stays turned by half");
+  assert.deepEqual(during([2, 13]).length, 3, "too long for that: it is turned as usual");
+  assert.deepEqual(during([2, 20], { columns: 2 }), [[{ page: 0, over: null }, { page: 1, over: null }]]);
+  assert.deepEqual(during([14, 30], { columns: 2 }), [[{ page: 2, over: null }, { page: 1, over: null }]], "the third page on the left, the second on the right");
+  // Before the passage has been reached, and after it, pages turn as always.
+  assert.deepEqual(viewAt(pages, { bar: 9 }, { loop: [13, 15] }), [{ page: 0, over: 1 }]);
+  assert.deepEqual(viewAt(pages, { bar: 21 }, { loop: [2, 5] }), [{ page: 1, over: 2 }]);
 });
 
 test("by hand, pages turn in pairs when there are two", () => {
