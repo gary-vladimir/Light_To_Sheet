@@ -30,6 +30,17 @@ export function barAt(starts, time) {
 }
 
 /**
+ * The bars [first, last], counted from 0, of a passage [from, to] in seconds that was
+ * chosen when the bar lines may have been elsewhere: those that lie in it by half, or
+ * nearly so, or else the one that it lies in. starts is what barStarts says.
+ */
+export function barsIn(starts, [from, to]) {
+  const inside = starts.slice(1).map((end, bar) => (Math.min(end, to) - Math.max(starts[bar], from)) / (end - starts[bar]) > 0.45);
+  const only = barAt(starts, (from + to) / 2);
+  return inside.includes(true) ? [inside.indexOf(true), inside.lastIndexOf(true)] : [only, only];
+}
+
+/**
  * Where bars that are repeated lie on the paper: one piece for each line of the
  * score, { line, x, y, w, h, begins, ends }. first and last are counted from 0;
  * bars are those of a SheetView, and the pieces are in the same units.

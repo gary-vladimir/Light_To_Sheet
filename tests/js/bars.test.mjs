@@ -1,7 +1,7 @@
 // Where bars begin and end in seconds, when the notes on the bar lines are struck early.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { barAt, barSpan, barStarts, countBars, loopPieces } from "../../static/js/bars.js";
+import { barAt, barsIn, barSpan, barStarts, countBars, loopPieces } from "../../static/js/bars.js";
 
 const note = (id, start, end = start + 0.4) => ({ id, midi: 60 + id, start, end, hand: "R" });
 /** Three bars of two seconds. noteheads: [note, bar, staff, tick, midi, tied]. */
@@ -29,6 +29,21 @@ test("repeating bars plays all of their notes and none of the next bar", () => {
 
 test("a time belongs to the bar that has been struck up", () => {
   assert.deepEqual([0, 0.99, 2.9, 2.94, 3, 4.98, 5, 7.5].map((t) => barAt(barStarts(song), t)), [0, 0, 0, 1, 1, 1, 2, 2]);
+});
+
+test("a passage is found again when its bars have other numbers", () => {
+  // Beats of half a second, in bars of so many of them; the first bar line may come some beats late.
+  const lines = (beats, late = 0) => Array.from({ length: 40 }, (_, bar) => (late + bar * beats) / 2);
+  const passage = [lines(4)[8] - 0.04, lines(4)[12] - 0.02];              // bars 8 to 11 of a song in 4/4, struck a little early
+  assert.deepEqual(barsIn(lines(4), passage), [8, 11]);
+  assert.deepEqual(barsIn(lines(2), passage), [16, 23], "twice the tempo");
+  assert.deepEqual(barsIn(lines(8), passage), [4, 5], "half of it");
+  assert.deepEqual(barsIn(lines(4, 1), passage), [8, 11], "the bar lines a beat later");
+  assert.deepEqual(barsIn(lines(3), passage), [11, 15], "in 3/4: from the bar line that is nearest to that nearest to its end");
+  // Bars 7 to 10: at half the tempo they begin and end in the middle of a bar, and nothing of them is left out.
+  assert.deepEqual(barsIn(lines(8), [lines(4)[7], lines(4)[11]]), [3, 5]);
+  assert.deepEqual(barsIn(lines(16), [lines(4)[9], lines(4)[10]]), [2, 2], "less than half a bar is the bar it lies in");
+  assert.deepEqual(barsIn(lines(4), [60, 90]), [30, 38], "to the end of the song, after the last line");
 });
 
 test("repeated bars lie on the paper in one piece for each line", () => {
