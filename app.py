@@ -1057,7 +1057,6 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
 @api
 @in_turn
 def api_job(user, job_id: str):
-    job_id = valid_id(job_id)
     store = storage.get_store()
     job = store.get(user["uid"], job_id)
     if not job:
@@ -1150,7 +1149,6 @@ def _update(user, job_id: str, body: dict):
 @api
 @in_turn
 def api_job_delete(user, job_id: str):
-    job_id = valid_id(job_id)
     if not storage.get_store().delete(user["uid"], job_id):
         return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
     return jsonify({"ok": True})
