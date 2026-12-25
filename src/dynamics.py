@@ -16,6 +16,7 @@ marks say how its parts compare, not how loud the room was.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -157,17 +158,21 @@ def _pedal(notes: list[Struck], harmonies: list[int], n_measures: int, measure_t
     It is down where the strings go on sounding although their keys were let
     go, until the harmony ends or the same string is struck again. It goes
     down, and is changed within a bar, with a note of the left hand: that is
-    the one it carries, and the one a reader looks at.
+    the one it carries, and the one a reader looks at. A bar in which nothing
+    is struck has no change of its own, since that would end what still sounds.
     """
+    end = n_measures * measure_ticks
     bass = sorted({n.on for n in notes if n.left})
     strikes: dict[int, list[int]] = {}
     for n in sorted(notes, key=lambda n: n.on):
         strikes.setdefault(n.pitch % 12, []).append(n.on)
 
-    edges = sorted({bar * measure_ticks for bar in range(n_measures + 1)} | (set(harmonies) & set(bass)))
+    edges = sorted({bar * measure_ticks for bar in range(n_measures)} | (set(harmonies) & set(bass)))
+    edges = [a for a, b in zip(edges, edges[1:] + [end]) if any(a <= n.on < b for n in notes)] + [end]
     spans = list(zip(edges, edges[1:]))
     down: list[bool] = []
     for a, b in spans:
+        b = min(b, _next_bar(a, measure_ticks))         # the silence of a bar without notes tells nothing
         gap = filled = 0.0
         for n in notes:
             if a <= n.on < b:
@@ -191,9 +196,17 @@ def _pedal(notes: list[Struck], harmonies: list[int], n_measures: int, measure_t
         while run and not any(run[0][0] <= on < run[0][1] for on in bass):
             run = run[1:]
         if run:
-            first = next(on for on in bass if on >= run[0][0])
-            found += [(first, run[0][1])] + run[1:]
+            run[0] = (next(on for on in bass if on >= run[0][0]), run[0][1])
+        for a, b in run:
+            # In the bars without notes behind it, it is down as long as there is something to hear.
+            last = max(n.sound for n in notes if a <= n.on < b)
+            found.append((a, min(b, _next_bar(max(a, math.ceil(last) - 1), measure_ticks))))
     return found
+
+
+def _next_bar(tick: int, measure_ticks: int) -> int:
+    """Where the bar ends that this tick is in."""
+    return (tick // measure_ticks + 1) * measure_ticks
 
 
 def _runs(states: list[bool]) -> list[tuple[int, int]]:
