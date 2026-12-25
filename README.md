@@ -27,7 +27,8 @@ Before transcribing, the web app shows the video with the keys it found drawn
 over it. Usually that's a glance and a click. When a video is cropped, tilted,
 or shows only a few octaves, drag the edges onto the keyboard (**Snap to keys**
 does the last millimetre), straighten the picture, name the first key, and pick
-the part of the video to use.
+the part of the video to use. While the video is being read, the page says how far
+it has got (0:12 of 0:36).
 
 In the web app the result opens in a studio: the piano roll and the score, side
 by side or one of them alone (<kbd>V</kbd>), with one playhead through both and a
