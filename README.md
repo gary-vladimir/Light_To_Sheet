@@ -69,7 +69,7 @@ built-in piano. On a phone, one of them fills the screen.
 
 When you come back, the page and your list of songs open at once, even while the
 server is still waking up or you are offline. It can be installed as an app. The
-**?** in the studio says in four sentences what can be done there, and lists the keys.
+**?** in the studio says in a few sentences what can be done there, and lists the keys.
 
 No video to hand? **Try it with a sample** on the start page runs a short
 bundled video through the whole pipeline.
@@ -164,8 +164,8 @@ video ─► survey ─► roll ─► notes ─► listen ─► hands ─► r
 ```
 
 Looking at a 2-minute 360p video takes about 3 seconds; a 5½-minute 1080p60
-one about 20. The music half takes a few hundredths of a second, which is why
-its settings can be changed live.
+one about 20. The music half takes a fraction of a second, which is why its
+settings can be changed live.
 
 ### 1. Survey — `src/survey.py`, `src/keyboard.py`
 
@@ -235,7 +235,7 @@ their blocks; each note keeps the colour it was drawn in.
 
 What is on screen says which key and when, exactly. The sound track adds what
 can't be seen: which **octave** a cut-off keyboard is in (the detected notes are
-compared with the spectrum, an octave up and down), how long the **pedal** keeps
+compared with the spectrum, octave by octave), how long the **pedal** keeps
 a note ringing after its key is released, and how **loud** each note is. In many
 videos the sound comes a little after the picture, so how much is measured first.
 No sound track, no problem: then this step is skipped.
@@ -323,13 +323,19 @@ All endpoints except `/api/config` and `/api/ready` need `Authorization: Bearer 
 | `POST /api/inspect` | Body `{upload_id \| youtube_url}`. Finds the keyboard without transcribing; the last event of the stream has the `inspection`: size, duration, and `found.alignment` (`null` when no keyboard was recognised). The video stays on the server for the calls below. Takes `work_id` and `after` as well, see `/api/process`. |
 | `GET /api/uploads/<id>/frame?t=S` | A picture from the video; `?plate=1` for the scene without the notes. |
 | `POST /api/uploads/<id>/detect` | Body `{tilt}`: look for the keyboard again with the picture turned. |
-| `DELETE /api/uploads/<id>` | Forget the video, and stop what is being done with it. |
-| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Two videos are read at a time; while others come first, `waiting` says how many (`ahead`). With a `work_id` (a UUID of your choice, which becomes the song's id) the same request can be sent again after the connection broke, with `after`: how many events you have had. |
+| `DELETE /api/uploads/<id>` | Forget the video, and stop what is being done with it. If its song was finished just before, that stays, and the answer is `{ok: false, job_id}`. |
+| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `started`, `progress` events while working, then one `done` (with the finished job) or `error`. Two videos are read at a time; while others come first, `waiting` says how many (`ahead`). With a `work_id` (a UUID of your choice, which becomes the song's id) the same request can be sent again after the connection broke, with `after`: how many events you have had. (`ping` is none, it only keeps the connection open.) |
 | `GET /api/jobs` | Your songs, newest first. |
 | `GET /api/jobs/<id>` | One song with its full transcription. |
 | `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, with or without chord names, fingering and dynamics, and/or correct notes. `settings` and `edits` each replace what was there. `edits` is `{deleted: [ids], hands: {id: "L" \| "R"}, changed: {id: {midi?, start?, end?}}, added: [{id, midi, start, end, hand}], dismissed: [positions in maybe], kept: [ids]}`, every part optional. Ids are positions in `detected`; added notes count from 1,000,000. Times are seconds of the video, pitches as detected (before transposition). Send `edits_version` (from the song as opened) with `edits`: if the corrections have changed since, on another device say, nothing is stored and the answer is 409 `changed_elsewhere` with the song as `job`. `edits_sent` holds corrections that were sent just before and are not yet answered. 429 `busy` when two requests already wait for this song. 400 `validation` says that a correction or setting makes no sense, 409 `no_score` that the song is from before the app wrote scores. |
 | `DELETE /api/jobs/<id>` | Delete a song. |
 | `GET /api/jobs/<id>/files/<name>` | One of the files above (`?download=1` to save it under the song's name). |
+
+What goes wrong is answered as `{error_type, error}`, the second in words for
+people. Whoever sends videos should know three of them: 400 `upload_gone` (the
+video isn't on the server any more, send it again), 429 `rate_limited` (one video per
+person every 15 seconds; `wait` says how many are left) and 503 `busy` (several
+large videos are being read, there is no room for another one just now).
 
 Songs are stored in Firestore + Cloud Storage when `GCS_BUCKET` is set, and on
 local disk otherwise (`src/storage.py`). While the cloud can't be reached, the
@@ -348,7 +354,7 @@ src/
   keyboard.py           Find the keyboard, name the keys
   inspection.py         A first look, for checking the keyboard by hand
   roll.py               Stitch the video into a piano roll
-  lanes.py              Line the lanes up with the keys
+  lanes.py              Line the lanes up with the blocks
   edges.py              Tell falling blocks from smoke, glow and titles
   notes.py              Read notes off the roll
   listen.py             Octave, pedal and loudness from the sound
@@ -369,7 +375,7 @@ src/
   turns.py              Two videos at a time, in the order in which they came
   patience.py           Connections that have gone dead
   later.py, headstart.py  Load the slow libraries when they are needed
-  page.py               The page with its settings, versions and headers
+  page.py               The page with its settings and its version
   errors.py             What can go wrong, in plain words
   video_downloader.py   YouTube (proxy in production, yt-dlp locally)
 static/, templates/     Frontend: plain ES modules, no build step
@@ -378,8 +384,9 @@ start.sh, Dockerfile    The container for Cloud Run
 edge/                   Optional: serve the page from Cloudflare while the server sleeps
 tests/                  Synthetic videos with ground truth, and the tests that use them
 tests/js, tests/browser  Tests of the page
-tools/benchmark.py      Check the engine on real songs
+tools/benchmark.py      Check the engine on real songs (with truth.py and blocks.py)
 tools/make_sample.py    Renders the sample video
+tools/make_icons.py     Draws the app's icons
 ```
 
 ## Limits worth knowing
@@ -403,12 +410,13 @@ tools/make_sample.py    Renders the sample video
   most of it right, not all: **Correct notes** moves the rest.
 - The fingering suits an average hand that plays legato. It is a proposal, not the
   only way.
-- Smoke and glow rarely hide a note any more, but smoke that is nearly opaque
-  still does, and so does a very strong glow around the blocks. The app asks
-  about the places it isn't sure of. Blocks that are only an outline aren't
-  read at all.
+- Smoke that is nearly opaque hides notes, and so does a very strong glow
+  around the blocks. The app asks about the places it isn't sure of. Blocks
+  that are only an outline aren't read at all.
 - Videos compressed to mush (far below YouTube's 360p) lose notes. 720p is
   the sweet spot; more than that only costs time.
+- At most 30 minutes are read at once; of a longer video, choose a part. In the
+  web app a video may have 500 MB.
 
 ## Deployment
 
