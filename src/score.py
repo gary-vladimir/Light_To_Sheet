@@ -53,8 +53,14 @@ class Segment:
     tie_in: bool = False                    # every pitch continues from the symbol before
     tied_out: tuple[int, ...] = ()          # the pitches that continue into the next symbol
     tuplet: str = ""                        # "start" | "stop" | ""
+    bracket: bool = False                   # on the first note of a triplet no beam holds together
     beams: tuple[str, ...] = ()             # one entry per beam level
     full_bar_rest: bool = False
+    covered: bool = False                   # a rest while the staff's other voice sounds
+    hidden: bool = False                    # a rest no reader needs: left blank
+    #: Where a rest stands beside another voice: steps (line, space, line, …)
+    #: above the middle line. None = the usual place.
+    line: int | None = None
     rolled: bool = False                    # an arpeggio sign: spread from the bottom up
     fermata: bool = False
     fingers: tuple[int, ...] = ()           # the finger printed at each pitch, 0 for none
@@ -86,6 +92,13 @@ class Measure:
 
     def voices(self, staff: int) -> list[list[Segment]]:
         return [self.staves[staff]] + ([self.held[staff]] if self.held[staff] else [])
+
+    def moving_on_top(self, staff: int) -> bool | None:
+        """Is the moving line the upper one of two voices? None when a voice has the staff to itself."""
+        moving, held = ([p for seg in voice[staff] for p in seg.pitches] for voice in (self.staves, self.held))
+        if not moving or not held:
+            return None
+        return sum(moving) / len(moving) >= sum(held) / len(held)
 
 
 @dataclass
@@ -297,24 +310,32 @@ def _separate(
 
 
 def _voice(quantised: list[_Quantised], beat_ticks: int, measure_ticks: int,
-           triplets: set[int] = frozenset()) -> list[_Chord]:
-    """One hand as a line of ``(start, end, pitches, ids, held)`` chords, in tick order."""
+           triplets: set[int] = frozenset(), beside: list[_Chord] = ()) -> list[_Chord]:
+    """One hand as a line of ``(start, end, pitches, ids, held)`` chords, in tick order.
+
+    ``beside`` are the chords the same hand holds meanwhile. Where it strikes
+    one, this line ends as well, unless its key stays down.
+    """
     chords: dict[int, list[_Quantised]] = {}
     for q in quantised:
         chords.setdefault(q.on, []).append(q)
     starts = sorted(chords)
+    strikes = [chord[0] for chord in beside]
     line: list[_Chord] = []
     for i, start in enumerate(starts):
         members = chords[start]
         end = max(q.off for q in members)
-        if i + 1 < len(starts):
-            nxt = starts[i + 1]
+        nxt = starts[i + 1] if i + 1 < len(starts) else None
+        strike = next((s for s in strikes if s > start), None)
+        if strike is not None and end <= strike and (nxt is None or strike < nxt):
+            nxt = strike
+        if nxt is not None:
             if end > nxt:
                 end = nxt                       # the hand moves on
             elif nxt - end < beat_ticks:
                 end = nxt                       # close small gaps: read as legato
         # The pedal holds what the fingers have let go.
-        limit = starts[i + 1] if i + 1 < len(starts) else (start // measure_ticks + 1) * measure_ticks
+        limit = nxt if nxt is not None else (start // measure_ticks + 1) * measure_ticks
         limit = min(limit, (end // measure_ticks + 1) * measure_ticks)
         sound = max(q.sound for q in members)
         if end < limit:
@@ -437,6 +458,76 @@ def _values(
     return out
 
 
+def _rest_values(
+    pos: int, ticks: int, measure_ticks: int, beat_ticks: int, compound: bool, triplet_beat,
+) -> list[tuple[int, str, int, bool]]:
+    """Cut a silence inside one bar into rests (the same tuples as :func:`_values`).
+
+    A note may run across the beat, a rest shows it: it completes a beat that
+    has begun, then stands for whole ones, two at a time only where they are
+    half of the bar. In simple time none is dotted but the one that opens a
+    beat.
+    """
+    out: list[tuple[int, str, int, bool]] = []
+    end = pos + ticks
+    halves = measure_ticks == 4 * beat_ticks
+    while pos < end:
+        beat, offset = divmod(pos, beat_ticks)
+        within = min(end - pos, beat_ticks - offset)
+        if within == beat_ticks:
+            if halves and beat % 2 == 0 and end - pos >= 2 * beat_ticks:
+                take = (2 * beat_ticks, "half", int(compound), False)
+            else:
+                take = (beat_ticks, "quarter", int(compound), False)
+        elif compound:
+            if within >= 12 and offset == 0:
+                take = (12, "quarter", 0, False)
+            elif within >= EIGHTH and offset % EIGHTH == 0:
+                take = (EIGHTH, "eighth", 0, False)
+            else:
+                take = (3, "16th", 0, False)
+        elif triplet_beat(beat) and within % 4 == 0 and offset % 4 == 0:
+            take = (8, "quarter", 0, True) if within == 8 else (4, "eighth", 0, True)
+        elif within == 9 and offset == 0:
+            take = (9, "eighth", 1, False)
+        elif within >= EIGHTH and offset % EIGHTH == 0:
+            take = (EIGHTH, "eighth", 0, False)
+        else:
+            take = (min(3, within), "16th", 0, False)
+        out.append(take)
+        pos += take[0]
+    return out
+
+
+def _rests(
+    start: int, end: int, held: list[tuple[int, int]], measure_ticks: int, beat_ticks: int, compound: bool, triplet_beat,
+) -> list[Segment]:
+    """The rests of one voice for a silence inside a bar, in ticks from the bar's start.
+
+    ``held`` says when the other voice on the staff sounds. While it does, a
+    reader misses nothing in the whole beats before this voice comes in or
+    after it has ended, nor in those the other voice takes over with a chord
+    of its own: such rests are left blank, as publishers do. What is written
+    is the rest that completes a beat, and the one between two notes.
+    """
+    if start == 0 and end == measure_ticks and not held:
+        return [Segment(start=0, ticks=measure_ticks, kind="whole", full_bar_rest=True)]
+    # Where the other voice begins or stops, a new rest begins.
+    cuts = sorted({start, end} | {t for span in held for t in span if start < t < end
+                                  and not (t % beat_ticks and triplet_beat(t // beat_ticks))})
+    out: list[Segment] = []
+    for a, b in zip(cuts, cuts[1:]):
+        beside = next((span for span in held if span[0] <= a and b <= span[1]), None)
+        blank = beside is not None and (start == 0 or end == measure_ticks or beside[0] == a)
+        pos = a
+        for ticks, kind, dots, triplet in _rest_values(a, b - a, measure_ticks, beat_ticks, compound, triplet_beat):
+            whole = pos % beat_ticks == 0 and ticks % beat_ticks == 0
+            out.append(Segment(start=pos, ticks=ticks, kind=kind, dots=dots, triplet=triplet,
+                               covered=beside is not None, hidden=blank and whole))
+            pos += ticks
+    return out
+
+
 def _beam(segments: list[Segment], beat_ticks: int, measure_ticks: int) -> None:
     """Join eighths and sixteenths with beams: by the beat, and plain eighths by the half bar."""
     def levels(seg: Segment) -> int:
@@ -493,15 +584,25 @@ def _beam(segments: list[Segment], beat_ticks: int, measure_ticks: int) -> None:
 
 def _engrave_staff(
     line: list[_Chord], n_measures: int, measure_ticks: int,
-    beat_ticks: int, compound: bool, triplets: set[int],
+    beat_ticks: int, compound: bool, triplets: set[int], beside: list[_Chord] | None = None,
 ) -> list[list[Segment]]:
-    """Lay one hand's chords out bar by bar, with rests and ties."""
+    """Lay one hand's chords out bar by bar, with rests and ties.
+
+    ``beside`` is the other voice on the same staff, which decides what rests
+    are needed.
+    """
     bars: list[list[Segment]] = [[] for _ in range(n_measures)]
     beats_per_bar = measure_ticks // beat_ticks
     previous: list[Segment | None] = [None]         # the symbol written last
 
-    def place(start: int, end: int, pitches: tuple[int, ...] = (), ids: tuple[int, ...] = (),
-              held: bool = False) -> None:
+    def silence(start: int, end: int) -> None:
+        for bar in range(start // measure_ticks, min((end - 1) // measure_ticks + 1, n_measures)):
+            zero = bar * measure_ticks
+            held = [(a - zero, b - zero) for a, b, *_ in beside or [] if a < zero + measure_ticks and b > zero]
+            bars[bar] += _rests(max(start - zero, 0), min(end - zero, measure_ticks), held, measure_ticks, beat_ticks,
+                                compound, lambda beat, bar=bar: (bar * beats_per_bar + beat) in triplets)
+
+    def place(start: int, end: int, pitches: tuple[int, ...], ids: tuple[int, ...], held: bool) -> None:
         cursor = start
         struck = not held                           # is the next symbol a fresh attack?
         while cursor < end:
@@ -514,18 +615,12 @@ def _engrave_staff(
             def is_triplet(beat: int, bar: int = bar) -> bool:
                 return (bar * beats_per_bar + beat) in triplets
 
-            if not pitches and cursor == bar_start and piece_end == bar_start + measure_ticks:
-                seg = Segment(start=0, ticks=measure_ticks, kind="whole", full_bar_rest=True)
-                bars[bar].append(seg)
-                previous[0] = seg
-                cursor = piece_end
-                continue
             pos = cursor - bar_start
             for ticks, kind, dots, triplet in _values(pos, piece_end - cursor, measure_ticks,
                                                       beat_ticks, compound, is_triplet):
                 seg = Segment(start=pos, ticks=ticks, pitches=pitches, ids=ids, kind=kind, dots=dots,
                               triplet=triplet)
-                if pitches and not struck:
+                if not struck:
                     # Carried over from the symbol before: tie every pitch
                     # that is still sounding.
                     seg.tie_in = True
@@ -541,15 +636,15 @@ def _engrave_staff(
     cursor = 0
     for start, end, pitches, ids, held in line:
         if start > cursor:
-            place(cursor, start)
+            silence(cursor, start)
         place(start, end, pitches, ids, held)
         cursor = max(cursor, end)
-    total = n_measures * measure_ticks
-    if cursor < total:
-        place(cursor, total)
+    if cursor < n_measures * measure_ticks:
+        silence(cursor, n_measures * measure_ticks)
 
     for segments in bars:
-        # Triplet brackets, one per beat.
+        _beam(segments, beat_ticks, measure_ticks)
+        # Triplets, one per beat.
         by_beat: dict[int, list[Segment]] = {}
         for seg in segments:
             if seg.triplet:
@@ -558,7 +653,7 @@ def _engrave_staff(
             if len(group) >= 2:
                 group[0].tuplet = "start"
                 group[-1].tuplet = "stop"
-        _beam(segments, beat_ticks, measure_ticks)
+                group[0].bracket = not all(seg.beams for seg in group)
     return bars
 
 
@@ -650,6 +745,47 @@ def _choose_octaves(bars: list[list[Segment]], clefs: list[str], staff: int) -> 
     return out
 
 
+#: The middle line of the staff in each clef (B4, D3), in steps of the scale.
+MIDDLE_LINE = {"G": 7 * 4 + 6, "F": 7 * 3 + 1}
+#: How far each rest reaches above and below the line it stands on, in steps.
+_REST_REACH = {"half": (1, 0), "quarter": (3, 3), "eighth": (2, 2), "16th": (2, 4)}
+
+
+def _place_rests(measure: Measure) -> None:
+    """Move the rests of two voices on a staff apart.
+
+    The upper voice's rests go into the upper half of the staff, the lower
+    one's into the lower half, and from there outwards by whole spaces, no
+    farther than it takes to keep clear of the other voice's notes. A rest
+    where the other voice is silent stands for both and stays in the middle.
+    """
+    for staff in (TREBLE, BASS):
+        on_top = measure.moving_on_top(staff)
+        if on_top is None:
+            continue
+        away = 1 if on_top else -1
+        zero = MIDDLE_LINE[measure.clefs[staff]] + 7 * measure.octaves[staff]
+
+        def height(midi: int) -> int:
+            """How far a notehead lies from the middle line, counted towards this voice's side."""
+            step, _, octave = measure.key.spell(midi)
+            return away * (7 * octave + "CDEFGAB".index(step) - zero)
+
+        for rest in measure.staves[staff]:
+            if not rest.is_rest or not rest.covered or rest.hidden:
+                continue
+            up, down = _REST_REACH[rest.kind]
+            inwards = down if on_top else up
+            line = 2
+            for seg in measure.held[staff]:
+                if seg.start <= rest.start < seg.start + seg.ticks:
+                    nearest = max(height(midi) for midi in seg.pitches)
+                    # Right above a notehead there must be some air between the two.
+                    clear = nearest + inwards + 2 if seg.start == rest.start else nearest
+                    line = max(line, clear + clear % 2)
+            rest.line = away * line
+
+
 def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: int,
                  beat_ticks: int) -> list[list[tuple[int, ChordName]]]:
     """Name the harmony over every bar: once, or twice where it changes half-way.
@@ -713,9 +849,9 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
     pauses = {(h - meter.downbeat) * beat_ticks for h in meter.long_holds()}
     for staff, hand in ((TREBLE, "R"), (BASS, "L")):
         moving, kept = _separate([q for q in quantised if q.hand == hand], beat_ticks, measure_ticks)
-        line = _voice(moving, beat_ticks, measure_ticks, triplet_beats[hand])
+        line = _voice(moving, beat_ticks, measure_ticks, triplet_beats[hand], kept)
         layout = (n_measures, measure_ticks, beat_ticks, meter.compound, triplet_beats[hand])
-        staves[staff] = _engrave_staff(line, *layout)
+        staves[staff] = _engrave_staff(line, *layout, beside=kept)
         held[staff] = [[seg for seg in bar if not seg.is_rest] for bar in _engrave_staff(kept, *layout)] \
             if kept else [[] for _ in range(n_measures)]
         for voice in (staves[staff], held[staff]):
@@ -744,6 +880,8 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
                 key=key_of[i], chords=names[i])
         for i in range(n_measures)
     ]
+    for measure in measures:
+        _place_rests(measure)
     bar_positions = meter.downbeat + np.arange(n_measures + 1) * meter.beats_per_bar
     measure_times = [round(float(t), 4) for t in np.asarray(meter.time(bar_positions.astype(float)))]
 

@@ -13,25 +13,44 @@ from datetime import date
 from xml.sax.saxutils import escape
 
 from .harmony import ChordName, Key
-from .score import BASS, DIVISIONS, TREBLE, Score, Segment
+from .score import BASS, DIVISIONS, MIDDLE_LINE, TREBLE, Measure, Score, Segment
 
 _ACCIDENTAL = {1: "sharp", -1: "flat", 0: "natural", 2: "double-sharp", -2: "flat-flat"}
 #: Voice numbers: (moving line, held line) of each staff.
 _VOICE = {TREBLE: (1, 2), BASS: (5, 6)}
 
 
+def _rest_xml(seg: Segment, clef: str) -> str:
+    """What says that a note is a rest, and where on the staff it stands."""
+    if seg.full_bar_rest:
+        return '<rest measure="yes"/>'
+    if seg.line is None:
+        return "<rest/>"
+    # The place is given as the note that would be written there in this clef.
+    octave, step = divmod(MIDDLE_LINE[clef] + seg.line, 7)
+    return (f"<rest><display-step>{'CDEFGAB'[step]}</display-step>"
+            f"<display-octave>{octave}</display-octave></rest>")
+
+
+def _tuplet_xml(seg: Segment) -> str:
+    """The figure over a triplet; under a beam it needs no bracket."""
+    if seg.tuplet == "stop":
+        return '<tuplet type="stop"/>'
+    return f'<tuplet type="start" bracket="{"yes" if seg.bracket else "no"}"/>'
+
+
 def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
-              stem: str = "", hide: bool = False) -> list[str]:
+              clef: str, stem: str = "") -> list[str]:
     """XML for one segment (all pitches of a chord, or one rest).
 
     ``printed`` says which notes of the bar show an accidental; ``stem`` is "up" or "down" where two voices share the
-    staff; ``hide`` leaves a rest off the page (the other voice fills the bar).
+    staff.
     """
     out: list[str] = []
 
     if seg.is_rest:
-        out.append('<note print-object="no">' if hide else "<note>")
-        out.append('<rest measure="yes"/>' if seg.full_bar_rest else "<rest/>")
+        out.append('<note print-object="no">' if seg.hidden else "<note>")
+        out.append(_rest_xml(seg, clef))
         out.append(f"<duration>{seg.ticks}</duration>")
         out.append(f"<voice>{voice}</voice>")
         if not seg.full_bar_rest:
@@ -42,8 +61,7 @@ def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
                            "<normal-notes>2</normal-notes></time-modification>")
         out.append(f"<staff>{staff}</staff>")
         if seg.tuplet:
-            out.append(f'<notations><tuplet type="{seg.tuplet}"'
-                       + (' bracket="yes"' if seg.tuplet == "start" else "") + "/></notations>")
+            out.append("<notations>" + _tuplet_xml(seg) + "</notations>")
         out.append("</note>")
         return out
 
@@ -87,8 +105,7 @@ def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
         if tie_out:
             notations.append('<tied type="start"/>')
         if seg.tuplet and index == 0:
-            notations.append(f'<tuplet type="{seg.tuplet}"'
-                             + (' bracket="yes"' if seg.tuplet == "start" else "") + "/>")
+            notations.append(_tuplet_xml(seg))
         if seg.fermata and index == 0:
             notations.append("<fermata/>")
         if seg.rolled:
@@ -124,15 +141,9 @@ def _accidentals(voices: list[tuple[int, list[Segment]]], key: Key) -> dict:
     return printed
 
 
-def _stems(moving: list[Segment], held: list[Segment]) -> tuple[str, str]:
-    """Stem directions for two voices on a staff: the higher one points up."""
-    def centre(segs: list[Segment]) -> float:
-        pitches = [p for s in segs for p in s.pitches]
-        return sum(pitches) / len(pitches) if pitches else -1.0
-
-    if not held or centre(moving) < 0:
-        return "", ""
-    return ("up", "down") if centre(moving) >= centre(held) else ("down", "up")
+def _stems(measure: Measure, staff: int) -> tuple[str, str]:
+    """Stem directions for the voices on a staff: of two, the higher one points up."""
+    return {None: ("", ""), True: ("up", "down"), False: ("down", "up")}[measure.moving_on_top(staff)]
 
 
 def _harmony_xml(chord: ChordName, tick: int, key: Key) -> str:
@@ -236,30 +247,35 @@ def score_to_musicxml(score: Score) -> str:
         previous = measure
         for staff in (TREBLE, BASS):
             moving, held = measure.staves[staff], measure.held[staff]
-            stems = _stems(moving, held)
+            stems, clef = _stems(measure, staff), measure.clefs[staff]
             printed = _accidentals(list(zip(_VOICE[staff], (moving, held))), key)
             shift = measure.octaves[staff]
             if shift and before[staff] != shift:
                 lines.append(_octave_xml(staff, shift))                 # the line begins with this bar
+            # ... and ends with it. The end is written behind the voice that strikes
+            # last: OSMD takes what it has read last for the last note under the line.
+            ends = shift and following[staff] != shift
+            held_last = bool(held) and held[-1].start > moving[-1].start
             names = list(measure.chords) if staff == TREBLE else []
             for seg in moving:
                 while names and names[0][0] < seg.start + seg.ticks:
                     tick, chord = names.pop(0)
                     lines.append(_harmony_xml(chord, tick - seg.start, key))
-                lines += _note_xml(seg, staff, _VOICE[staff][0], key, printed, stems[0],
-                                   hide=bool(held) and seg.full_bar_rest)
+                lines += _note_xml(seg, staff, _VOICE[staff][0], key, printed, clef, stems[0])
+            if ends and not held_last:
+                lines.append(_octave_xml(staff, shift, stop=True))
             if held:
                 lines.append(f"<backup><duration>{score.measure_ticks}</duration></backup>")
                 cursor = 0
                 for seg in held:
                     if seg.start > cursor:
                         lines.append(_forward_xml(seg.start - cursor, staff))
-                    lines += _note_xml(seg, staff, _VOICE[staff][1], key, printed, stems[1])
+                    lines += _note_xml(seg, staff, _VOICE[staff][1], key, printed, clef, stems[1])
                     cursor = seg.start + seg.ticks
                 if cursor < score.measure_ticks:
                     lines.append(_forward_xml(score.measure_ticks - cursor, staff))
-            if shift and following[staff] != shift:
-                lines.append(_octave_xml(staff, shift, stop=True))      # ... and ends with it
+            if ends and held_last:
+                lines.append(_octave_xml(staff, shift, stop=True))
             if staff == TREBLE:
                 lines.append(f"<backup><duration>{score.measure_ticks}</duration></backup>")
         if measure.number == len(score.measures):

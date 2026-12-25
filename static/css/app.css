@@ -32,6 +32,7 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
+html { color-scheme: dark; }                       /* scroll bars, menus and boxes to tick */
 body {
   margin: 0;
   background: var(--night);
@@ -55,6 +56,8 @@ button { cursor: pointer; }
   position: relative;
 }
 .app[data-scene="studio"] { height: 100vh; height: 100dvh; overflow: hidden; }
+/* The page reaches under the notch of a phone; what is on it doesn't. (The studio's bars see to that themselves.) */
+.app:not([data-scene="studio"]) { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 
 .topbar {
   position: relative;
@@ -414,7 +417,7 @@ button { cursor: pointer; }
   background: none; border: 0; border-radius: 8px; color: var(--ink-soft);
 }
 .icon-btn:hover { background: rgba(255, 255, 255, 0.07); color: var(--ink); }
-.icon-btn:disabled { opacity: 0.35; background: none; cursor: default; }
+.icon-btn[aria-disabled="true"] { opacity: 0.35; background: none; color: var(--ink-soft); cursor: default; }
 
 /* Folded away until the button is pressed. Its arrow turns with it. */
 .fold:not(.open) { display: none; }
@@ -500,7 +503,7 @@ button { cursor: pointer; }
 .song-panel .exports button:hover, .song-panel .studio-tools button:hover { background: rgba(255, 255, 255, 0.08); }
 .song-panel small { font-size: 13px; color: var(--ink-faint); }
 .song-about { display: grid; justify-items: start; gap: 8px; margin-top: 6px; padding: 12px 12px 8px; border-top: 1px solid var(--line); }
-.song-about .song-facts { order: -1; color: var(--ink-soft); font-size: 13.5px; line-height: 1.45; }
+.song-about .song-facts { order: -1; color: var(--ink-soft); font-size: 13.5px; line-height: 1.45; text-wrap: pretty; }
 .song-notes { list-style: none; display: grid; gap: 6px; margin: 0; padding: 0; color: var(--ink-faint); font-size: 13.5px; line-height: 1.45; }
 .song-notes:empty { display: none; }
 
@@ -518,7 +521,8 @@ button { cursor: pointer; }
 .heads-up-count { flex: none; color: var(--ink-faint); }
 .heads-up[open] .heads-up-line { white-space: normal; max-width: 110ch; }
 .heads-up[open] .heads-up-count { display: none; }
-.heads-up .fold-sign { margin-left: auto; color: var(--ink-faint); }
+.heads-up .icon { margin-left: auto; color: var(--ink-faint); }
+.heads-up:not(.whole) .close-sign, .heads-up.whole .fold-sign { display: none; }
 .heads-up ul { list-style: none; display: grid; gap: 6px; margin: 0; padding: 4px var(--edge-r) 0 var(--edge-l); max-width: 118ch; }
 .heads-up > .link-btn { margin: 8px var(--edge-l) 12px; font-size: 13.5px; }
 
@@ -600,8 +604,16 @@ button { cursor: pointer; }
 .in-force .fold-sign { color: var(--ink-faint); }
 .in-force-words { overflow: hidden; text-overflow: ellipsis; }
 .time-sign { display: none; }
-#fix-mode { display: inline-flex; align-items: center; gap: 6px; }
+#fix-mode { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 #fix-mode .icon { display: none; }
+/* Too narrow for words on everything: a pencil corrects. */
+@container (max-width: 520px) {
+  .sheet-bar { gap: 4px; }
+  #fix-mode { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 8px; }
+  #fix-mode:hover { background: rgba(255, 255, 255, 0.07); color: var(--ink); }
+  #fix-mode .icon { display: block; }
+  #fix-mode .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 .note-size { flex: none; display: inline-flex; margin-left: auto; margin-right: -6px; }
 #notes-smaller .icon { width: 17px; height: 17px; margin-top: 4px; stroke-width: 2.2; }
 #notes-larger .icon { width: 26px; height: 26px; }
@@ -647,10 +659,16 @@ button { cursor: pointer; }
 .choice button { height: 30px; padding: 0 11px; }
 .fix-count { color: var(--ink-faint); }
 #fix-done { margin-left: auto; }
+/* One line also where it is narrow: whoever has corrected a note knows how it is done. */
+@container (max-width: 520px) {
+  .fix-bar { column-gap: 11px; }
+  .fix-bar:has(#fix-clear:not([hidden])) .fix-lead, .fix-count, #fix-clear { display: none; }
+}
 
 .paper-wrap {
   flex: 1 1 0; min-height: 0; position: relative;
   overflow: hidden auto; scrollbar-gutter: stable; overscroll-behavior: contain;
+  overflow-anchor: none;                 /* sheet.js finds the place again itself */
   padding: clamp(8px, 1.2vw, 16px);
 }
 .paper-wrap:focus-visible { outline-offset: -3px; }
@@ -786,6 +804,18 @@ kbd {
 @media (hover: none), (pointer: coarse) {
   .keys-open { display: none; }                            /* for keyboards */
 }
+@media (pointer: coarse) {
+  /* A finger needs 40 pixels. Pills and links keep their looks and catch it around them. */
+  .studio .icon-btn, .studio #fix-mode { min-width: 40px; min-height: 40px; }
+  .heads-up summary, .studio-tools button, .studio .check { min-height: 40px; }
+  .view-switch button, .choice button, .menu-btn, .in-force,
+  .studio .field select, .studio .field input[type="number"], .studio .stepper button, .studio .stepper output { height: 40px; }
+  .studio .toggle, .studio .link-btn, .hand { position: relative; }
+  .studio .toggle:not(#fix-mode)::after, .studio .link-btn::after, .hand::after { content: ""; position: absolute; inset: -8px -3px; }
+  .loop-range input, .volume input { height: 40px; }
+  .studio .stepper button { min-width: 40px; }
+  .home { min-width: 40px; justify-content: center; }
+}
 @media (max-width: 1060px) {
   /* The line to play with keeps to play, the clock and the overview; the rest unfolds above it. */
   .transport { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
@@ -800,8 +830,9 @@ kbd {
   .transport-extras { flex-wrap: wrap; gap: 8px 12px; }
   .transport-extras:not(.open) { display: none; }
 }
-@media (max-width: 900px) {
-  /* A phone, or a tablet held upright: one pane at a time, the tools in the menu. */
+/* A phone, or a tablet held upright: one pane at a time, the tools in the menu.
+   (layout.js asks the same questions.) */
+@media (max-width: 900px), (max-width: 1000px) and (max-height: 500px) {
   .studio-head { min-height: 48px; gap: 8px; padding-top: 4px; padding-bottom: 4px; }
   .home { padding: 0 6px 0 2px; }
   .song-title { font-size: 1.2rem; }
@@ -815,14 +846,62 @@ kbd {
   .pane-bar { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
 
   /* The paper reaches from edge to edge. */
-  .paper-wrap { padding: 0; scrollbar-gutter: auto; }
-  .paper { border-radius: 0; box-shadow: none; padding: 4px 2px 24px; }
-
+  .paper-wrap { padding: 0; }
+  .paper {
+    border-radius: 0; box-shadow: none;
+    padding: 4px max(2px, env(safe-area-inset-right)) 24px max(2px, env(safe-area-inset-left));
+  }
+}
+@media (max-width: 900px) {
   /* Upright there is room for both, one above the other. */
   .benches[data-view="both"] { grid-template: minmax(200px, var(--share, 45%)) auto minmax(260px, 1fr) / minmax(0, 1fr); }
   .divider { width: auto; height: 9px; margin: -4px 0; cursor: row-resize; }
   .divider::before { inset: 4px 0; }
   .divider::after { width: 46px; height: 5px; margin: -2.5px 0 0 -23px; }
+}
+/* A phone on its side has no height to spare. The head and the line to play with
+   share one row, and the score's own bar stands at its left edge. */
+@media (max-width: 1000px) and (max-height: 500px) {
+  .studio {
+    display: grid; align-items: center; column-gap: 8px;
+    grid-template: 48px auto auto minmax(0, 1fr) / auto minmax(48px, 1fr) minmax(150px, 2.2fr) auto auto;
+  }
+  .studio-head, .transport { display: contents; }
+  .home, .song, .transport-line, .view-switch, .head-end { grid-row: 1; }
+  .home { margin-left: calc(var(--edge-l) - 6px); }
+  .transport-line { grid-column: 3; gap: 8px; }
+  .transport .play { width: 40px; height: 40px; }
+  .clock { min-width: 34px; }
+  .clock-total { display: none; }
+  .view-switch { grid-column: 4; }
+  .head-end { grid-column: 5; margin-right: calc(var(--edge-r) - 6px); }
+  .heads-up, .transport-extras, .benches, .old-song { grid-column: 1 / -1; }
+  .heads-up { grid-row: 2; }
+  .transport-extras { grid-row: 3; padding: 5px var(--edge-r) 5px var(--edge-l); border-top: 1px solid var(--line); }
+  .benches, .old-song { grid-row: 4; align-self: stretch; }
+  .roll-pane { padding-bottom: env(safe-area-inset-bottom); }
+
+  .sheet-pane { display: grid; grid-template: auto auto minmax(0, 1fr) / auto minmax(0, 1fr); }
+  /* It stays while notes are corrected: the paper keeps its width. */
+  .sheet-pane:has(> .fix-bar:not([hidden])) > .sheet-bar { display: flex; }
+  .sheet-bar {
+    grid-area: 1 / 1 / -1 / 2; flex-direction: column; gap: 4px;
+    padding: 4px 4px 4px max(4px, env(safe-area-inset-left));
+    border: 0; border-right: 1px solid var(--line);
+  }
+  .in-force { flex-direction: column; gap: 0; width: 40px; height: auto; margin: 0; padding: 6px 0 2px; }
+  .in-force-words, #fix-mode .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .time-sign {
+    display: grid; font-family: var(--display); font-size: 20px; font-weight: 600; line-height: 0.88;
+    font-variant-numeric: lining-nums; text-align: center;
+  }
+  #fix-mode { width: 40px; height: 40px; padding: 0; border: 0; border-radius: 8px; }
+  #fix-mode .icon { display: block; }
+  .note-size { flex-direction: column; margin: auto 0 0; }
+  .fix-bar { grid-area: 1 / 2; }
+  .notation { grid-area: 2 / 2; max-height: 200px; }
+  .paper-wrap { grid-area: 3 / 2; }
+  .paper { padding-left: 2px; }
 }
 @media (max-width: 760px) {
   .align-head { grid-template-columns: auto 1fr; }
@@ -839,6 +918,10 @@ kbd {
   .clock-total { display: none; }
   .clock { min-width: 34px; }
   .home .brand-mark { display: none; }
+  .transport-extras .volume, .volume input { flex: 1; }
+}
+@media (max-width: 400px) {
+  .view-switch button { padding: 0 11px; }                 /* leaves some more of the title */
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -855,6 +938,7 @@ html.printing #osmd { width: 794px; }
 @media print {
   /* The score is laid out for A4; on other paper the browser scales it to fit. */
   @page { size: A4; margin: 12mm; }
+  html { color-scheme: light; }          /* or else the margins come out black */
   html, body, .app { height: auto !important; overflow: visible !important; background: #fff !important; }
   .topbar, .stage, .studio-head, .heads-up, .roll-pane, .divider, .pane-bar, .notation, .transport,
   .bar-cursor, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
@@ -862,7 +946,9 @@ html.printing #osmd { width: 794px; }
     display: block !important; overflow: visible !important; height: auto !important; container-type: normal !important;
     background: #fff !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; border: 0 !important;
   }
-  /* One drawing per page, as wide as the paper allows (186 mm inside the margins). */
+  /* One drawing per page, as wide as the paper allows (186 mm inside the margins).
+     A wider box around it would have the browser shrink the whole page. */
+  html.printing #osmd { width: auto; }
   #osmd svg { display: block; width: 186mm !important; height: auto !important; break-after: page; break-inside: avoid; }
   #osmd svg:last-child { break-after: auto; }
 }

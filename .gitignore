@@ -29,3 +29,6 @@ video_processed.mp4
 *.swo
 .DS_Store
 Thumbs.db
+
+# Written while the container is built (src/page.py)
+page.json
