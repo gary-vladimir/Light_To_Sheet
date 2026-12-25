@@ -32,8 +32,20 @@ self.addEventListener("install", (event) => {
 });
 
 async function keepPage() {
-  const cache = await caches.open(MINE);
   try {
+    await fetchPage();
+  } catch (err) {
+    if (err.name !== "QuotaExceededError") throw err;
+    // There isn't room for two versions. Without the one before, the page comes
+    // from the server for once; with it, nobody would ever get past it.
+    for (const name of await caches.keys()) await caches.delete(name);
+    await fetchPage();
+  }
+}
+
+async function fetchPage() {
+  try {
+    const cache = await caches.open(MINE);
     // While a new version is being published, a server with the other one may answer.
     const page = await fetch("/", { cache: "no-cache" });
     if (!page.ok || !isMine(await page.clone().text())) throw new Error(`The server has another version than ${version}.`);
