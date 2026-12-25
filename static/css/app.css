@@ -339,7 +339,7 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
   border-radius: var(--radius);
   background: var(--night-2);
   overflow: hidden;
-  user-select: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .align-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .align-view canvas:active { cursor: grabbing; }
