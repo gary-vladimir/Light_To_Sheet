@@ -189,7 +189,7 @@ test("the songs of the person who was here last show at once, and only while it 
   await known();
   assert.ok(await songs() > 0);
   await page.click("#sign-out");
-  await page.waitFor(() => document.querySelector("#library").hidden);
+  await page.waitFor(() => document.querySelector("#library")?.hidden);
   assert.equal(await page.eval(() => localStorage.getItem("video2notes.library")), "null");
 
   // Signed out elsewhere, or someone else is signed in now: gone as soon as that is known.

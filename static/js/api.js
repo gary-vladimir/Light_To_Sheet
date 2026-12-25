@@ -22,6 +22,8 @@ export class ApiError extends Error {
   }
 }
 
+const noAnswer = () => new ApiError(0, { error: "Couldn't reach the server. Check your connection and try again.", error_type: "network" });
+
 /** Resolves after a while; rejects as soon as the signal calls it off. */
 const pause = (ms, signal) => new Promise((resolve, reject) => {
   signal?.throwIfAborted();
@@ -62,14 +64,20 @@ async function request(path, options = {}) {
     return response;
   } catch (err) {
     if (!(err instanceof TypeError)) throw err;              // called off, or no sign-in
-    throw new ApiError(0, { error: "Couldn't reach the server. Check your connection and try again.", error_type: "network" });
+    throw noAnswer();
   }
 }
 
 async function json(path, options) {
   const response = await request(path, options);
   let body = null;
-  try { body = await response.json(); } catch { /* not JSON */ }
+  try {
+    body = await response.json();
+  } catch {
+    options?.signal?.throwIfAborted();
+    // An error may come from somebody else, in their own words. Any other answer is ours, and it broke off on the way.
+    if (response.ok) throw noAnswer();
+  }
   if (!response.ok) throw new ApiError(response.status, body);
   return body;
 }

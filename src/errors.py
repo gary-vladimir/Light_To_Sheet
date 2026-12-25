@@ -12,6 +12,13 @@ class AuthError(RuntimeError):
     """Nobody is signed in, or the sign-in isn't valid (any more)."""
 
 
+class LibraryUnavailable(RuntimeError):
+    """The songs can't be reached just now, which says nothing about what is there."""
+
+    def __init__(self) -> None:
+        super().__init__("Your library can't be reached at the moment. Please try again in a minute.")
+
+
 class TranscriptionError(RuntimeError):
     """A problem the user can act on (the message is shown verbatim)."""
 

@@ -76,11 +76,18 @@ export function putTogether(said) {
 }
 
 /** What two sets don't agree about: ids of notes, and doubts. */
-function unlike(a, b) {
+export function unlike(a, b) {
   const [x, y] = [takenApart(a), takenApart(b)];
   return [...new Set([...x.keys(), ...y.keys()])].filter((about) => x.get(about) !== y.get(about));
 }
 export const sameEdits = (a, b) => !unlike(a, b).length;
+
+/** A set, but about these notes and doubts it says what another one does. */
+export function taking(edits, other, which) {
+  const said = takenApart(edits), there = takenApart(other);
+  for (const about of which) if (there.has(about)) said.set(about, there.get(about)); else said.delete(about);
+  return putTogether(said);
+}
 
 /** The ids of the notes in which two sets differ (doubts and confirmations aside). */
 export const difference = (a, b) => unlike({ ...a, dismissed: [], kept: [] }, { ...b, dismissed: [], kept: [] });
