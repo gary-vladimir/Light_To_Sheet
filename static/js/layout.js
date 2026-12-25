@@ -7,7 +7,6 @@ import { fold } from "./fold.js";
 import { shortcut, showShortcuts } from "./keys.js";
 import { on, player, sheet, state } from "./studio.js";
 import { SHARE, nextView, shareAfter, shareAt, viewFor } from "./views.js";
-import { wentRound } from "./follow.js";
 import { countOnsets, nextStep, zoomFor } from "./notesize.js";
 
 // Small: a phone, on its side or not, or a tablet held upright. (app.css asks the same questions.)
@@ -146,12 +145,11 @@ $("heads-up-done").addEventListener("click", putAway);
 // Whoever jumps or presses play wants to see the place in the score, too. Two
 // things look like a jump and are none: a repeated passage starting over, and
 // the notes of the song being loaded again after a change.
-let before = 0, jumped = false;
-player.addEventListener("seek", () => { jumped ||= !wentRound(before, player.time, player.loop); });
+let jumped = false;
+player.addEventListener("seek", (e) => { jumped ||= !e.round; });
 player.addEventListener("state", () => { jumped ||= player.playing; });
 on("song", () => { jumped = false; });
-on("frame", (time) => {
-  before = time;
+on("frame", () => {
   if (jumped) sheet.jump();
   jumped = false;
 });
