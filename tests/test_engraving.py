@@ -229,6 +229,42 @@ def test_rests_are_never_doubled_and_never_on_a_note(engraved):
                 assert (line - MIDDLE[measure.clefs[int(staff)]]) % 2 == 0          # on a line, as every rest
 
 
+# ---------------------------------------------------------------------------
+# Clefs, octave lines, and the first bar
+# ---------------------------------------------------------------------------
+
+def _clefs(hand: str, bars: list[list[int]], others: list[Note] = ()) -> list[tuple[str, int]]:
+    """The clef and the octave line of each bar when a hand plays these quarters."""
+    notes = [_n(midi, 4 * bar + beat, 1, hand) for bar, midis in enumerate(bars) for beat, midi in enumerate(midis)]
+    measures = build_score([*notes, *others], _meter(len(bars)), Key(0, False)).measures
+    staff = 1 if hand == "R" else 2
+    return [(measure.clefs[staff], measure.octaves[staff]) for measure in measures]
+
+
+def test_a_new_clef_must_be_worth_it():
+    low, high = [48, 55, 52, 55], [72, 79, 76, 79]
+    assert _clefs("L", [low, low, high, high, high, low, low]) == [("F", 0)] * 2 + [("G", 0)] * 3 + [("F", 0)] * 2
+    # Neither one high note nor middle C and its neighbours are a reason.
+    assert _clefs("L", [low, low, [48, 55, 72, 55], low, low]) == [("F", 0)] * 5
+    assert _clefs("L", [low, [60, 64, 60, 64], [60, 57, 60, 64], low]) == [("F", 0)] * 4
+    assert _clefs("R", [high, [45, 48, 52, 48], [43, 47, 50, 47], [45, 48, 52, 48], high]) == \
+        [("G", 0)] + [("F", 0)] * 3 + [("G", 0)]
+
+
+def test_an_octave_line_cuts_no_tie():
+    high = [[88, 91, 96], [91, 88, 91, 96], [96, 91, 88, 84], [60, 64, 67, 72]]
+    beats = [5, 6, 7]                                       # after a note that is held over the bar line
+    notes = [_n(midi, beat, 1) for beat, midi in zip([0, 1, 2], [72, 76, 79])] + [_n(84, 3, 2)]
+    notes += [_n(midi, beat, 1) for beat, midi in zip(beats, high[0])]
+    notes += [_n(midi, 4 * bar + beat, 1) for bar, midis in enumerate(high[1:], start=2) for beat, midi in enumerate(midis)]
+    measures = build_score(notes, _meter(5), Key(0, False)).measures
+    lines = [measure.octaves[1] for measure in measures]
+    assert lines[1:] == [1, 1, 1, 0]
+    for before, measure in zip(lines, measures[1:]):
+        if measure.octaves[1] != before:
+            assert not any(seg.tie_in for seg in measure.staves[1] if seg.start == 0)
+
+
 @pytest.mark.parametrize("song", ["waltz", "ballad", "six_eight"])
 def test_a_first_note_a_hair_early_opens_the_first_bar(song):
     notes = synth.as_notes(getattr(synth, song)(80))
