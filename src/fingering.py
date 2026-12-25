@@ -50,24 +50,23 @@ COSTS = {
     "let_go": 1.0, "leap": .20, "loose": .50,
     # Time to do so: a gap this long, or this long between two notes, halves what letting go costs.
     "gap": .10, "slow": 1.2,
-    "hop": .40,                                    # the same finger on another key
+    "hop": .40,                                    # the same finger from one note to another
     "change": .90,                                 # another finger on the key just played
     # The thumb passing a finger: easier under a long one up on a black key, harder the further it goes,
     # and past a black key.
     "cross": .20, "cross_black": .40, "cross_wide": .09, "cross_whole": .06, "cross5": 2.0,
     # Notes still held: easier on the hand than striking. They can be let go early or change fingers.
     "held": .50, "drop_ending": .30, "drop": 1.4, "swap": 2.5,
-    # What is easier on the mind: the same grip for the same chord further on (per white key it is wide),
-    # a passage alike each time it comes, and scales the way they are practised.
+    # What is easier on the mind: the same grip for the same chord further along (per white key it is wider
+    # than a third), a passage alike each time it comes, and scales the way they are practised.
     "regrip": .15, "habit": .40, "practised": .30,
 }
 
 STRUCK, ENDING, HELD = 0, 1, 2                     # a key goes down now, or is still down for a little, or for long
 
-# The keys of an octave: where they lie, in twelfths of a white key (the black ones are not
-# quite in the middle: C sharp and E flat are further apart than two white keys, F sharp and
-# B flat too), and their kind. C and F are close to the white key below them, with no black
-# one in between.
+# The keys of an octave: where they lie, in twelfths of a white key, and their kind. The black
+# ones are not quite in the middle: C sharp lies nearer to C and E flat to E, F sharp nearer to
+# F and B flat to B. C and F are close to the white key below them, with no black one in between.
 WHITE, BLACK, CLOSE = 0, 1, 2
 _PLACES = (0, 5, 12, 19, 24, 36, 40, 48, 54, 60, 68, 72)
 _KINDS = (CLOSE, BLACK, WHITE, BLACK, WHITE, CLOSE, BLACK, WHITE, BLACK, WHITE, BLACK, WHITE)

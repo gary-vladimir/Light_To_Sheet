@@ -201,6 +201,12 @@ def test_lines(notes, hand, wanted):
     check(play(notes, hand), wanted)
 
 
+def test_where_it_differs_from_the_books():
+    """Root, fifth, octave and tenth, up and down. The books pass the thumb, 5 2 1 2 1 2. Here the hand
+    opens and rolls over the keys, as many pianists do; it is a stretch for a small hand."""
+    assert play("C2 G2 C3 E3 C3 G2 " * 3, "L").startswith("532123" * 2)
+
+
 # ---- what one hand can do ------------------------------------------------------
 def voices(hand: str, *parts: tuple[str, float, float]) -> list:
     """Notes given one by one: name, start and end in seconds."""
