@@ -524,6 +524,12 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
     return { left, right: g.w - left - width, above: g.yOf(start), below: document.querySelector("#check-card").getBoundingClientRect().top - roll.canvas.getBoundingClientRect().top - g.yOf(start) };
   });
   assert.ok(seen.left >= 0 && seen.right >= 0 && seen.above > 150 && seen.below > 60, JSON.stringify(seen));
+  // The finger leaves no highlight behind: the next question would look answered.
+  const first = await text("#check-what", phone);
+  await phone.tap("#check-later");
+  await phone.waitFor((first) => document.querySelector("#check-what").textContent !== first, { args: [first] });
+  const [pressed, other] = await phone.eval(() => ["#check-later", "#check-no"].map((s) => getComputedStyle(document.querySelector(s)).backgroundColor));
+  assert.equal(pressed, other);
   await phone.tap("#check-done");
 
   // The same menu for the notes of the score. What it covers can't be reached with the Tab key either.
