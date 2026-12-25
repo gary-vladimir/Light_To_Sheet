@@ -189,12 +189,24 @@ TEXTURES = {
 }
 
 
+def _performed(notes: list[Note], seed: int = 0) -> list[Note]:
+    """As if it had been heard: louder and softer passages, and a pedal that comes and goes."""
+    rng = random.Random(seed)
+    level, pedal, at = 80.0, True, 0.0
+    for n in sorted(notes, key=lambda n: n.start):
+        if n.start - at > 8.0:
+            level, pedal, at = rng.uniform(45, 105), rng.random() < 0.7, n.start
+        n.velocity = int(min(max(rng.gauss(level, 6), 38), 112))
+        n.ring = rng.uniform(0.8, 2.5) if pedal else 0.0
+    return notes
+
+
 @pytest.fixture(scope="module", params=TEXTURES)
 def engraved(request):
-    """(score, MusicXML) of one texture."""
-    notes = TEXTURES[request.param]()
+    """(score, MusicXML) of one texture, with everything a score can show."""
+    notes = _performed(TEXTURES[request.param]())
     meter = _meter(12) if request.param.startswith("two voices") else analyse_meter(notes)
-    score = build_score(notes, meter, detect_key(notes), "Test")
+    score = build_score(notes, meter, detect_key(notes), "Test", chord_names=True, dynamics=True)
     return score, score_to_musicxml(score)
 
 
@@ -273,3 +285,137 @@ def test_a_first_note_a_hair_early_opens_the_first_bar(song):
         n.start -= 0.02 if n.start < first + 0.03 else 0.0
     score = build_score(notes, analyse_meter(notes), detect_key(notes))
     assert any(not seg.is_rest for bar in score.measures[0].staves.values() for seg in bar)
+
+
+# ---------------------------------------------------------------------------
+# Loudness and pedal
+# ---------------------------------------------------------------------------
+
+def _tune(levels: list[float], ring: float = 0.0, seed: int = 0) -> list[Note]:
+    """Four quarters over two in the bass for each level, struck a little unevenly."""
+    rng = random.Random(seed)
+    notes = []
+    for bar, level in enumerate(levels):
+        loud = [int(level + rng.uniform(-4, 4)) for _ in range(5)]
+        notes += [_n(72 + 2 * (i % 3), 4 * bar + i, 1, velocity=loud[i], ring=ring) for i in range(4)]
+        notes += [_n(midi + bar % 2, 4 * bar + i, 1, "L", velocity=loud[4], ring=ring)
+                  for i, midi in enumerate((48, 55))]
+    return notes
+
+
+def _directions(notes: list[Note], **more) -> list[tuple[int, int, str, str]]:
+    """The marks beside the notes: (bar, tick, what, which), in the order they are written."""
+    bars = round(max(n.end for n in notes) / 2)
+    xml = score_to_musicxml(build_score(notes, _meter(bars), Key(0, False), **more))
+    found = []
+    for bar, measure in enumerate(ET.fromstring(xml.split("\n", 2)[2]).iter("measure"), start=1):
+        tick = 0
+        for part in measure:
+            length = int(part.findtext("duration", "0"))
+            if part.tag == "backup":
+                tick -= length
+            elif part.tag == "forward" or part.tag == "note" and part.find("chord") is None:
+                tick += length
+            elif part.tag == "direction":
+                mark = part.find("direction-type")[0]
+                found.append((bar, tick, mark.tag, mark[0].tag if mark.tag == "dynamics" else mark.get("type", "")))
+    return [mark for mark in found if mark[2] != "metronome"]
+
+
+def test_loudness_is_written_where_it_changes_and_stays():
+    soft_then_loud = _tune([62] * 8 + [95] * 8)
+    assert _directions(soft_then_loud, dynamics=True) == [(1, 0, "dynamics", "mp"), (9, 0, "dynamics", "f")]
+    assert _directions(soft_then_loud) == []                                    # only when asked for
+    # One loud bar is an accent, and small differences are only a pianist's hand.
+    assert _directions(_tune([62] * 6 + [95] + [62] * 6), dynamics=True) == [(1, 0, "dynamics", "mp")]
+    assert _directions(_tune([76, 81, 74, 79] * 4), dynamics=True) == [(1, 0, "dynamics", "mf")]
+
+
+def test_the_first_mark_stands_under_the_first_note():
+    notes = [n for n in _tune([62] * 6) if n.start > 2.4]
+    assert _directions(notes, dynamics=True) == [(1, 36, "dynamics", "mp")]
+
+
+def test_a_long_rise_gets_a_hairpin_and_a_sudden_one_does_not():
+    rise = _directions(_tune([50] * 6 + [58, 66, 74, 82, 90] + [98] * 6), dynamics=True)
+    assert [mark[2:] for mark in rise] == [("dynamics", "p"), ("wedge", "crescendo"), ("wedge", "stop"),
+                                           ("dynamics", "f")]
+    (_, *_), (first, *_), (last, tick, *_), (arrived, *_) = rise
+    assert 5 <= first <= 7 and tick == WHOLE and arrived == last + 1 and 10 <= last <= 12
+    fall = _directions(_tune([98] * 6 + [90, 82, 74, 66, 58] + [50] * 6), dynamics=True)
+    assert ("wedge", "diminuendo") in [mark[2:] for mark in fall]
+
+
+def _pedalled(rings: list[float]) -> list[tuple[int, int, str]]:
+    """The pedal marks (bar, tick, which) when the notes of each bar ring on for so many seconds."""
+    notes = _tune([80] * len(rings))
+    for n in notes:
+        n.ring = rings[int((n.start - 1.0) / 2)]
+    return [(bar, tick, which) for bar, tick, what, which in _directions(notes, dynamics=True) if what == "pedal"]
+
+
+def test_the_pedal_is_written_once_for_every_harmony():
+    assert _pedalled([2.0] * 4) == [(1, 0, "start"), (2, 0, "change"), (3, 0, "change"), (4, 0, "change"),
+                                    (4, WHOLE, "stop")]
+    # Where the player does without, there is none, and it goes down anew afterwards.
+    assert _pedalled([2.0] * 3 + [0.0] * 3 + [2.0] * 2) == [
+        (1, 0, "start"), (2, 0, "change"), (3, 0, "change"), (3, WHOLE, "stop"),
+        (7, 0, "start"), (8, 0, "change"), (8, WHOLE, "stop")]
+    assert _pedalled([0.0] * 4) == []
+
+
+def test_a_single_bar_does_not_interrupt_the_pedal():
+    assert [bar for bar, _, _ in _pedalled([2.0] * 3 + [0.0] + [2.0] * 3)] == [1, 2, 3, 4, 5, 6, 7, 7]
+    assert _pedalled([0.0] * 3 + [2.0] + [0.0] * 3) == []
+
+
+def test_the_pedal_goes_down_with_the_left_hand():
+    notes = [n for n in _tune([80] * 4, ring=2.0) if n.hand == "R" or n.start >= 3.0]
+    assert [mark for mark in _directions(notes, dynamics=True) if mark[2] == "pedal"][0] == (2, 0, "pedal", "start")
+    late = [n for n in _tune([80] * 4, ring=2.0) if n.hand == "R" or n.start > 1.2]     # from the second beat on
+    assert [mark for mark in _directions(late, dynamics=True) if mark[2] == "pedal"][0] == (1, 12, "pedal", "start")
+
+
+def test_a_video_without_sound_has_no_marks():
+    notes = _tune([80] * 6)
+    for n in notes:
+        n.velocity = 80
+    assert _directions(notes, dynamics=True) == []
+
+
+def test_pedals_and_hairpins_open_and_close(engraved):
+    _, xml = engraved
+    open_now = {"pedal": False, "wedge": False}
+    for mark in ET.fromstring(xml.split("\n", 2)[2]).iterfind(".//direction-type/*"):
+        if mark.tag in open_now:
+            kind = mark.get("type")
+            assert open_now[mark.tag] == (kind in ("stop", "change"))
+            open_now[mark.tag] = kind != "stop"
+    assert not any(open_now.values())
+
+
+# ---------------------------------------------------------------------------
+# A file that MuseScore and Finale accept
+# ---------------------------------------------------------------------------
+
+#: The order of what stands inside each element, from the MusicXML schema.
+ORDER = {
+    "note": ["chord", "pitch", "rest", "duration", "tie", "voice", "type", "dot", "accidental", "time-modification",
+             "stem", "notehead", "staff", "beam", "notations", "lyric"],
+    "rest": ["display-step", "display-octave"],
+    "direction": ["direction-type", "offset", "voice", "staff", "sound"],
+    "harmony": ["root", "kind", "bass", "degree", "offset", "staff"],
+    "forward": ["duration", "voice", "staff"],
+    "attributes": ["divisions", "key", "time", "staves", "clef"],
+}
+
+
+def test_elements_come_in_the_order_of_the_schema(engraved):
+    _, xml = engraved
+    for element in ET.fromstring(xml.split("\n", 2)[2]).iter():
+        order = ORDER.get(element.tag)
+        if order:
+            places = [order.index(child.tag) for child in element]
+            assert places == sorted(places)
+        if element.tag == "rest":
+            assert len(element) in (0, 2) and not (len(element) and element.get("measure"))

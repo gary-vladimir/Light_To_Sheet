@@ -18,6 +18,8 @@ From timed notes to written music.
    that exist (a note five sixteenths long is a quarter tied to a sixteenth),
    then beamed.
 
+What stands beside the notes (loudness, pedal) comes from ``src/dynamics.py``.
+
 Everything is counted in ticks: 12 per quarter note, so sixteenths (3 ticks)
 and triplet eighths (4 ticks) are both whole numbers.
 """
@@ -28,6 +30,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .dynamics import Marks, Struck, read_marks
 from .harmony import ChordName, Key, name_chord
 from .notes import Note
 from .rhythm import Meter, chord_onsets, rolled_chords
@@ -112,6 +115,8 @@ class Score:
     beat_ticks: int
     #: Seconds at which each bar starts, for syncing playback with the page.
     measure_times: list[float] = field(default_factory=list)
+    #: Loudness and pedal, in ticks from the first bar line; empty unless asked for.
+    marks: Marks = field(default_factory=Marks)
 
     def noteheads(self) -> list[list[int]]:
         """Every notehead on the page and the note it stands for.
@@ -138,6 +143,7 @@ class _Quantised:
     id: int = -1        # the note it came from
     sound: float = 0.0  # when it stops sounding, which with the pedal is later than ``off``
     rolled: bool = False
+    velocity: int = 80
 
 
 #: One hand's chord: ``(start, end, pitches, ids, held)`` in ticks from the
@@ -212,7 +218,7 @@ def _quantise(notes: list[Note], meter: Meter) -> tuple[list[_Quantised], dict[s
             off = max(int(round(off / EIGHTH)) * EIGHTH, on + beat_ticks)
         out.append(_Quantised(midi=n.midi, hand=n.hand, on=on, off=off, id=n.id,
                               sound=max(float(sound_pos[i]) * beat_ticks, off) if n.ring > 0 else off,
-                              rolled=i in rolled))
+                              rolled=i in rolled, velocity=n.velocity))
     return out, triplet_beats
 
 
@@ -749,6 +755,7 @@ def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: in
     only when it differs from the one before.
     """
     out: list[list[tuple[int, ChordName]]] = [[] for _ in range(n_measures)]
+    struck = {q.on for q in quantised}
     beats = measure_ticks // beat_ticks
     half = measure_ticks // 2 if beats % 2 == 0 else measure_ticks
 
@@ -773,10 +780,12 @@ def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: in
         parts = [(0, hear(a, a + half)), (half, hear(a + half, a + measure_ticks))] if half < measure_ticks else []
         if parts and parts[0][1] and parts[1][1]:
             one, two = parts[0][1], parts[1][1]
-            split = one.root != two.root and min(one.fit, two.fit) >= (whole.fit if whole else 0) - 0.02
+            split = (one.root != two.root and a + half in struck
+                     and min(one.fit, two.fit) >= (whole.fit if whole else 0) - 0.02)
             found = parts if split else [(0, whole or one)]
         else:
-            found = [(0, whole)] if whole else [p for p in parts if p[1]]
+            found = [(0, whole)] if whole else [
+                (tick, chord) for tick, chord in parts if chord and (not tick or a + tick in struck)]
         for tick, chord in found:
             this = (chord.root, chord.kind, chord.bass)
             if this != last:
@@ -786,11 +795,12 @@ def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: in
 
 
 def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitled",
-                keys: list[tuple[int, Key]] | None = None, chord_names: bool = False) -> Score:
+                keys: list[tuple[int, Key]] | None = None, chord_names: bool = False,
+                dynamics: bool = False) -> Score:
     """Notate ``notes`` (which must already have hands assigned).
 
     ``keys`` lists changes of key signature as ``(first bar, key)``; without
-    it ``key`` holds throughout.
+    it ``key`` holds throughout. ``dynamics`` adds loudness and pedal.
     """
     beat_ticks = 18 if meter.compound else 12
     measure_ticks = beat_ticks * meter.beats_per_bar
@@ -822,8 +832,11 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
     regions = keys or [(0, key)]
     key_of = [next(k for first, k in reversed(regions) if i >= first or first == regions[0][0])
               for i in range(n_measures)]
-    names = _name_chords(quantised, n_measures, measure_ticks, beat_ticks) if chord_names \
+    names = _name_chords(quantised, n_measures, measure_ticks, beat_ticks) if chord_names or dynamics \
         else [[] for _ in range(n_measures)]
+    marks = read_marks([Struck(q.on, q.off, q.sound, q.midi, q.velocity, q.hand == "L") for q in quantised],
+                       [i * measure_ticks + tick for i, bar in enumerate(names) for tick, _ in bar],
+                       n_measures, measure_ticks) if dynamics else Marks()
     clefs = {TREBLE: _choose_clefs(both[TREBLE], "G"), BASS: _choose_clefs(both[BASS], "F")}
     measures = [
         Measure(number=i + 1,
@@ -831,7 +844,7 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
                 clefs={staff: clefs[staff][i][0] for staff in clefs},
                 octaves={staff: clefs[staff][i][1] for staff in clefs},
                 held={TREBLE: held[TREBLE][i], BASS: held[BASS][i]},
-                key=key_of[i], chords=names[i])
+                key=key_of[i], chords=names[i] if chord_names else [])
         for i in range(n_measures)
     ]
     for measure in measures:
@@ -849,4 +862,5 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
         measure_ticks=measure_ticks,
         beat_ticks=beat_ticks,
         measure_times=measure_times,
+        marks=marks,
     )

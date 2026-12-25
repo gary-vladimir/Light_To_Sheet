@@ -5,7 +5,13 @@
 // size, air between them, and systems that share the page from top to foot.
 
 /** Mend the library itself, once, as soon as it is there. */
-export function mend({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
+export function mend(library) {
+  mendRests(library);
+  mendColumns(library);
+  mendPedal(library);
+}
+
+function mendRests({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
   // Rests stand where the score says. The library would push them on, taking the first voice for the upper one.
   const staveNote = VexFlowConverter.StaveNote;
   VexFlowConverter.StaveNote = (entry) => {
@@ -31,7 +37,55 @@ export function mend({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
   };
 }
 
+/**
+ * What begins together stands in one column. The library loses two things on
+ * the way: a chord name over a note that began earlier, and a rest that fills
+ * the bar. That rest is drawn in the middle of the bar, but begins with it, and
+ * so does what is written under it.
+ */
+function mendColumns({ VexFlowMusicSheetCalculator: { prototype: calculator }, VexFlowStaffEntry: { prototype: column } }) {
+  const inPlace = (entry) => entry.graphicalVoiceEntries.some(({ vfStaveNote: note }) => note && !note.isCenterAligned());
+  const { calculateXPosition } = column, { calculateChordSymbols } = calculator;
+  column.calculateXPosition = function () {
+    calculateXPosition.call(this);
+    if (inPlace(this)) return;
+    const other = this.parentVerticalContainer.StaffEntries.find((entry) => entry && inPlace(entry));
+    if (!other) return;
+    calculateXPosition.call(other);
+    this.PositionAndShape.RelativePosition.x = other.PositionAndShape.RelativePosition.x;
+  };
+  calculator.calculateChordSymbols = function () {
+    calculateChordSymbols.call(this);
+    for (const entry of this.graphicalMusicSheet.MeasureList.flat().flatMap((measure) => measure?.staffEntries ?? [])) {
+      if (entry.graphicalVoiceEntries.length) continue;
+      for (const name of entry.graphicalChordContainers) name.PositionAndShape.RelativePosition.x = entry.PositionAndShape.RelativePosition.x;
+    }
+  };
+}
+
+/**
+ * Pedal lines keep a little away from the notes above them. They run on to the
+ * bar line where a system ends, not just to its last note.
+ */
+function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
+  const place = calculator.calculatePedalSkyBottomLine, seen = new WeakSet();
+  calculator.calculatePedalSkyBottomLine = function (start, end, pedal, staffLine) {
+    const { getPedalMarking } = pedal, { BottomLine: bottom } = staffLine;
+    pedal.getPedalMarking = () => {
+      const marking = getPedalMarking.call(pedal), { BRACKET_OPEN_END, BRACKET_OPEN_BOTH } = marking.constructor.Styles;
+      if ([BRACKET_OPEN_END, BRACKET_OPEN_BOTH].includes(marking.style)) marking.EndsStave = true;
+      marking.notes = marking.notes.map((note) => (note.isCenterAligned()
+        ? Object.create(note, { getAbsoluteX: { value: () => note.getStave().getNoteStartX() } }) : note));
+      return marking;
+    };
+    if (!seen.has(staffLine)) bottom.forEach((y, i) => { bottom[i] = y + ABOVE_PEDAL; });
+    seen.add(staffLine);
+    place.call(this, start, end, pedal, staffLine);
+  };
+}
+
 // Distances are in staff spaces, the unit of an engraver and of the library.
+const ABOVE_PEDAL = 0.6;
 const ON_SCREEN = {
   TitleTopDistance: 2,                       // on a screen the room is for the music
   VoiceSpacingMultiplierVexflow: 0.65,       // how far apart notes stand
