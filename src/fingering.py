@@ -30,37 +30,35 @@ from .score import BASS, TREBLE
 
 COSTS = {
     # The thumb reaches outwards easily, up to three keys further than it lies ...
-    "out": .036, "far_out": .3,
+    "out": .04, "far_out": .3,
     # ... and under the hand, by this many white keys:
-    "under": (.129, .174, .179, .343, .348, 2.0, 4.0),
+    "under": (.13, .17, .20, .34, .35, 2.0, 4.0),
     # The other fingers, towards the thumb and away from it, by the square of the distance.
-    "in2": .175, "in3": .36, "in4": .607, "in5": .703,
-    "off2": .973, "off3": .246, "off4": .238, "off5": .15,
-    "weak4": .045,                                  # whenever the fourth finger plays
-    # Alone on a black key the short fingers pull the hand forward, and next to a white key back again.
-    "thumb_black": .418, "fifth_black": .071, "thumb_forward": .5, "fifth_forward": .211,
-    # Moving the hand, per white key, while a finger keeps in touch: it holds on by the share
-    # of its spring, but no more than a turn of the hand when the thumb passes ...
-    "move": .06, "pivot": .958, "turn": .5,
-    # ... or letting go of the keys, and per white key then.
-    "let_go": .96, "leap": .199,
-    "loose": .5,                                  # the share of that which each further note of a chord leaves
-    # The thumb passing a finger: easier under a long one up on a black key, harder the further it goes,
-    # and past a black key.
-    "cross": .192, "cross_black": .383, "cross_wide": .086, "cross_whole": .056, "cross5": 2.0,
-    "change": .9,                                  # another finger on the key just played
-    "hop": .4,                                     # the same finger on another key
-    "no_thumb": .15,                               # a chord of three notes or more without the thumb
-    "regrip": .15,                                 # another grip for the same chord further on, per white key it is wide
+    "in2": .17, "in3": .36, "in4": .60, "in5": .70,
+    "off2": 1.0, "off3": .25, "off4": .24, "off5": .17,
+    "weak4": .04,                                  # whenever the fourth finger plays
+    "no_thumb": .10,                               # a chord of three notes or more without the thumb
     # Chords wider than an octave, by the distance from an eighth to an eleventh.
     "ninth": .8, "tenth": 3.0, "eleventh": 7.0,
-    # Notes still held: easier on the hand than striking. They can be let go early or change fingers.
-    "held": .5, "drop_ending": .3, "drop": 1.4, "swap": 2.5,
     "skip": 8.0, "skip_top": 4.0,                  # a note nobody plays, and more if it is the highest
-    # Between equals: the finger that scales are practised with, and a passage alike each time it comes.
-    "practised": .3, "habit": .4,
-    # Time to move: a gap this long, or this long between two notes, halves what letting go costs.
-    "gap": .12, "slow": 1.2,
+    # Alone on a black key the short fingers pull the hand forward, and next to a white key back again.
+    "thumb_black": .40, "fifth_black": .10, "thumb_forward": .50, "fifth_forward": .20,
+    # Moving the hand, per white key, while a finger keeps in touch ...
+    "move": .06,
+    # ... or letting go of the keys, and per white key then. Every further note of a chord halves it.
+    "let_go": 1.0, "leap": .20, "loose": .50,
+    # Time to do so: a gap this long, or this long between two notes, halves what letting go costs.
+    "gap": .10, "slow": 1.2,
+    "hop": .40,                                    # the same finger on another key
+    "change": .90,                                 # another finger on the key just played
+    # The thumb passing a finger: easier under a long one up on a black key, harder the further it goes,
+    # and past a black key.
+    "cross": .20, "cross_black": .40, "cross_wide": .09, "cross_whole": .06, "cross5": 2.0,
+    # Notes still held: easier on the hand than striking. They can be let go early or change fingers.
+    "held": .50, "drop_ending": .30, "drop": 1.4, "swap": 2.5,
+    # What is easier on the mind: the same grip for the same chord further on (per white key it is wide),
+    # a passage alike each time it comes, and scales the way they are practised.
+    "regrip": .15, "habit": .40, "practised": .30,
 }
 
 STRUCK, ENDING, HELD = 0, 1, 2                     # a key goes down now, or is still down for a little, or for long
@@ -277,8 +275,7 @@ class Player:
         already = np.where(b.strikes[:, None], self._pull(b.at + shift, a.hands), 0).sum(2)[b.way][:, a.which].T
         both = np.ix_(a.way, b.way)
         crossing = (self._crossing(b, a, shift).T + self._crossing(a, b, -shift))[both]
-        in_touch = np.minimum(still * c["pivot"], already)
-        in_touch = np.where(crossing > 0, np.minimum(in_touch, c["turn"]), in_touch) + distance * c["move"]
+        in_touch = np.minimum(still, already) + distance * c["move"]
         in_touch[(distance == 0) & same[both]] = 0
         in_touch += crossing
         in_touch[hops[both]] = _NEVER
