@@ -360,8 +360,7 @@ export function nameBars(from, to) {
  */
 export function summaryOf(bars, { wait = true, least = ENOUGH } = {}) {
   const played = bars.flatMap((bar, i) => (bar ? [i] : []));
-  const total = (what, from = 0, to = bars.length - 1) =>
-    bars.slice(from, to + 1).reduce((sum, bar) => sum + (bar ? bar[what] : 0), 0);
+  const total = (what, from, to) => sumOf(bars, what, from, to);
   if (total("notes") < Math.min(least, ENOUGH)) return null;
   const [first, last] = [played[0], played[played.length - 1]];
   const where = last - first + 1 === played.length ? nameBars(first, last) : "what you played";
@@ -370,8 +369,8 @@ export function summaryOf(bars, { wait = true, least = ENOUGH } = {}) {
   const hits = wait ? "" : `you hit ${total("missed") ? `${total("notes") - total("missed")} of ${total("notes")}` : "all"} notes`;
   const better = passage(bars, "gain");
   const praise = better && total("gain", ...better) >= 1 ? `${nameBars(...better)} went better than last time` : "";
-  const hard = passage(bars, "trouble");
-  if (!hard || total("trouble", ...hard) < 1) {
+  const hard = hardest(bars);
+  if (!hard) {
     const fine = wait ? `${where} went without a stop` : hits;
     const all = better && nameBars(...better) === where;
     return { text: praise && all ? say(`${fine}, better than last time`) : say(fine, praise), from: null, to: null };
@@ -383,6 +382,22 @@ export function summaryOf(bars, { wait = true, least = ENOUGH } = {}) {
   const eased = total("gain", ...hard) >= 1;
   return { text: say(hits, verdict + (eased ? ", but less than last time" : ""), eased ? "" : praise), from: hard[0], to: hard[1] };
 }
+
+/** What to say before a go, from what is remembered of earlier ones: the same as summaryOf, or null when nothing was hard. */
+export function recapOf(bars, { wait = true } = {}) {
+  const hard = hardest(bars);
+  if (!hard) return null;
+  return { text: `Last time ${nameBars(...hard)} ${wait ? "held you up the longest" : "gave you the most trouble"}.`, from: hard[0], to: hard[1] };
+}
+
+/** The passage that is worth another go, or null: [first bar, last bar]. */
+function hardest(bars) {
+  const hard = passage(bars, "trouble");
+  return hard && sumOf(bars, "trouble", ...hard) >= 1 ? hard : null;
+}
+
+const sumOf = (bars, what, from = 0, to = bars.length - 1) =>
+  bars.slice(from, to + 1).reduce((sum, bar) => sum + (bar ? bar[what] : 0), 0);
 
 // ---- keeping it -----------------------------------------------------------------
 /** Results as they are stored: [ms, tenths of a second waited, wrong keys, missed notes] for every moment. */

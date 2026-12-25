@@ -11,9 +11,9 @@
   font-size: 14px; color: var(--ink-soft);
 }
 .practice-choices { flex: none; display: flex; align-items: center; gap: 8px 12px; }
-.practice-news { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 4px 18px; }
+.practice-news { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
 .practice-news > * { flex: none; }
-#practice-say { flex: 1 1 0; min-width: 0; margin: 0; color: var(--ink); line-height: 1.4; text-wrap: pretty; }
+#practice-say { flex: 1 1 12em; margin: 0; color: var(--ink); line-height: 1.4; text-wrap: pretty; }
 
 /* The part is chosen in the colour of its hand. */
 .practice-part .left { --hand: var(--left); }

@@ -78,15 +78,17 @@ test("a key lights up in the colour of the hand, any other one in none", async (
   assert.equal((await look()).lit.length, 0);
 });
 
-test("in the end it says what was hard, and repeats that more slowly", async () => {
+test("in the end it says what was hard, the next time too, and repeats that more slowly", async () => {
   await space();
   await page.key("Home");
   const list = await moments(), slowBar = list[4].bar;
   await play(list.filter((m) => m.bar <= slowBar + 1), { slowBar, pause: 700 });
   await space();
-  await says(new RegExp(`${slowBar + 1} .*held you up`));
+  await says(new RegExp(`^Bar ${slowBar + 1} held you up`));
   assert.equal(await page.eval(() => document.querySelector("#practice-act").textContent), "Repeat it at ¾ speed");
-  assert.ok(await page.eval(() => JSON.parse(localStorage.getItem("video2notes.practice"))[0][1].R.length > 4), "kept for the next time");
+  await page.click("#practice-done");
+  await page.key("p");
+  await says(new RegExp(`^Last time bar ${slowBar + 1} held you up`));
 
   await page.click("#practice-act");
   const { loop, rate, time, playing } = await look();

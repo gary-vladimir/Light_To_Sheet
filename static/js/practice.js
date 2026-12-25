@@ -13,7 +13,7 @@ import { shortcut } from "./keys.js";
 import { keysToShow, slideTo } from "./key-window.js";
 import { currentView, showView, small } from "./layout.js";
 import { canListen, listen } from "./midi.js";
-import { barsOf, describeBar, momentsOf, nameBars, pack, Steps, summaryOf, unpack } from "./practice-steps.js";
+import { barsOf, describeBar, momentsOf, nameBars, pack, recapOf, Steps, summaryOf, unpack } from "./practice-steps.js";
 import { drawBars, drawKeysToPress, drawNext, keyColor } from "./practice-view.js";
 import { currentDoc, on, overview, player, roll, sheet, state } from "./studio.js";
 import { endLoop, loopBars, setSpeed } from "./transport.js";
@@ -36,7 +36,7 @@ let today = new Map();                 // … and only since practising was swit
 let bars = [], newBars = [];           // the same, bar by bar
 let ready = false;                     // stopped, and playing the next notes starts the song
 let waited = 0;                        // how long the song has been standing still, as of the last picture
-let summary = null, summed = false;    // what is said about this go, and whether anything has been
+let summary = null, summed = false;    // what is said about a go (at first the last one), and whether this one has been summed up
 let intro = "";                        // what to say before the song starts
 let detour = null;                     // the passage repeated from here, and the speed to go back to afterwards
 let timer = 0;
@@ -59,7 +59,8 @@ function open() {
   wanted = null;
   choose(part, wait);
 
-  // On a small screen there is no room for doing both.
+  // One thing at a time: the video would play the part as well, and a small screen has no room for corrections.
+  if (videoOpen()) $("original-open").click();
   if (small.matches && isCorrecting()) $("fix-done").click();
   const { window: seconds } = roll, view = currentView();
   if (!small.matches && view === "sheet") showView("both");
@@ -108,6 +109,9 @@ $("practice-done").addEventListener("click", () => {
 });
 shortcut("p", "Practise: the song waits for your notes", () => opener.click(), { when: () => !opener.hidden });
 
+const videoOpen = () => $("original-open").getAttribute("aria-pressed") === "true";
+new MutationObserver(() => { if (videoOpen()) close(); }).observe($("original-open"), { attributeFilter: ["aria-pressed"] });
+
 on("open", close);
 on("leave", close);
 on("song", (doc) => {
@@ -130,11 +134,13 @@ function choose(newPart, newWait) {
   $("practice-wait").setAttribute("aria-pressed", String(wait));
   known = unpack(stored()[chosen()]);
   today = new Map();
-  summary = null;
   intro = "";
   follow();
   startGo();
   ready = !player.playing;
+  summary = ready ? recapOf(barsOf(moments, known), { wait }) : null;
+  if (summary && !wait) summary.text = `The song won't wait. ${summary.text}`;
+  refresh();
 }
 for (const button of bar.querySelectorAll("[data-part]")) {
   button.addEventListener("click", () => { if (button.dataset.part !== part) choose(button.dataset.part, wait); });
@@ -190,7 +196,7 @@ function refresh() {
     act.textContent = `Repeat ${summary.from === summary.to ? "it" : "them"}${slower}`;
   }
   $("practice-whole").hidden = !(stopped && detour);
-  $("practice-midi").hidden = !(stopped && keyboards.offered && !summary);
+  $("practice-midi").hidden = !(ready && keyboards.offered);
   state.dirty = true;
 }
 
@@ -235,6 +241,7 @@ player.addEventListener("loop", () => {
 
 on("frame", () => {
   if (!steps) return;
+  if (state.covered && !keyboards.names.length) { close(); return; }      // by the music stand, and with it the keys
   if (player.playing) {
     steps.pass(player.time, player.rate);
     waited = player.waited;

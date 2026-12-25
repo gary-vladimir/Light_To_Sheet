@@ -1,7 +1,7 @@
 // Practising without a page: what is asked for, what counts, when the song goes on, and what is said afterwards.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { barsOf, describeBar, momentsOf, nameBars, pack, Steps, summaryOf, unpack } from "../../static/js/practice-steps.js";
+import { barsOf, describeBar, momentsOf, nameBars, pack, recapOf, Steps, summaryOf, unpack } from "../../static/js/practice-steps.js";
 
 const [C, D, E, F, G, A] = [60, 62, 64, 65, 67, 69], LOW = 48;
 const NOTHING = { hand: null, note: null, wrong: false, done: null, leap: false };        // what a key says that doesn't count
@@ -547,6 +547,14 @@ describe("how it went", () => {
     assert.equal(say([0, 0, 0, 0], { before: [0, 0, 5, 6] }).text,
       "Bars 1 to 4 went without a stop. Bars 3 and 4 went better than last time.");
     assert.equal(say([0, 4, 0, 0], { before: [0, 1, 0, 0] }).text, "Bar 2 held you up the longest.", "what got worse goes unsaid");
+  });
+
+  test("what to begin with the next time", () => {
+    const tell = (costs, options) => recapOf(barsOf(moments, went(costs)), options);
+    assert.deepEqual(tell([0, 0.2, 3, 4, 0]), { text: "Last time bars 3 and 4 held you up the longest.", from: 2, to: 3 });
+    assert.equal(tell([0, 0, 4], { wait: false }).text, "Last time bar 3 gave you the most trouble.");
+    assert.equal(tell([0, 0.2, 0, 0.3]), null);
+    assert.equal(recapOf([]), null);
   });
 
   test("too little to go by", () => {
