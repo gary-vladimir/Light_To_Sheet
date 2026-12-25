@@ -6,6 +6,7 @@ tests start one each.
 
 from __future__ import annotations
 
+import ast
 import base64
 import json
 import os
@@ -116,6 +117,24 @@ def test_everything_is_loaded_soon_after(fresh):
     """, **NO_SIGN_IN)
     assert ready == [200, {"ready": True}]
     assert missing == []
+
+
+def test_what_is_put_off_exists():
+    """An import at the top of a file fails at once if something is missing or misspelt. Here, that is up to us."""
+    import app as web
+    from src import video_downloader
+
+    checked = 0
+    for module in (web, storage, video_downloader):
+        with open(module.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                part = getattr(module, node.value.id, None)
+                if isinstance(part, later.Later):
+                    assert hasattr(part, node.attr), f"{module.__name__} uses {node.value.id}.{node.attr}"
+                    checked += 1
+    assert checked > 20
 
 
 def test_a_part_that_is_broken_is_reported_and_holds_nothing_up(monkeypatch, caplog):
