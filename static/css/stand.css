@@ -96,10 +96,18 @@ html:not(.printing) .benches.covered { display: none; }
 .stand-tools button {
   width: 44px; height: 44px; padding: 10px;
   background: none; border: 0; border-radius: 50%;
-  opacity: 0; visibility: hidden; transition: opacity 0.25s, visibility 0s 0.25s;
+  opacity: 0; pointer-events: none; transition: opacity 0.25s;                      /* still there for a screen reader */
 }
-.stand-active .stand-tools button { opacity: 0.8; visibility: visible; transition: opacity 0.12s; }
-.stand-active .stand-tools button:hover { opacity: 1; background: color-mix(in srgb, var(--sheet-ink) 9%, transparent); }
+.stand-tools > * { grid-row: 1; }
+/* A mouse brings the tools back by moving. A finger can't without turning a page, so the way out and the music stay. */
+@media (hover: none), (pointer: coarse) {
+  .stand-tools button:where(#stand-close, #stand-play) { opacity: 0.5; pointer-events: auto; }
+}
+.stand-active .stand-tools button { opacity: 0.8; pointer-events: auto; transition: opacity 0.12s; }
+.stand-active .stand-tools button:active { opacity: 1; background: color-mix(in srgb, var(--sheet-ink) 9%, transparent); }
+@media (hover: hover) and (pointer: fine) {
+  .stand-active .stand-tools button:hover { opacity: 1; background: color-mix(in srgb, var(--sheet-ink) 9%, transparent); }
+}
 .stand-active .stand-tools button[aria-disabled="true"] { opacity: 0.25; background: none; cursor: default; }
 #stand-smaller .icon { width: 17px; height: 17px; margin: 5px 0 0 3px; stroke-width: 2.2; }
 #stand-larger .icon { width: 27px; height: 27px; margin: -2px; }
@@ -108,9 +116,18 @@ html:not(.printing) .benches.covered { display: none; }
 #stand-larger { grid-column: 4; }
 #stand-dark { grid-column: 6; }
 #stand-play { grid-column: 9; }
-.stand-number { grid-column: 5; text-align: center; font-size: 14px; white-space: nowrap; opacity: 0.6; transition: opacity 0.25s; }
+.stand-number { grid-column: 5; text-align: center; font-size: 14px; white-space: nowrap; opacity: 0.66; transition: opacity 0.25s; }
 .stand-active .stand-number { opacity: 0.9; }
 .stand-waiting .stand-number { visibility: hidden; }
+
+/* The first time it says here how to turn. The tools in its place come after that. */
+.stand-hint {
+  grid-column: 2 / 9; margin: 0; padding: 0 8px;
+  font-size: 14px; line-height: 1.25; text-align: center; text-wrap: balance;
+  opacity: 0; visibility: hidden; transition: opacity 0.25s, visibility 0s 0.25s;
+}
+.stand-telling .stand-hint { opacity: 0.9; visibility: visible; transition: opacity 0.25s; }
+.stand-telling .stand-tools > :not(#stand-close, #stand-play, .stand-hint) { opacity: 0; pointer-events: none; }
 
 /* ---- where the score is engraved ---- */
 .stand-strip { position: absolute; top: 0; left: 0; width: 100%; height: 0; visibility: hidden; pointer-events: none; }
@@ -124,6 +141,7 @@ html:not(.printing) .benches.covered { display: none; }
   }
   .stand-tools > * { grid-column: 1 !important; }
   #stand-close { grid-row: 1; }
+  .stand-tools > .stand-hint { grid-row: 2 / 8; align-self: center; padding: 0; font-size: 12px; text-wrap: wrap; }
   #stand-smaller { grid-row: 3; }
   #stand-larger { grid-row: 4; }
   .stand-number { grid-row: 5; font-size: 12px; line-height: 1.15; white-space: normal; }        /* "11–12 / 27" takes two lines */

@@ -40,7 +40,8 @@ built-in piano. On a phone, one of them fills the screen.
   detected beats.
 - **Read.** The *music stand* shows the score alone on the whole screen, in pages
   that turn by themselves while the song plays, and otherwise with a tap or a
-  page-turning pedal. Notes can be larger or smaller, the paper light or dark.
+  page-turning pedal. Notes can be larger or smaller, the paper light or dark, and
+  both are remembered on the device.
   Point at any note, in the score or the piano roll, and its name appears ("F♯,
   octave 4, right hand").
 - **Fingering, dynamics, pedal.** Switched on, the piano roll says which finger
@@ -59,7 +60,8 @@ built-in piano. On a phone, one of them fills the screen.
   split can be changed. Where two readings of the bars fit almost equally well (a
   freely played piece), the other one is offered as a single click. The score,
   the MIDI file and playback follow.
-- **Print.** *Print or save PDF* lays the score out on pages.
+- **Print.** *Print or save PDF* lays the score out on pages, with the notes sized to
+  fill them. What you changed a second ago is in it.
 
 When you come back, the page and your list of songs open at once, even while the
 server is still waking up or you are offline. It can be installed as an app.
