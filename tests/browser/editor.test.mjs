@@ -1,0 +1,230 @@
+// Correcting notes in a real browser: adding what was missed, stretching and
+// moving, places to check, undo and redo; by mouse, by keyboard and by finger.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { launch, openSong } from "./chrome.mjs";
+
+const { BASE_URL, SONG_ID } = process.env;
+let browser, page;
+
+/**
+ * Stands between page and server. No song has doubtful places for sure, so this
+ * one gets some: two blocks that were left out, and the fifth note isn't sure.
+ * The server knows nothing of them. With window.refusal set it takes no changes.
+ */
+function doubtful() {
+  const { fetch } = window;
+  let dismissed = [], kept = [];
+  window.fetch = async (address, options = {}) => {
+    if (!/\/api\/jobs\/[\w-]+$/.test(String(address))) return fetch(address, options);
+    if (options.method === "PATCH") {
+      if (window.refusal) return new Response(JSON.stringify({ error: window.refusal }), { status: 400 });
+      const body = JSON.parse(options.body);
+      if (body.edits) {
+        ({ dismissed, kept } = body.edits);
+        body.edits = { ...body.edits, dismissed: [], kept: [] };
+      }
+      options = { ...options, body: JSON.stringify(body) };
+    }
+    const response = await fetch(address, options);
+    if (!response.ok) return response;
+    const job = await response.json(), doc = job.transcription, [a, b] = [doc.detected[2], doc.detected[8]];
+    doc.maybe = [{ midi: 96, start: a.start, end: a.start + 0.5, hand: "R", why: "Smoke hides most of it." },
+      { midi: 33, start: b.start, end: b.start + 0.5, hand: "L", why: "faint" }];
+    doc.edits = { ...doc.edits, dismissed, kept };
+    doc.detected[4].unsure = true;
+    for (const n of doc.notes) if (n.id === 4 && !kept.includes(4)) n.unsure = true;
+    return new Response(JSON.stringify(job), { status: response.status, headers: { "Content-Type": "application/json" } });
+  };
+}
+
+const clear = () => fetch(`${BASE_URL}/api/jobs/${SONG_ID}`,
+  { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ edits: {} }) });
+
+before(async () => {
+  await clear();
+  browser = await launch();
+  page = await browser.page({ width: 1280, height: 800 });
+  await page.before(doubtful);
+  await openSong(page, BASE_URL, SONG_ID);
+});
+after(async () => {
+  await browser.close();
+  await clear();
+});
+
+const text = (selector, on = page) => on.eval((s) => document.querySelector(s).textContent.trim(), selector);
+const shown = (selector, on = page) => on.eval((s) => document.querySelector(s).getClientRects().length > 0, selector);
+const added = (on = page) => on.eval(() => window.video2notes.roll.notes.filter((n) => n.id >= 1000000));
+const noteOf = (id, on = page) => on.eval((id) => window.video2notes.roll.notes.find((n) => n.id === id), id);
+/** Wait until the server has these corrections and sends them back: test is asked about the document. */
+const saved = (test, on = page) => on.waitFor((test) => eval(test)(window.video2notes.state.job.transcription), { args: [String(test)], timeout: 60000 });
+/** A key and a moment in window coordinates. */
+const place = (midi, t, on = page) => on.eval((midi, t) => {
+  const { roll } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry(), [left, width] = g.blockX(midi);
+  return { x: box.left + left + width / 2, y: box.top + g.yOf(t) };
+}, midi, t);
+/** A white key and a moment in sight, with nothing near them. */
+const emptySpot = (on = page) => on.eval(() => {
+  const { roll } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry();
+  const near = (n, midi, t) => Math.abs(n.midi - midi) < 3 && n.end > t - 0.4 && n.start < t + 1.6;
+  for (let y = g.laneH * 0.7; y > g.laneH * 0.4; y -= 5) {
+    for (let midi = 84; midi > 40; midi--) {
+      const t = g.timeAt(y), [left, width] = g.blockX(midi);
+      if (![1, 3, 6, 8, 10].includes(midi % 12) && left > 40 && left < g.w - 40 && !roll.notes.some((n) => near(n, midi, t))) return { x: box.left + left + width / 2, y: box.top + y, midi, t };
+    }
+  }
+  return null;
+});
+
+test("a click puts a note where one was missed, and the score gets it too", async () => {
+  await page.key("n");
+  assert.equal(await page.eval(() => document.querySelector("#add-notes").getAttribute("aria-pressed")), "true");
+  assert.equal(await page.eval(() => document.querySelector("#xray").checked), true, "the video shows where they are missing");
+  const spot = await emptySpot();
+  await page.click(spot);
+  const [note, ...more] = await added();
+  assert.equal(more.length, 0);
+  assert.equal(note.midi, spot.midi);
+  assert.ok(Math.abs(note.start - spot.t) < 0.2 && note.end - note.start > 0.05, `at ${spot.t}: from ${note.start} to ${note.end}`);
+  assert.equal(await page.eval(() => window.video2notes.roll.selected), note.id);
+  assert.equal(await text("#fixes-text"), "1 correction");
+
+  await page.key("n");
+  assert.equal(await page.eval(() => document.querySelector("#xray").checked), false, "and goes when they are all in");
+  await saved((doc) => doc.edits.added.length === 1 && doc.notes.some((n) => n.id >= 1000000));
+  await page.waitFor((id) => window.video2notes.sheet.bars.some((b) => b && b.heads.some((h) => h.id === id)), { args: [note.id], timeout: 60000 });
+});
+
+test("it is stretched by its end, moved by its middle, and named by the keys", async () => {
+  const [note] = await added();
+  const end = await place(note.midi, note.end);
+  await page.drag({ x: end.x, y: end.y + 1 }, { x: end.x, y: end.y - 60 });
+  const longer = await noteOf(note.id);
+  assert.ok(longer.end > note.end + 0.15, `${note.end} became ${longer.end}`);
+  assert.equal(longer.start, note.start);
+
+  const from = await place(longer.midi, (longer.start + longer.end) / 2), to = await place(longer.midi + 5, 0);
+  await page.drag(from, { x: to.x, y: from.y });
+  assert.equal((await noteOf(note.id)).midi, note.midi + 5);
+  assert.equal((await noteOf(note.id)).start, note.start);
+
+  await page.key("ArrowUp");
+  await page.key("ArrowUp");
+  await page.key("ArrowDown");
+  assert.equal((await noteOf(note.id)).midi, note.midi + 6);
+  const { hand } = await noteOf(note.id);
+  await page.key("h");
+  assert.notEqual((await noteOf(note.id)).hand, hand);
+});
+
+test("the menu does the same in small steps", async () => {
+  const [note] = await added();
+  await page.key("Enter");
+  assert.ok(await shown("#note-menu"));
+  await page.click("[data-step='pitch:-1']");
+  await page.click("[data-step='length:1']");
+  const now = await noteOf(note.id);
+  assert.equal(now.midi, note.midi - 1);
+  assert.ok(now.end > note.end);
+  await page.key("Escape");
+  assert.ok(!await shown("#note-menu"));
+});
+
+test("every step is undone and done again, up to undoing all", async () => {
+  const [last] = await added();
+  let steps = 0;
+  while ((await added()).length && steps < 20) { await page.key("z", { meta: true }); steps++; }
+  assert.ok(steps >= 6, `${steps} steps`);
+  assert.equal(await shown("#fixes"), false);
+  for (let i = 0; i < steps; i++) await page.key("z", { meta: true, shift: true });
+  assert.deepEqual((await added())[0], last);
+
+  await page.click("#fixes-more");
+  await page.click("#fixes-clear");
+  assert.equal((await added()).length, 0);
+  await page.click("#fixes-undo");
+  assert.deepEqual((await added())[0], last);
+  await page.click("#fixes-redo");
+  await saved((doc) => doc.edits.added.length === 0);
+});
+
+test("a correction in the score is one like any other", async () => {
+  await page.waitFor(() => document.querySelector("#paper-status").hidden && !window.video2notes.sheet.bars.some((b) => b && b.heads.some((h) => h.id >= 1000000)), { timeout: 60000 });
+  await page.click("#fix-mode");
+  const head = await page.eval(() => {
+    const { sheet, roll } = window.video2notes, h = sheet.bars.find((b) => b && b.heads.length).heads[0], box = document.querySelector("#paper").getBoundingClientRect();
+    return { x: box.left + h.x + h.w / 2, y: box.top + h.y + h.h / 2, id: h.id, hand: roll.notes.find((n) => n.id === h.id).hand };
+  });
+  await page.click(head);
+  assert.notEqual((await noteOf(head.id)).hand, head.hand);
+  assert.equal(await text("#fix-count"), "1 correction");
+  await page.click("#fix-undo");
+  assert.equal((await noteOf(head.id)).hand, head.hand);
+  await page.click("#fix-done");
+});
+
+test("doubtful places are asked about one after the other", async () => {
+  assert.equal(await text("#doubts-count"), "3 places to check");
+  await page.key("Home");
+  await page.click("#doubts-open");
+  assert.match(await text("#check-what"), /^C7, right hand.*Smoke hides most of it\.$/);
+  await page.key("y");
+  assert.deepEqual((await added()).map((n) => n.midi), [96]);
+  await page.key("y");                                  // the note that isn't sure stays
+  assert.match(await text("#check-what"), /^A1, left hand, bar \d+\.$/);
+  await page.key("n");
+  assert.equal(await shown("#check-card"), false);
+  assert.equal(await shown("#doubts-open"), false);
+  assert.equal(await text("#said"), "All places are checked.");
+  await saved((doc) => doc.edits.dismissed.length === 1 && doc.edits.kept.length === 1 && doc.edits.added.length === 1);
+
+  for (let i = 0; i < 3; i++) await page.key("z", { meta: true });
+  assert.equal(await text("#doubts-count"), "3 places to check");
+  await saved((doc) => doc.edits.added.length === 0);
+});
+
+test("what the server refuses goes back, and it says why", async () => {
+  await page.eval(() => { window.refusal = "That note is too long."; });
+  const id = await page.eval(() => {
+    const { roll, player } = window.video2notes, note = roll.notes[3];
+    player.seek(note.start - 0.5);
+    roll.select(note.id);
+    roll.canvas.focus();
+    return note.id;
+  });
+  await page.key("Delete");
+  assert.equal(await noteOf(id), undefined);
+  await page.waitFor(() => document.querySelector("#said").textContent);
+  assert.equal(await text("#said"), "That couldn't be saved, so it is back as it was. That note is too long.");
+  assert.ok(await noteOf(id));
+  await page.eval(() => { window.refusal = ""; });
+});
+
+test("on a phone a finger adds and stretches, and the menu lies below", async () => {
+  const phone = await browser.page({ width: 375, height: 812, mobile: true });
+  await openSong(phone, BASE_URL, SONG_ID);
+  const count = (n) => phone.waitFor((n) => window.video2notes.roll.notes.filter((n) => n.id >= 1000000).length === n, { args: [n] });
+  await phone.tap("#tab-roll");
+  await phone.waitFor(() => document.querySelector("#add-notes").getClientRects().length);
+  await phone.tap("#add-notes");
+  await phone.waitFor(() => document.querySelector("#add-notes").getAttribute("aria-pressed") === "true");
+  const spot = await emptySpot(phone);
+  await phone.swipe(spot, { x: spot.x, y: spot.y - 70 });
+  await count(1);
+  const [note] = await added(phone);
+  assert.equal(note.midi, spot.midi);
+  assert.ok(note.end - note.start > 0.25, `from ${note.start} to ${note.end}`);
+  await phone.waitFor(() => document.querySelector("#note-menu").getClientRects().length);
+  const menu = await phone.box("#note-menu");
+  assert.ok(menu.x === 0 && menu.w === 375 && menu.y + menu.h === 812 && menu.h < 220, JSON.stringify(menu));
+  await phone.tap("#note-remove");
+  await count(0);
+  await phone.tap("#fixes-undo");
+  await count(1);
+  await saved((doc) => doc.edits.added.length === 1, phone);
+  assert.deepEqual(phone.problems, []);
+  await phone.close();
+});
+
+test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));

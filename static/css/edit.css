@@ -28,16 +28,23 @@
 .fix-steps button:disabled { opacity: 0.4; cursor: default; }
 
 /* One line that says what can be done. When it doesn't fit it is left out, not
-   cut: its text wraps into a second line nobody sees. What has to be said (that
-   something went wrong, that all is checked) is said below the bar, for a moment. */
+   cut: its text wraps into a second line nobody sees. */
 .roll-line { flex: 1 1 0; min-width: 0; height: 22px; margin: 0; display: flex; flex-wrap: wrap; overflow: hidden; line-height: 22px; color: var(--ink-faint); }
 .roll-line::before { content: ""; width: 0; height: 22px; }
 .roll-line span { flex: none; white-space: nowrap; }
-.roll-line.said {
-  position: absolute; z-index: 5; left: 0; right: 0; top: 100%; height: auto; padding: 8px 12px;
-  background: var(--night-3); border-bottom: 1px solid var(--line-strong); color: var(--ink);
+
+/* What has to be said about the corrections: that one was refused, that all
+   places are checked. It floats over roll and score for a while. */
+.benches { position: relative; }
+.said {
+  position: absolute; z-index: 6; top: 56px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: min(460px, 100% - 24px); margin: 0; padding: 9px 16px;
+  background: var(--night-3); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 9px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); font-size: 14px; line-height: 1.4; pointer-events: none;
+  transition: opacity 0.15s;
 }
-.roll-line.said span { flex: 1; white-space: normal; }
+.said:empty { opacity: 0; }
+@media print { .said { display: none; } }
 
 @container (max-width: 640px) {
   .roll-bar .word { display: none; }

@@ -223,17 +223,16 @@ holdScore(() => {
 // ---- the bar above the roll ---------------------------------------------------
 const touch = window.matchMedia("(pointer: coarse)");
 const usual = () => (countEdits(now.edits) ? "" : `${touch.matches ? "Tap" : "Click"} a note to correct it`);
-let message = "", advice = null, sayTimer = 0;
+let advice = null, sayTimer = 0;
 
-/** Something to tell, in the bar above the roll, for a while or (without ms) until something else happens. */
+/** Something to tell, over the roll and the score, for a while or (without ms) until something else happens. */
 export function say(text, ms = 0) {
   clearTimeout(sayTimer);
-  message = text;
+  $("said").textContent = text;
   if (text && ms) sayTimer = setTimeout(() => say(""), ms);
-  showBar();
 }
 
-/** What can be done just now, while there is nothing more important to say; null goes back to the usual. */
+/** What can be done just now, in the bar above the roll; null goes back to the usual. */
 export function hint(text) {
   advice = text;
   showBar();
@@ -241,8 +240,7 @@ export function hint(text) {
 
 function showBar() {
   const count = countEdits(now.edits), counted = `${count} correction${count === 1 ? "" : "s"}`;
-  $("roll-line-text").textContent = message || (advice ?? usual());
-  $("roll-line").classList.toggle("said", Boolean(message));
+  $("roll-line-text").textContent = advice ?? usual();
   $("fixes").hidden = !count;
   $("fixes-text").textContent = count ? counted : "";
   $("fixes-what").textContent = describeEdits(now.edits);

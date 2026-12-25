@@ -175,7 +175,7 @@ const doubtful = () => {
   const doc = song({ transpose: 12, more: { maybe: [
     { midi: 72, start: 5, end: 5.5, hand: "R", why: "Half hidden by smoke" }, { midi: 60, start: 1.2, end: 1.4, hand: "L", why: "" },
     { midi: 50, start: 0.2, end: 0.6, hand: "L", why: "" }] } });
-  doc.notes[2].unsure = true;
+  doc.detected[2].unsure = doc.notes[2].unsure = true;
   return doc;
 };
 
@@ -200,6 +200,15 @@ test("doubts are open until somebody has settled them", () => {
   for (const shape of [{ midi: 80 }, { hand: "L" }]) {
     assert.deepEqual(open(reshape(doc, {}, 2, shape)), ["maybe:2", "maybe:0"], "who corrects a note has looked at it");
   }
+});
+
+test("a note that was confirmed is doubtful again when that is undone", () => {
+  const doc = doubtful();
+  delete doc.notes[2].unsure;                                            // the server has worked it in by now
+  doc.edits = { kept: [2] };
+  const open = (edits) => openDoubts(doc, edits, corrected(doc, edits)).map((d) => d.key);
+  assert.ok(!open(doc.edits).includes("note:2"));
+  assert.ok(open({}).includes("note:2"));
 });
 
 test("undo and redo walk back and forth, and a new change forgets what was undone", () => {

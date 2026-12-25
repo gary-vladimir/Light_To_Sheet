@@ -92,7 +92,10 @@ export function corrected(doc, edits) {
     };
     if (note.midi < 0 || note.midi > 127) return;
     note.ring = e.changed[id] ? ringOf(raw, note) : raw.ring || 0;
-    if (was && SHAPE.every((key) => was[key] === note[key]) && was.hand === note.hand && (was.ring || 0) === note.ring) {
+    // Whoever has corrected or confirmed a note has looked at it.
+    note.unsure = Boolean(raw.unsure) && !(e.changed[id] || e.hands[id] || e.kept.includes(id));
+    if (was && [...SHAPE, "hand"].every((key) => was[key] === note[key]) && (was.ring || 0) === note.ring
+      && Boolean(was.unsure) === note.unsure) {
       out.push(was);
       return;
     }
@@ -267,8 +270,7 @@ export function openDoubts(doc, edits, notes) {
     out.push({ key: `maybe:${i}`, maybe: i, midi, start: m.start, end: m.end, hand: m.hand || "R", why: m.why || "" });
   });
   for (const n of notes) {
-    if (!n.unsure || e.kept.includes(n.id) || e.changed[n.id] || e.hands[n.id]) continue;    // looked at already
-    out.push({ key: `note:${n.id}`, id: n.id, midi: n.midi, start: n.start, end: n.end, hand: n.hand, why: n.why || "" });
+    if (n.unsure) out.push({ key: `note:${n.id}`, id: n.id, midi: n.midi, start: n.start, end: n.end, hand: n.hand, why: n.why || "" });
   }
   return out.sort((a, b) => a.start - b.start || a.midi - b.midi);
 }
