@@ -29,7 +29,8 @@ function doubtful() {
     const response = await fetch(address, options);
     if (!response.ok) return response;
     const job = await response.json(), doc = job.transcription, [a, b] = [doc.detected[2], doc.detected[8]];
-    doc.maybe = [{ midi: 96, start: a.start, end: a.start + 0.5, hand: "R", why: "Smoke hides most of it." },
+    const highest = Math.min(12 * Math.floor(doc.keyboard.midi_high / 12), 96);       // the last C of its keyboard
+    doc.maybe = [{ midi: highest, start: a.start, end: a.start + 0.5, hand: "R", why: "Smoke hides most of it." },
       { midi: 33, start: b.start, end: b.start + 0.5, hand: "L", why: "faint" }];
     doc.edits = { ...doc.edits, dismissed, kept };
     doc.detected.forEach((n, i) => { n.unsure = i === 4; });
@@ -204,9 +205,9 @@ test("doubtful places are asked about one after the other", async () => {
   assert.equal(await text("#doubts-count"), "3 places to check");
   await page.key("Home");
   await page.click("#doubts-open");
-  assert.match(await text("#check-what"), /^C7, right hand.*Smoke hides most of it\.$/);
+  assert.match(await text("#check-what"), /^C\d, right hand.*Smoke hides most of it\.$/);
   await page.key("y");
-  assert.deepEqual((await added()).map((n) => n.midi), [96]);
+  assert.deepEqual((await added()).map((n) => n.midi), [await page.eval(() => window.video2notes.state.job.transcription.maybe[0].midi)]);
   await page.key("y");                                  // the note that isn't sure stays
   assert.match(await text("#check-what"), /^A1, left hand, bar \d+\.$/);
   await page.key("n");
@@ -239,6 +240,7 @@ test("what the server refuses goes back, and it says why", async () => {
 
 test("on a phone a finger adds and stretches, and the menu lies below", async () => {
   const phone = await browser.page({ width: 375, height: 812, mobile: true });
+  await phone.before(doubtful);
   await openSong(phone, BASE_URL, SONG_ID);
   const count = (n) => phone.waitFor((n) => window.video2notes.roll.notes.filter((n) => n.id >= 1000000).length === n, { args: [n] });
   await phone.tap("#tab-roll");
@@ -263,11 +265,36 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   await phone.waitFor(() => document.querySelector("#note-menu").getClientRects().length);
   const menu = await phone.box("#note-menu");
   assert.ok(menu.x === 0 && menu.w === 375 && menu.y + menu.h === 812 && menu.h < 220, JSON.stringify(menu));
+  // Past the edge of what is showing: the picture goes along, and where the keyboard ends it grows.
+  const last = await phone.eval(() => window.video2notes.roll.high);
+  const outside = await phone.eval((id, steps) => {
+    const { roll } = window.video2notes, button = document.querySelector("[data-step='pitch:1']"), missing = [];
+    for (let i = 0; i < steps; i++) {
+      button.click();
+      const n = roll.notes.find((n) => n.id === id), g = roll.geometry(), [left, width] = g.blockX(n.midi);
+      if (left < 0 || left + width > g.w) missing.push(n.midi);
+    }
+    return missing;
+  }, note.id, last + 3 - note.midi);
+  assert.deepEqual(outside, []);
+  assert.equal((await noteOf(note.id, phone)).midi, Math.min(last + 3, 108));
+
   await phone.tap("#note-remove");
   await count(0);
   await phone.tap("#fixes-undo");
   await count(1);
   await saved((doc) => doc.edits.added.length === 1, phone);
+
+  // What is asked about stands well in sight, above the card that asks.
+  await phone.eval(() => window.video2notes.player.seek(window.video2notes.player.start));
+  await phone.tap("#doubts-open");
+  await phone.sleep(700);
+  assert.match(await text("#check-what", phone), /^C\d/);
+  const seen = await phone.eval(() => {
+    const { roll, state } = window.video2notes, [{ midi, start }] = state.job.transcription.maybe, g = roll.geometry(), [left, width] = g.blockX(midi);
+    return { left, right: g.w - left - width, above: g.yOf(start), below: document.querySelector("#check-card").getBoundingClientRect().top - roll.canvas.getBoundingClientRect().top - g.yOf(start) };
+  });
+  assert.ok(seen.left >= 0 && seen.right >= 0 && seen.above > 150 && seen.below > 60, JSON.stringify(seen));
   assert.deepEqual(phone.problems, []);
   await phone.close();
 });
