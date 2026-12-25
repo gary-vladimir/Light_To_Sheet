@@ -559,26 +559,28 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
     not_a_number = client.patch(f"/api/jobs/{job_id}", data='{"edits": {"changed": {"3": {"start": NaN}}}}',
                                 content_type="application/json")
     assert not_a_number.status_code == 400
+    assert client.patch(f"/api/jobs/{job_id}", json=["deleted", 1]).status_code == 200      # says nothing we know
     assert _open(client, job_id) == before
 
 
 @pytest.fixture()
 def busy(client, monkeypatch):                                              # noqa: F811
-    """A song on whose notes the server works until it is told to ``finish``; ``started`` says that it has begun."""
+    """A song on which the server works until it is told to ``finish``; ``started`` says that it has begun."""
     import app as web
 
+    save = web._save_notation
     work = SimpleNamespace(web=web, job=f"/api/jobs/{_saved_song()}", started=threading.Event(), finish=threading.Event())
 
     def slowly(*args):
         work.started.set()
         assert work.finish.wait(30)
-        return reinterpret(*args)
+        return save(*args)
 
     def ask(method, **body):
         answer = web.app.test_client().open(work.job, method=method, json=body or None)
         return answer.status_code, answer.get_json()
 
-    monkeypatch.setattr(web, "reinterpret", slowly)
+    monkeypatch.setattr(web, "_save_notation", slowly)
     work.ask = ask
     with ThreadPoolExecutor() as pool:
         work.meanwhile = lambda *args, **body: pool.submit(ask, *args, **body)

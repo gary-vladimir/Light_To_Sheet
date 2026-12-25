@@ -836,7 +836,9 @@ def api_job_update(user, job_id: str):
     if not job:
         return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
 
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
     title = body.get("title")
     if title is not None:
         title = str(title).strip()
