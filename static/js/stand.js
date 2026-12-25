@@ -550,7 +550,7 @@ on("engraved", () => {
   onsets = countOnsets(currentDoc().music.noteheads);
   $("stand-open").hidden = !dialog.showModal || !ready;
   if (!dialog.open) return;
-  if (ready) layOut(); else say("The score couldn't be loaded. Check your connection, then open the song again.", true);
+  if (ready) layOut(); else say("The score couldn't be loaded. Close the music stand to try again.", true);
 });
 on("leave", () => {
   dialog.close();
