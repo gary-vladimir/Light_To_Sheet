@@ -177,6 +177,19 @@ for (const [kind, habits] of Object.entries(KINDS)) {
       assert.ok(w.apart(5) < 0.08, `${w.apart(5).toFixed(3)} s apart at full speed again`);
     });
 
+    test(`${who}: another speed right after a jump`, () => {
+      const w = world({ videoLeads, ...habits });
+      w.song.play();
+      w.run(3);
+      w.song.seek(20);
+      w.run(1);
+      w.song.setRate(0.5);
+      w.run(4);
+      assert.ok(w.song.time > 22, `it goes on, and isn't still at ${w.song.time.toFixed(2)}`);
+      assert.ok(w.apart(2) < 0.08, `${w.apart(2).toFixed(3)} s apart`);
+      assert.equal(w.frames.filter((f) => f.now > w.now - 3.5 && f.stalled).length, 0);
+    });
+
     test(`${who}: a loop comes round again and again`, () => {
       const w = world({ videoLeads, ...habits });
       w.song.setLoop([10, 13]);
@@ -219,6 +232,17 @@ test("a hiccup of a silent video doesn't interrupt the music", () => {
   w.run(4);
   assert.equal(w.frames.filter((f) => f.now > 2 && f.stalled).length, 0);
   assert.ok(w.apart(1) < 0.05);
+});
+
+test("the piano starts where the video already is", () => {
+  const w = world({ jumps: 0.05 });
+  // A busy computer: it takes a while to notice that the video runs.
+  w.song.play();
+  while (w.video.real !== "playing") w.run(FRAME);
+  for (let i = 0; i < 8; i++) { w.now += FRAME; w.video.step(FRAME); }
+  w.run(0.1);
+  assert.ok(!w.song.stalled && w.apart(0.05) < 0.02, `${w.apart(0.05).toFixed(3)} s apart`);
+  assert.equal(w.video.log.filter(([what]) => what === "rate").length, 0);
 });
 
 test("it learns how long the jumps of a silent video take", () => {

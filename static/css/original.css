@@ -35,7 +35,7 @@
 
 /* ---- the picture ---- */
 .original-stage { position: relative; overflow: hidden; }
-.original-stage video { position: absolute; display: block; max-width: none; cursor: pointer; }
+.original-stage video { position: absolute; display: block; max-width: none; cursor: pointer; touch-action: none; }
 .original-outlines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .original-youtube, .original-youtube iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .original-wait {

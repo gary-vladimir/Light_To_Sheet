@@ -91,7 +91,7 @@ function build() {
     remember("original.outlines", box.checked);
     if (outlines) outlines.setOn(box.checked);
   });
-  panel.stage.addEventListener("click", (e) => { if (e.target === video?.el) player.toggle(); });
+  bindPicture();
   panel.input.addEventListener("change", () => { if (panel.input.files[0]) choose(panel.input.files[0]); });
 
   // A file can also be dropped here.
@@ -143,8 +143,9 @@ function drop() {
 }
 
 function closeByHand() {
+  const inside = panel.section.contains(document.activeElement);
   close();
-  (opener.offsetParent ? opener : $("song-more")).focus({ preventScroll: true });
+  if (inside) (opener.offsetParent ? opener : $("song-more")).focus({ preventScroll: true });
 }
 
 const toggle = () => (isOpen() ? closeByHand() : open());
@@ -378,6 +379,35 @@ function bindEdge() {
   edge.addEventListener("dblclick", () => set(null));
 }
 
+/** A click on the picture plays or pauses; dragging moves the notes along, as in the piano roll. */
+function bindPicture() {
+  const { stage } = panel;
+  let held = false;
+  stage.addEventListener("pointerdown", (down) => {
+    if (held || down.button || down.target !== video?.el) return;
+    const { keyboard, engine } = currentDoc(), playing = player.playing, from = player.time;
+    const speed = engine?.scroll_speed ? (engine.scroll_speed * video.el.clientWidth) / keyboard.frame_width : 0;     // pixels a second
+    const gesture = new AbortController();
+    let dragging = false;
+    held = true;
+    stage.setPointerCapture(down.pointerId);
+    const listen = (type, fn) => stage.addEventListener(type, (e) => { if (e.pointerId === down.pointerId) fn(e); }, { signal: gesture.signal });
+    listen("pointermove", (e) => {
+      const way = e.clientY - down.clientY;
+      if (!speed || (!dragging && Math.abs(way) < 5)) return;            // a wobble is still a click
+      if (!dragging) { dragging = true; player.pause(); }
+      player.seek(from + way / speed);
+    });
+    const done = (e) => {
+      held = false;
+      gesture.abort();
+      if (dragging) { if (playing) player.play(); } else if (e.type === "pointerup") player.toggle();
+    };
+    listen("pointerup", done);
+    listen("pointercancel", done);
+  });
+}
+
 // ---- the song and its video ------------------------------------------------------
 player.addEventListener("state", () => { if (duet) { loud(); duet.songChanged(); } });
 player.addEventListener("seek", () => { if (duet) duet.songJumped(); });
@@ -393,9 +423,19 @@ let keysShown = "";
 on("frame", () => {
   if (!duet) return;
   if (outlines && !player.playing) outlines.draw();      // something else has changed: a note, or which one is chosen
+  if (video.state === "playing" && video.rates && !video.rates.includes(player.rate)) {
+    // A few videos on YouTube know only one speed.
+    $("speed").value = "1";
+    player.setRate(1);
+    say("This video can't be slowed down.");
+  }
   duet.tick();
   loud();
   wait(duet.waited > 0.5);
+  if (duet.waited > 10 && panel.note.hidden) {
+    say("The video isn't getting any further.", button("Go on without it", closeByHand));
+    panel.note.dataset.about = "waiting";
+  } else if (!duet.waited && panel.note.dataset.about === "waiting") say("");
   const keys = `${roll.low} ${roll.high}`;           // practising can bring the keys closer
   if (keys !== keysShown) { keysShown = keys; fit(); }
 });

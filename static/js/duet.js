@@ -131,7 +131,8 @@ export class Duet {
     this.reckoning = new Reckoning(video.exact);
     this.asked = false;            // the video has been told to play
     this.toldAt = -Infinity;       // when it was last told anything
-    this.aim = null;               // where it was last told to go: { time, at }
+    this.aim = null;               // where it was told to go, until it says that it is there: { time, at }
+    this.jumpedAt = -Infinity;     // when that was
     this.ahead = 0.1;              // how long a jump takes the video; learned from the last one
     this.landing = false;          // it has jumped and the song hasn't waited: see how late it comes
     this.lostAt = null;            // since when it isn't running although it should
@@ -251,11 +252,13 @@ export class Duet {
 
   _steerVideo(time, now) {
     const { song, video } = this;
-    const late = song.time - time;
+    let late = song.time - time;
     if (song.stalled) {
       // The song had played on a little while the video was loading. That catches up first.
       if (late > 0.03 && late < 2 * PATIENCE) return;
       song.setStalled(false);
+      // The video has been running for a moment: the song starts where it is by now.
+      if (late < 0 && late > -FAR) { song.sync(time); late = 0; }
     }
     this.lostAt = null;
     if (this.landing) {
@@ -264,7 +267,7 @@ export class Duet {
     }
     const speed = steer(late, song.rate, video.rate, video.rates);
     if (speed !== null) this._run(speed);
-    else if (!this.aim || now - this.aim.at > 1.5) this.songJumped();
+    else if (now - this.jumpedAt > 1.5) this.songJumped();
   }
 
   /** Whether the video is running (not starting, jumping or loading); if so, take down its time. */
@@ -281,7 +284,7 @@ export class Duet {
       // For a moment after a jump YouTube still tells the time from before it.
       const past = now - aim.at;
       if (past < 4 && (time < aim.time - 0.3 || time > aim.time + 0.3 + past * video.rate)) return false;
-      if (past >= 4) this.aim = null;
+      this.aim = null;
     }
     // What YouTube says is only right again a while after a change of speed.
     reckoning.hear(now, time, video.exact || now - this.turnedAt > SETTLES);
@@ -302,12 +305,12 @@ export class Duet {
 
   _pause(fade = 0) {
     this.asked = false;
-    this.toldAt = this.now();
+    this.toldAt = this.now() + fade;
     this.video.pause(fade);
   }
 
   _jump(time) {
-    this.toldAt = this.now();
+    this.toldAt = this.jumpedAt = this.now();
     this.aim = { time, at: this.now() };
     this._since = null;
     this.reckoning.forget();
