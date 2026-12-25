@@ -112,6 +112,8 @@ describe("on a desk", () => {
   });
 
   test("put away while it scrolls by itself, the score comes back at the playhead", async () => {
+    await page.size({ width: 1280, height: 480 });          // or a short song has nothing to scroll
+    await engraved(page);
     await jump(0);
     await arrived();
     await page.eval(async () => {
@@ -125,6 +127,7 @@ describe("on a desk", () => {
     await page.click("#tab-both");
     await arrived();
     assert.equal(await page.box("#to-playhead"), null, "nobody has scrolled");
+    await page.size({ width: 1280, height: 800 });
   });
 
   test("the divider moves by mouse and by keyboard, and stays there", async () => {
