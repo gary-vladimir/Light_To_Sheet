@@ -1,1 +1,387 @@
-// The original video, playing along with the score.
+// The original video, playing along with the score and the piano roll.
+//
+// The server throws a video away once it is transcribed. So it comes from
+// YouTube if the song was made from a link, and otherwise from this device: the
+// file that was transcribed a moment ago, or one the person picks. YouTube is
+// not asked for anything before somebody opens the video, and a file is played
+// from where it is, never uploaded.
+//
+// The Duet (duet.js) keeps the two in step, videos.js plays them, and here is
+// the place on the page: above the piano roll, so that a note falls in the same
+// column in both and the score keeps its height.
+
+import { $, clock, recall, remember } from "./util.js";
+import { currentView } from "./layout.js";
+import { shortcut } from "./keys.js";
+import { currentDoc, on, player, roll, state } from "./studio.js";
+import { shareAfter, shareAt } from "./views.js";
+import { Duet, sameLength, youtubeId } from "./duet.js";
+import { cutAt, heightOf, pictureOver } from "./picture.js";
+import { FileVideo, YouTubeVideo } from "./videos.js";
+
+const SAMPLE = { name: "Ode to Joy (sample).mp4", address: "/static/sample/ode-to-joy.mp4" };
+const benches = $("benches"), opener = $("original-open");
+const small = window.matchMedia("(max-width: 900px)");
+const beside = window.matchMedia("(max-width: 900px) and (max-height: 520px)");     // a phone on its side
+
+const files = new Map();       // the videos of this visit: a song's id -> its File
+let panel = null;              // the parts of the panel, once it has been opened
+let video = null, duet = null; // what is playing in it; the duet comes when the video is ready
+let sound = recall("original.sound", "original");       // what to hear: "original", "piano" or "both"
+let volume = null;             // how loud the video has been told to be
+
+/** Keep the file a song was made from, for as long as the page is open. */
+export function keepVideo(id, file) { files.set(id, file); }
+
+const isOpen = () => Boolean(panel) && !panel.section.hidden;
+
+// ---- the panel ----------------------------------------------------------
+const MARKUP = `
+  <div class="pane-bar original-bar">
+    <span class="original-title">Original video</span>
+    <span class="original-hear" hidden>
+      <span class="original-lead">Hear</span>
+      <span class="choice" role="group" aria-label="What to hear">
+        <button type="button" data-sound="original">Original</button>
+        <button type="button" data-sound="piano">Piano</button>
+        <button type="button" data-sound="both">Both</button>
+      </span>
+    </span>
+    <button type="button" class="icon-btn original-close" aria-label="Close the video" title="Close the video (O)">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <p class="original-note" role="status" hidden></p>
+  <div class="original-stage">
+    <p class="original-wait" role="status" hidden>Loading the video…</p>
+  </div>
+  <div class="original-edge" role="separator" tabindex="0" aria-orientation="horizontal"
+       aria-label="Height of the video" aria-valuemin="20" aria-valuemax="75"></div>
+  <input type="file" accept="video/*,.mkv" tabindex="-1" hidden>`;
+
+function build() {
+  const section = document.createElement("section");
+  section.className = "original";
+  section.id = "original";
+  section.setAttribute("aria-label", "Original video");
+  section.innerHTML = MARKUP;
+  const find = (selector) => section.querySelector(selector);
+  panel = {
+    section, title: find(".original-title"), hear: find(".original-hear"), note: find(".original-note"),
+    stage: find(".original-stage"), wait: find(".original-wait"), edge: find(".original-edge"), input: find("input"),
+  };
+  benches.prepend(section);
+
+  find(".original-close").addEventListener("click", closeByHand);
+  for (const button of section.querySelectorAll("[data-sound]")) {
+    button.addEventListener("click", () => {
+      sound = button.dataset.sound;
+      remember("original.sound", sound);
+      hear();
+    });
+  }
+  panel.stage.addEventListener("click", (e) => { if (e.target === video?.el) player.toggle(); });
+  panel.input.addEventListener("change", () => { if (panel.input.files[0]) choose(panel.input.files[0]); });
+
+  // A file can also be dropped here.
+  const carriesFile = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+  section.addEventListener("dragover", (e) => { if (carriesFile(e)) { e.preventDefault(); section.classList.add("dropping"); } });
+  section.addEventListener("dragleave", () => section.classList.remove("dropping"));
+  section.addEventListener("drop", (e) => {
+    if (!carriesFile(e)) return;
+    e.preventDefault();
+    section.classList.remove("dropping");
+    if (e.dataTransfer.files[0]) choose(e.dataTransfer.files[0]);
+  });
+
+  bindEdge();
+  new ResizeObserver(fit).observe(section);
+  new ResizeObserver(fit).observe(benches);
+  new MutationObserver(fit).observe(benches, { attributeFilter: ["data-view"] });
+}
+
+function open() {
+  if (!panel) build();
+  panel.section.hidden = false;
+  benches.classList.add("with-original");
+  opener.setAttribute("aria-pressed", "true");
+  const job = state.job;
+  if (files.has(job.job_id)) showFile(files.get(job.job_id));
+  else if (job.source_filename === SAMPLE.name) showSample();
+  else if (job.source_type === "youtube" && youtubeId(job.source_url)) showYouTube(job.source_url);
+  else ask();
+}
+
+function close() {
+  if (!isOpen()) return;
+  drop();
+  panel.section.hidden = true;
+  benches.classList.remove("with-original");
+  opener.setAttribute("aria-pressed", "false");
+}
+
+/** Take the video away. The song goes on without it. */
+function drop() {
+  if (video) video.close();
+  video = duet = volume = null;
+  player.setStalled(false);
+  player.setMuted(false);
+  for (const el of [...panel.stage.children]) if (el !== panel.wait) el.remove();
+  panel.wait.hidden = true;
+  say("");
+}
+
+function closeByHand() {
+  close();
+  (opener.offsetParent ? opener : $("song-more")).focus({ preventScroll: true });
+}
+
+const toggle = () => (isOpen() ? closeByHand() : open());
+
+// ---- where the video comes from -------------------------------------------
+function showFile(file, { chosen = false } = {}) {
+  start(new FileVideo(file));
+  if (!chosen) return;
+  const mine = video;
+  mine.addEventListener("ready", () => {
+    const expected = currentDoc().video?.duration;
+    if (sameLength(mine.duration, expected)) { files.set(state.job.job_id, file); return; }
+    say(`This one is ${clock(mine.duration)} long, the video these notes were read from ${clock(expected)}. Is it the same one?`,
+      button("Choose another", pick));
+  });
+}
+
+async function showSample() {
+  drop();
+  wait(true);
+  const job = state.job;
+  try {
+    const response = await fetch(SAMPLE.address);
+    if (!response.ok) throw new Error(String(response.status));
+    const blob = await response.blob();
+    if (state.job === job && isOpen() && !video) showFile(blob);
+  } catch {
+    if (state.job === job && isOpen() && !video) ask("The sample couldn't be loaded.");
+  }
+}
+
+function showYouTube(link) {
+  const id = youtubeId(link);
+  start(new YouTubeVideo(id, player.time));
+  const mine = video, there = `https://www.youtube.com/watch?v=${id}`;
+  mine.addEventListener("refused", () => {
+    if (video !== mine) return;
+    const onYouTube = anchor("Open it on YouTube", there);
+    const why = {
+      elsewhere: ["This video can only be watched on YouTube.", onYouTube],
+      gone: ["This video isn't on YouTube any more, or it is private."],
+      unreachable: ["YouTube couldn't be reached.", button("Try again", () => showYouTube(link)), onYouTube],
+    }[mine.why] || ["YouTube couldn't play this video here.", onYouTube];
+    ask(...why);
+  });
+}
+
+const pick = () => { panel.input.value = ""; panel.input.click(); };
+const choose = (file) => showFile(file, { chosen: true });
+
+/** Ask for the file. What went wrong before, and what else can be done about it, comes first. */
+function ask(problem = "", ...actions) {
+  drop();
+  const { source_type: type, source_filename: name } = state.job;
+  const el = Object.assign(document.createElement("div"), { className: "original-ask" });
+  const line = (...parts) => {
+    const p = document.createElement("p");
+    p.append(...parts.flatMap((part) => [part, " "]));
+    el.append(p);
+  };
+  if (problem) line(problem, ...actions);
+  if (type === "youtube") line("If you have it as a file, it can play here.");
+  else if (name) line(`These notes were read from “${name}”. Choose that video to watch it in step with them.`);
+  else line("Choose the video these notes were read from, to watch it in step with them.");
+  const choice = button("Choose the video file", pick);
+  choice.className = "quiet-btn";
+  el.append(choice, Object.assign(document.createElement("small"), { textContent: "It plays from this device and isn't uploaded." }));
+  panel.stage.append(el);
+  dress();
+}
+
+function start(next) {
+  drop();
+  video = next;
+  wait(true);
+  panel.stage.prepend(next.el);
+  dress();
+  const mine = (fn) => () => { if (video === next) fn(); };
+  next.addEventListener("ready", mine(() => {
+    wait(false);
+    duet = new Duet(player, next, () => performance.now() / 1000);
+    dress();
+    hear();
+    if (player.playing) duet.songChanged(); else duet.songJumped();
+  }));
+  next.addEventListener("change", mine(() => {
+    if (!duet) return;
+    duet.videoChanged();
+    if (next.state === "playing" && panel.note.dataset.about === "blocked") say("");
+    if (panel.silent !== next.silent) hear();            // some browsers only know once it plays
+  }));
+  next.addEventListener("blocked", mine(() => {
+    say(next.exact ? "Press play once more to start the video." : "Press play in the video to start it.");
+    panel.note.dataset.about = "blocked";
+    if (next.exact) player.pause();
+  }));
+  if (next.exact) {
+    next.addEventListener("refused", mine(() => {
+      files.delete(state.job.job_id);
+      ask("This browser can't play that file. An MP4 usually works.");
+    }));
+  }
+}
+
+// ---- what is heard ----------------------------------------------------------
+function hear() {
+  if (!duet) return;
+  panel.silent = video.silent;
+  const original = !video.silent && sound !== "piano", alone = original && sound === "original";
+  duet.setLead(original);
+  video.setMuted(!original);
+  player.setMuted(alone);
+  for (const el of panel.hear.querySelectorAll("[data-sound]")) el.setAttribute("aria-pressed", String(el.dataset.sound === sound));
+  dress();
+  hands();
+}
+
+/** The buttons for the hands only reach the piano. */
+function hands() {
+  const about = "hands", needed = duet && player.muted && !(player.hands.L && player.hands.R);
+  if (needed && panel.note.hidden) {
+    say("Left and Right only change the piano, not the original.");
+    panel.note.dataset.about = about;
+  } else if (!needed && panel?.note.dataset.about === about) say("");
+}
+player.addEventListener("hands", hands);
+
+// ---- what is said and shown ---------------------------------------------------
+/** What the bar offers depends on what there is: a video with sound, one without, or none. */
+function dress() {
+  const audible = Boolean(duet) && !video.silent;
+  panel.hear.hidden = !audible;
+  panel.title.hidden = audible;
+  panel.title.textContent = duet && video.silent ? "This video has no sound" : "Original video";
+  panel.section.classList.toggle("asking", !video);
+  fit();
+}
+
+function say(text, ...actions) {
+  panel.note.replaceChildren(text, ...actions.flatMap((action) => [" ", action]));
+  panel.note.hidden = !text;
+  delete panel.note.dataset.about;
+}
+
+/** YouTube's own player shows by itself that it is loading. */
+function wait(on) { panel.wait.hidden = !on || Boolean(video && !video.exact && duet); }
+
+function button(text, act) {
+  const el = Object.assign(document.createElement("button"), { type: "button", className: "link-btn", textContent: text });
+  el.addEventListener("click", act);
+  return el;
+}
+function anchor(text, address) {
+  return Object.assign(document.createElement("a"), { textContent: text, href: address, target: "_blank", rel: "noopener" });
+}
+
+// ---- how large it is --------------------------------------------------------------
+const shareName = () => (small.matches ? "original.share.small" : "original.share");
+const share = () => recall(shareName(), null);
+
+let fitted = "";
+/** Give the picture its size: as wide as its pane, and as high as leaves enough for what stands below. */
+function fit() {
+  if (!isOpen()) return;
+  const { section, stage, edge } = panel;
+  const width = stage.clientWidth, room = benches.clientHeight;
+  if (!width || !room) return;
+  const alone = !small.matches && currentView() === "sheet";           // nothing stands below it
+  const resizable = Boolean(video) && !beside.matches && !alone;
+  edge.hidden = !resizable;
+  if (!video) { stage.style.height = ""; return; }
+
+  const keyboard = currentDoc().keyboard, file = video.exact && video.el.videoWidth > 0;
+  const ratio = file ? video.el.videoWidth / video.el.videoHeight : 16 / 9;
+  // With the piano roll below, the keys of the video stand over those of the roll.
+  let keys = [0, width];
+  if (file && !beside.matches && Math.abs(roll.canvas.clientWidth - width) < 2) {
+    const g = roll.geometry(), first = g.keyX(keyboard.midi_low + roll.transpose), last = g.keyX(keyboard.midi_high + roll.transpose);
+    keys = [first[0], last[0] + last[1]];
+  }
+  const picture = file ? pictureOver(keys, keyboard, ratio) : { height: width / ratio };
+  const others = section.clientHeight - stage.clientHeight;             // the bar above it, a line of text
+  const height = beside.matches ? room - others
+    : heightOf({ whole: picture.height, room: room - others, below: alone ? 0 : 200, share: alone ? 100 : share(),
+        least: file ? 120 : 200 });
+  const now = [width, height, picture.width, picture.left].join();
+  edge.setAttribute("aria-valuenow", String(Math.round((height / room) * 100)));
+  if (now === fitted) return;
+  fitted = now;
+  stage.style.height = `${height}px`;
+  if (file) {
+    const top = -cutAt(picture.height, height, keyboard);
+    Object.assign(video.el.style, { left: `${picture.left}px`, top: `${top}px`, width: `${picture.width}px`, height: `${picture.height}px` });
+  }
+}
+
+/** The lower edge can be moved, with the pointer or the arrow keys. */
+function bindEdge() {
+  const { edge } = panel;
+  const set = (value) => { remember(shareName(), value); fit(); };
+  edge.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    e.preventDefault();
+    edge.focus({ preventScroll: true });
+    edge.setPointerCapture(e.pointerId);
+    edge.classList.add("dragging");
+    const from = panel.stage.getBoundingClientRect().top;
+    const move = (e) => set(shareAt(e.clientY - from, benches.clientHeight));
+    edge.addEventListener("pointermove", move);
+    edge.addEventListener("lostpointercapture", () => {
+      edge.removeEventListener("pointermove", move);
+      edge.classList.remove("dragging");
+    }, { once: true });
+  });
+  edge.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { set(null); return; }
+    const next = shareAfter(e.key, Number(edge.getAttribute("aria-valuenow")));
+    if (next === null) return;
+    e.preventDefault();                              // the arrows would jump in the song
+    set(next);
+  });
+  edge.addEventListener("dblclick", () => set(null));
+}
+
+// ---- the song and its video ------------------------------------------------------
+player.addEventListener("state", () => { if (duet) { loud(); duet.songChanged(); } });
+player.addEventListener("seek", () => { if (duet) duet.songJumped(); });
+player.addEventListener("leap", () => { if (duet) duet.songLeapt(); });
+
+function loud() {
+  if (volume === player.volume) return;
+  volume = player.volume;
+  video.setVolume(volume);
+}
+
+let keysShown = "";
+on("frame", () => {
+  if (!duet) return;
+  duet.tick();
+  loud();
+  wait(duet.waited > 0.5);
+  const keys = `${roll.low} ${roll.high}`;           // practising can bring the keys closer
+  if (keys !== keysShown) { keysShown = keys; fit(); }
+});
+
+on("open", () => { close(); opener.hidden = true; });
+on("song", () => { opener.hidden = false; });
+on("leave", close);
+opener.addEventListener("click", toggle);
+shortcut("o", "Show or hide the original video", toggle, { when: () => !opener.hidden });
+shortcut("Escape", null, closeByHand, { anywhere: true, when: () => isOpen() && panel.section.contains(document.activeElement) });
