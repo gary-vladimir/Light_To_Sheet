@@ -2,7 +2,7 @@
    What the roll itself shows of it is drawn on the canvas (editor.js). */
 
 /* ---- the bar: what can be done, what was done, what lies underneath ---- */
-.roll-bar { position: relative; column-gap: 10px; }
+.roll-bar { position: relative; flex-wrap: wrap; gap: 0 10px; }      /* a second row, before anything is cut off */
 .roll-bar .toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .roll-bar .toggle .icon { width: 17px; height: 17px; margin-left: -4px; }
 .roll-bar .check { flex: none; margin-left: auto; white-space: nowrap; }
@@ -58,13 +58,18 @@
   .roll-bar .word { display: none; }
   .roll-bar .short { display: inline; }
 }
+/* Places to check and corrections side by side need more room. */
+@container (max-width: 710px) {
+  .roll-bar:has(#doubts-open:not([hidden])) .word { display: none; }
+  .roll-bar:has(#doubts-open:not([hidden])) .short { display: inline; }
+}
 @container (max-width: 480px) {
   .roll-bar { column-gap: 5px; }
   .roll-bar .toggle { padding: 0 10px; }
   .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
   .fixes-steps { margin: 0; }
-  .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; }
 }
+@container (max-width: 510px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
 
 /* ---- the menu of the note that is picked ---- */
 .note-menu {
