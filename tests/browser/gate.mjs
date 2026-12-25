@@ -75,7 +75,7 @@ export async function openGate(target) {
         let text = Buffer.concat(parts).toString().replaceAll(inner, version);
         if (asked && kind.includes("javascript")) text = `(globalThis.editions ||= []).push("${version} ${file}");\n${text}`;
         if (kind.includes("html")) {
-          text = text.replace(/<link[^>]*fonts\.g[^>]*>/g, "");      // these tests get by without the internet
+          text = text.replace(/https:\/\/fonts\.g[^"]*/g, "data:text/css,");      // these tests get by without the internet
           text = text.replace(/id="settings">(\{.*?\})</, (_, told) => `id="settings">${JSON.stringify({ ...JSON.parse(told), ...settings })}<`);
         }
         kept["content-length"] = Buffer.byteLength(text);

@@ -12,7 +12,13 @@
   <meta name="description" content="Turn a Synthesia-style piano video into sheet music, MIDI and a piano roll you can play back. Paste a YouTube link or upload a file.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">
+  <link id="fonts" rel="stylesheet" media="print" onload="this.media = 'all'"
+        href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap">
+  <script>
+    // A first visit doesn't wait for Google's fonts, the page shows without them until
+    // they arrive. Later they are in the browser already, and the page starts with them.
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) document.getElementById("fonts").media = "all";
+  </script>
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/edit.css">
   <link rel="stylesheet" href="/static/css/stand.css">
