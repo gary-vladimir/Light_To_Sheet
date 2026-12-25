@@ -502,7 +502,10 @@ button { cursor: pointer; }
 }
 .menu-btn:hover, .menu-btn[aria-expanded="true"] { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.34); }
 .menu-sign { display: none; }
-.keys-open { font-size: 15px; }
+.help-open { font-size: 15px; }
+/* A question mark in the head, a word in the menu. */
+.head-end > .help-open .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.song-panel .help-open .sign { display: none; }
 
 /* What can be taken away, what there is to know. */
 .song-panel {
@@ -797,9 +800,18 @@ button { cursor: pointer; }
 .sheet-dialog h2 { font-family: var(--display); font-weight: 480; margin: 0 0 12px; font-size: 1.4rem; }
 .sheet-dialog img { display: block; width: 100%; height: auto; border-radius: 6px; background: #000; }
 .sheet-dialog p { color: var(--ink-soft); max-width: 78ch; }
-.keys-list { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 8px 22px; margin: 0 0 18px; }
+.sheet-dialog h2:focus { outline: none; }                  /* only there for the page to be read from its top */
+
+/* Help: first what can be done, then the keys for it. */
+.help { width: 860px; }
+.help h3 { margin: 22px 0 10px; font-size: 14px; font-weight: 600; }
+.help p { margin: 0 0 8px; line-height: 1.45; text-wrap: pretty; }
+.help b { font-weight: 500; color: var(--ink); }
+.keys-list { columns: 2; column-gap: 36px; margin: 0 0 12px; }
+.keys-list div { display: grid; grid-template-columns: 124px 1fr; gap: 12px; align-items: baseline; padding: 2px 0; break-inside: avoid; }
 .keys-list dt { color: var(--ink-faint); font-size: 13.5px; white-space: nowrap; }
-.keys-list dd { margin: 0; color: var(--ink-soft); }
+.keys-list dd { margin: 0; color: var(--ink-soft); font-size: 14px; }
+.help form { margin-top: 20px; }
 kbd {
   display: inline-block; min-width: 24px; padding: 2px 7px; margin-right: 3px;
   border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 6px;
@@ -809,9 +821,6 @@ kbd {
 /* ============================================================
    Small screens
    ============================================================ */
-@media (hover: none), (pointer: coarse) {
-  .keys-open { display: none; }                            /* for keyboards */
-}
 @media (pointer: coarse) {
   /* A finger needs 40 pixels. Pills and links keep their looks and catch it around them. */
   .studio .icon-btn { min-width: 40px; min-height: 40px; }

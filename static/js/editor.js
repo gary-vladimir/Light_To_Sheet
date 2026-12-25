@@ -414,7 +414,7 @@ export function setAdding(on) {
 export const isAdding = () => adding;
 
 $("add-notes").addEventListener("click", () => setAdding(!adding));
-shortcut("n", "Add notes that were missed", () => { if (adding && !inSight()) showRoll(); else setAdding(!adding); });
+shortcut("n", "Add notes", () => { if (adding && !inSight()) showRoll(); else setAdding(!adding); });
 shortcut("Enter", "Put one at the playhead, while adding", addHere, { when: () => adding && inSight() && roll.selected == null });
 shortcut("Escape", null, () => setAdding(false), { when: () => adding && roll.selected == null, anywhere: true });
 on("open", () => setAdding(false));

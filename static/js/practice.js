@@ -110,7 +110,7 @@ $("practice-done").addEventListener("click", () => {
   close();
   (opener.offsetParent ? opener : $("song-more")).focus({ preventScroll: true });
 });
-shortcut("p", "Practise: the song waits for your notes", () => opener.click(), { when: () => !opener.hidden });
+shortcut("p", "Practice", () => opener.click(), { when: () => !opener.hidden });
 
 const videoOpen = () => $("original-open").getAttribute("aria-pressed") === "true";
 new MutationObserver(() => { if (videoOpen()) close(); }).observe($("original-open"), { attributeFilter: ["aria-pressed"] });

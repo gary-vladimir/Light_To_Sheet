@@ -36,7 +36,7 @@ for (const hand of ["L", "R"]) {
 
 shortcut("Space", "Play or pause", () => player.toggle());
 shortcut("ArrowLeft", "Back two seconds", () => player.seek(player.time - 2));
-shortcut("ArrowRight", "On two seconds", () => player.seek(player.time + 2));
+shortcut("ArrowRight", "Forward two seconds", () => player.seek(player.time + 2));
 shortcut("Home", "Back to the start", () => player.seek(player.start));
 
 // ---- repeating a few bars -------------------------------------------
@@ -90,7 +90,7 @@ $("loop-to").addEventListener("change", () => {
   loop.from = Math.min(loop.from, loop.to) || 1;
   applyLoop();
 });
-shortcut("l", "Repeat a few bars", toggleLoop);
+shortcut("l", "Loop", toggleLoop);
 
 // ---- metronome ------------------------------------------------------
 function toggleMetronome() {
@@ -98,4 +98,4 @@ function toggleMetronome() {
   $("metronome").setAttribute("aria-pressed", String(player.metronome));
 }
 $("metronome").addEventListener("click", toggleMetronome);
-shortcut("m", "Tick on every beat", toggleMetronome);
+shortcut("m", "Metronome", toggleMetronome);

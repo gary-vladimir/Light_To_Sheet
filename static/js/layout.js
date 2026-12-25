@@ -4,7 +4,7 @@
 
 import { $, recall, remember } from "./util.js";
 import { fold } from "./fold.js";
-import { shortcut, showShortcuts } from "./keys.js";
+import { shortcut } from "./keys.js";
 import { on, player, sheet, state } from "./studio.js";
 import { SHARE, nextView, shareAfter, shareAt, viewFor } from "./views.js";
 import { countOnsets, nextStep, zoomFor } from "./notesize.js";
@@ -44,7 +44,7 @@ function arrange() {
 }
 
 for (const button of $("view-switch").children) button.addEventListener("click", () => showView(button.dataset.view));
-shortcut("v", "Piano roll, both or the score", () => showView(nextView(currentView(), views())));
+shortcut("v", "Piano roll, both or score", () => showView(nextView(currentView(), views())));
 
 // ---- the divider between them -----------------------------------------
 const shareName = () => (small.matches ? "share.small" : "share");
@@ -101,8 +101,6 @@ $("speed").addEventListener("change", markExtras);
 // Correcting takes over the score's bar, and the focus goes along.
 $("fix-mode").addEventListener("click", () => $("fix-hand").focus({ preventScroll: true }));
 $("fix-done").addEventListener("click", () => $("fix-mode").focus({ preventScroll: true }));
-
-$("keys-open").addEventListener("click", showShortcuts);
 
 // ---- what the engine wants to have said ---------------------------------
 // One line under the head until it has been read; from then on it is only in the menu.
@@ -185,9 +183,9 @@ for (const [id, by] of Object.entries(sizes)) {
 on("drawn", markSizes);
 
 // ---- little room --------------------------------------------------------
-// Then the tools (all of them, or the one that is used least) and the facts
-// about the song are in the menu, and the way back to the detected notation is
-// where it can be changed.
+// Then the tools (all of them, or the one that is used least), the facts about
+// the song and the help are in the menu, and the way back to the detected
+// notation is where it can be changed.
 function place() {
   const menu = small.matches;
   for (const tool of ["practice-open", "stand-open", "original-open"]) {
@@ -195,6 +193,7 @@ function place() {
     $(inHead ? "studio-tools" : "menu-tools").append($(tool));
   }
   if (menu) $("song-about").prepend($("song-facts")); else $("song").append($("song-facts"));
+  $(menu ? "song-about" : "head-end").append($("help-open"));
   if (menu) $("notation").append($("reset-notation")); else $("notation-more").after($("reset-notation"));
   arrange();
 }

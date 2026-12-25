@@ -66,6 +66,13 @@ async function print() {
   assert.equal(await page.eval(() => getComputedStyle(document.documentElement).colorScheme), "light", "white margins");
   await page.media();
 }
+/** The buttons that can be seen in a part of the page, by their ids. */
+const buttons = (part) => page.eval((part) => [...document.querySelectorAll(`${part} button`)].filter((el) => el.offsetWidth).map((el) => el.id), part);
+/** What the help says, how far it is scrolled and whether its heading has the focus. */
+const help = () => page.eval(() => {
+  const dialog = document.querySelector("#help-dialog");
+  return { text: dialog.innerText, top: dialog.scrollTop, begun: document.activeElement.id === "help-title" };
+});
 const fine = () => { assert.deepEqual(page.problems, []); return page.close(); };
 
 describe("on a desk", () => {
@@ -150,6 +157,20 @@ describe("on a desk", () => {
       assert.deepEqual(await framed(id), [true, true], id);
     }
   });
+
+  test("the help opens at its top, every time: first what can be done, then the keys", async () => {
+    await page.size({ width: 1280, height: 500 });                     // too low for all of it
+    for (const open of [() => page.key("?"), () => page.click("#help-open")]) {
+      await open();
+      const { text, top, begun } = await help();
+      assert.match(text, /^Help\s+Click a note in the piano roll/);
+      assert.match(text, /Keys[^]*Loop/);
+      assert.deepEqual([top, begun], [0, true]);
+      assert.ok(await page.eval(() => { const el = document.querySelector("#help-dialog"); el.scrollTo(0, 9999); return el.scrollTop; }) > 0);
+      await page.key("Escape");
+    }
+    await page.size({ width: 1280, height: 800 });
+  });
 });
 
 describe("on a phone", () => {
@@ -170,6 +191,27 @@ describe("on a phone", () => {
     }
     await page.size({ width: 375, height: 812, mobile: true });
     await engraved();
+  });
+
+  test("the menu begins with practising and ends with the help", async () => {
+    await page.tap("#song-more");
+    const rows = await buttons("#song-panel");
+    assert.deepEqual([rows[0], ...rows.slice(-3)], ["practice-open", "rename", "how-read", "help-open"]);
+    await page.tap("#help-open");
+    const { text } = await help();
+    assert.match(text, /^Help\s+Tap a note in the piano roll/);
+    assert.doesNotMatch(text, /Keys/, "there is no keyboard");
+    await page.tap("#help-dialog form button");
+  });
+
+  test("the song can be renamed from the menu", async () => {
+    const title = await page.eval(() => document.querySelector("#song-title").textContent);
+    await page.tap("#song-more");
+    await page.tap("#rename");
+    assert.deepEqual(await page.eval(() => [document.activeElement.id, String(getSelection())]), ["song-title", title]);
+    assert.ok((await page.box("#song-title")).w > 240, "with room to write");
+    await page.key("Escape");
+    assert.deepEqual(await buttons("#view-switch"), ["tab-roll", "tab-sheet"]);
   });
 
   test("whoever jumps sees the place in the score, also while paused", async () => {

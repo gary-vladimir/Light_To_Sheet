@@ -1,15 +1,15 @@
 // The keyboard shortcuts of the studio. A feature adds its own:
 //
-//   shortcut("l", "Repeat a few bars", toggleLoop);
-//   shortcut("Mod+z", "Undo a correction", undo);           // Cmd on a Mac, Ctrl elsewhere
+//   shortcut("l", "Loop", toggleLoop);
+//   shortcut("Mod+z", "Undo", undo);                        // Cmd on a Mac, Ctrl elsewhere
 //   shortcut("Escape", null, close, { when: isOpen, anywhere: true });
 //
 // Keys go by their names in KeyboardEvent.key; the space bar is "Space". The
 // shortcut added last is asked first. One whose when() says no, or whose run()
-// returns false, passes the key on to the next. Without a label a shortcut is
-// left out of the list that "?" shows.
+// returns false, passes the key on to the next. The label is for the list in the
+// help, and is what the button for the same thing says; a shortcut without one
+// is left out of it.
 
-import { $ } from "./util.js";
 import { scene } from "./scenes.js";
 
 const shortcuts = [];
@@ -62,30 +62,16 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ---- the list of them, behind "?" ------------------------------------
+// ---- the list of them, for the help -------------------------------------
 const NAMES = { Mod: MAC ? "⌘" : "Ctrl", Alt: MAC ? "⌥" : "Alt", Shift: "Shift", ArrowLeft: "←", ArrowRight: "→",
                 ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", PageUp: "Page ↑", PageDown: "Page ↓" };
+const nameOf = (key) => NAMES[key] || (key.length === 1 ? key.toUpperCase() : key);
 
-export function showShortcuts() {
-  const list = $("keys-list");
-  list.textContent = "";
-  const byLabel = new Map();
-  for (const s of [...shortcuts].reverse()) {
-    if (s.label) byLabel.set(s.label, [...(byLabel.get(s.label) || []), s.keys]);
+/** All shortcuts with a label, in the order they were added: Map of label -> [the names of the keys to press together, …]. */
+export function listShortcuts() {
+  const list = new Map();
+  for (const { label, keys } of [...shortcuts].reverse()) {
+    if (label) list.set(label, [...(list.get(label) || []), keys.split("+").map(nameOf)]);
   }
-  for (const [label, combinations] of byLabel) {
-    const keys = document.createElement("dt"), what = document.createElement("dd");
-    combinations.forEach((combination, i) => {
-      if (i) keys.append(" or ");
-      for (const key of combination.split("+")) {
-        const cap = document.createElement("kbd");
-        cap.textContent = NAMES[key] || (key.length === 1 ? key.toUpperCase() : key);
-        keys.append(cap);
-      }
-    });
-    what.textContent = label;
-    list.append(keys, what);
-  }
-  $("keys-dialog").showModal();
+  return list;
 }
-shortcut("?", "Show this list", showShortcuts);
