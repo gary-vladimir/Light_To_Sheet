@@ -65,14 +65,14 @@ export function partial(midi, n) {
 // of grand pianos. The lowest strings hardly sound at their own pitch (the
 // soundboard is too small for it); high up there is little but the fundamental.
 const SPECTRUM = [
-  [-30, -8, -7, -12, -19, -28, -44],
-  [-8, 0, -13, -18, -25, -33, -54],
-  [0, -4, -20, -21, -38, -56, -70],
-  [0, -11, -28, -39, -59, -73, -84],
-  [0, -19, -36, -50, -74, -89, -97],
-  [0, -27, -51, -61, -86, -98, -106],
-  [0, -28, -50, -71, -93, -103, -103],
-  [0, -29, -54, -81, -100, -101, -101],
+  [-30, -7, -7, -13, -21, -29, -43],
+  [-9, 0, -15, -22, -28, -33, -53],
+  [0, -3, -18, -20, -36, -54, -70],
+  [0, -9, -26, -38, -56, -75, -85],
+  [0, -18, -35, -49, -74, -92, -99],
+  [0, -27, -49, -62, -88, -101, -108],
+  [0, -26, -47, -70, -92, -103, -103],
+  [0, -28, -52, -80, -99, -101, -101],
 ];
 const STRUCK_AT = 1 / 8.5;      // where the hammer hits, as a part of the string's length
 
@@ -106,8 +106,9 @@ export function heard(hz) {
 }
 
 /** The loudness every key is brought to, in dB(A) over its first 0.3 s: fuller in the middle, like a real one. */
-const LOUDNESS = [-41, -38.5, -36, -32.5, -28, -24.5, -25, -27.5];
+const LOUDNESS = [-37, -35, -33, -29.5, -24.5, -22, -23.5, -26.5];
 const loudness = (midi) => voiced(LOUDNESS.map((v) => [v, v]), midi, 0);
+const MOMENTS = [0.025, 0.075, 0.125, 0.175, 0.225, 0.275];
 
 // ---- one key, worked out ------------------------------------------------
 
@@ -142,19 +143,24 @@ export function modes({ midi, rate }) {
     const { fast, slow, share } = decay(midi, n);
     const size = (Math.sin(Math.PI * n * STRUCK_AT) < 0 !== (n % 2 === 0) ? -1 : 1) * fromDb(level(midi, n));
     const drift = (k) => chance(n, midi + k), either = (k) => (chance(midi + k, n) < 0 ? -1 : 1);
-    power += (size * heard(hz)) ** 2 / 2 * (1 - 10 ** (-fast * 0.03)) / (fast * 0.03 * Math.LN10);
-    list.push({ hz, size, fall: fast },
+    const four = [{ hz, size, fall: fast },
       { hz, size: -size, fall: 8.7 / rise(hz) },               // taken away at first, as the soundboard needs a moment to get going
       { hz: hz * (1 + apart * (0.7 + 0.4 * drift(0.2))), size: size * share * 0.6 * either(0.2), fall: slow },
-      { hz: hz * (1 - apart * (0.7 + 0.4 * drift(0.7))), size: size * share * 0.4 * either(0.7), fall: slow });
+      { hz: hz * (1 - apart * (0.7 + 0.4 * drift(0.7))), size: size * share * 0.4 * either(0.7), fall: slow }];
+    for (const t of MOMENTS) {
+      const sum = four.reduce((all, m) => all + m.size * fromDb(-m.fall * t), 0);
+      power += (sum * heard(hz)) ** 2 / 2 / MOMENTS.length;
+    }
+    list.push(...four);
   }
-  const gain = fromDb(loudness(midi)) / Math.sqrt(power);
+  // Every other sample starts downwards: otherwise the first moments of a chord would all add up to one spike.
+  const gain = (midi % 2 ? -1 : 1) * fromDb(loudness(midi)) / Math.sqrt(power);
   for (const mode of list) mode.size *= gain;
   return list;
 }
 
 /** How long the soundboard takes to answer, as a time constant in seconds: longer for low sounds. */
-const rise = (hz) => 0.0008 + 0.0035 / (1 + hz / 300);
+const rise = (hz) => 0.0012 + 0.0045 / (1 + hz / 300);
 
 /** The knock of hammer and key: what the soundboard answers to the blow itself, whatever the string does. */
 function knock({ midi }, loudest) {
@@ -245,7 +251,7 @@ export const place = (midi) => clamp(Math.round((midi - 62) / 6) * 6 / 75, -0.45
 export function room(rate) {
   const board = [[0.45, -0.18], [0.42, 0.58]];               // delay in ms, strength
   const [nearer, farther, duller] = [0.02, 0.116, 0.083].map((seconds) => Math.exp(-1 / (rate * seconds)));      // from one sample to the next
-  let random = 1;
+  let random = 204;                                          // a draw that favours no key
   return [1, -1].map((ear) => {
     const out = new Float32Array(Math.round(rate * 0.9));
     out[0] = 1;
@@ -259,7 +265,7 @@ export function room(rate) {
     }
     // The room: noise that dies away, first quickly and then slowly, and gets duller as it does.
     const even = Math.sqrt(48000 / rate);                    // as loud at every rate
-    let near = 0.017 * even, far = 0.008 * even, bright = 0.5, dull = 0;
+    let near = 0.006 * even, far = 0.004 * even, bright = 0.5, dull = 0;
     for (let i = Math.round(rate * 0.004); i < out.length; i++) {
       random ^= random << 13; random ^= random >>> 17; random ^= random << 5;
       dull += (0.1 + bright) * (random / 2 ** 31 - dull);

@@ -8,6 +8,7 @@ import { LAST_DAMPER, SAMPLES, damper, decay, modes, pitch, place, room, sampleF
 const MAX_VOICES = 64;
 const RATE = 44100;             // what all samples are labelled with: browsers need not take the real rates
 const SHORTEST = 0.06;          // seconds a key sounds at least
+const HEADROOM = 4;             // how high the strings of a chord may add up before the ceiling below
 
 // ============================================================
 // Working out the strings
@@ -58,6 +59,20 @@ async function inSlices(order) {
 // ============================================================
 // Playing
 // ============================================================
+/**
+ * The first moments of a great many loud notes would go beyond what a
+ * loudspeaker gets (1). This curve, for levels from -HEADROOM to HEADROOM,
+ * leaves everything up to 0.7 alone and rounds off what is above.
+ */
+function ceiling() {
+  const curve = new Float32Array(4097);
+  for (let i = 0; i < curve.length; i++) {
+    const x = (i / 2048 - 1) * HEADROOM, loud = Math.abs(x);
+    curve[i] = loud < 0.7 ? x : Math.sign(x) * (0.7 + 0.3 * Math.tanh((loud - 0.7) / 0.3));
+  }
+  return curve;
+}
+
 export class Piano {
   /** ctx: the AudioContext; out: the node everything is played into. */
   constructor(ctx, out) {
@@ -68,10 +83,12 @@ export class Piano {
     // One soundboard, in a small room, for all strings.
     this._board = ctx.createConvolver();
     const response = room(ctx.sampleRate), buffer = ctx.createBuffer(2, response[0].length, ctx.sampleRate);
-    response.forEach((ear, i) => buffer.copyToChannel(ear, i));
+    response.forEach((ear, i) => buffer.copyToChannel(ear.map((x) => x / HEADROOM), i));      // a curve takes -1 to 1
     this._board.normalize = false;
     this._board.buffer = buffer;
-    this._board.connect(out);
+    const limit = ctx.createWaveShaper();
+    limit.curve = ceiling();
+    this._board.connect(limit).connect(out);
     prepare();
   }
 
