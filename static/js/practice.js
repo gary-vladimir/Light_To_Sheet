@@ -63,6 +63,7 @@ function open() {
   // One thing at a time: the video would play the part as well, and a small screen has no room for corrections.
   if (videoOpen()) $("original-open").click();
   if (small.matches && isCorrecting()) $("fix-done").click();
+  roll.showKeys(null);                 // however close somebody has been looking
   const { window: seconds } = roll, view = currentView();
   if (!small.matches && view === "sheet") showView("both");
   sheet.jump();                        // wherever the score has been scrolled to
@@ -75,9 +76,9 @@ function open() {
     overview.canvas.removeEventListener("pointermove", tellBar);
     overview.canvas.title = "";
     if (!small.matches && view === "sheet" && currentView() === "both") showView(view);
-    roll.window = seconds;
     roll.keysHeight = 0;
     roll.showKeys(null);
+    roll.window = seconds;
   }];
   keys.open();
 }
@@ -366,7 +367,8 @@ function tellBar(e) {
 }
 
 // ---- the drawn keys: wide enough to be hit, and showing those that are needed ----
-let room = Infinity, wanted = null;
+let room = Infinity, wanted = null;    // for how many white keys there is room, and which keys to show
+let lanes = 0;                         // how many seconds of the song to show above them
 
 function measure() {
   const { clientWidth: w, clientHeight: h } = $("roll");
@@ -374,7 +376,7 @@ function measure() {
   const onScreen = !keys.names.length;           // these are the keys that are played
   room = onScreen ? Math.floor(w / (touch.matches ? FINGER : MOUSE)) : Infinity;
   roll.keysHeight = onScreen && touch.matches ? Math.round(clamp(h * 0.52, Math.min(h - 16, 96), 176)) : 0;
-  roll.window = clamp((h - roll.geometry().keysH) / 52, 1.2, 3.4);
+  roll.window = lanes = clamp((h - roll.geometry().keysH) / 52, 1.2, 3.4);
   state.dirty = true;
 }
 const sizes = new ResizeObserver(measure);
@@ -385,6 +387,7 @@ function moveKeys() {
   const now = roll.shown || whole;
   if (String(now) === String(wanted)) return;
   roll.showKeys(roll.shown && !reducedMotion() ? slideTo(now, wanted) : wanted);
+  roll.window = lanes;
   state.dirty = true;
 }
 
