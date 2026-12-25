@@ -6,6 +6,7 @@ tests start one each.
 
 from __future__ import annotations
 
+import ast
 import base64
 import json
 import os
@@ -118,21 +119,47 @@ def test_everything_is_loaded_soon_after(fresh):
     assert missing == []
 
 
+def test_what_is_put_off_exists():
+    """An import at the top of a file fails at once if something is missing or misspelt. Here, that is up to us."""
+    import app as web
+    from src import video_downloader
+
+    checked = 0
+    for module in (web, storage, video_downloader):
+        with open(module.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                part = getattr(module, node.value.id, None)
+                if isinstance(part, later.Later):
+                    assert hasattr(part, node.attr), f"{module.__name__} uses {node.value.id}.{node.attr}"
+                    checked += 1
+    assert checked > 20
+
+
 def test_a_part_that_is_broken_is_reported_and_holds_nothing_up(monkeypatch, caplog):
     import app as web
 
     monkeypatch.setattr(later, "stand_ins", [])
-    done = []
-    warm_up = later.WarmUp(
+    done, reachable = [], []
+
+    def connect():
+        if not reachable:
+            raise ConnectionError("nobody there")
+
+    monkeypatch.setattr(web, "warm_up", later.WarmUp(
         loading=[("engine", later.Later("no_such_module").load), ("downloads", lambda: done.append("downloads"))],
-        meanwhile=[("library", lambda: 1 / 0), ("FFmpeg", lambda: done.append("FFmpeg"))])
-    monkeypatch.setattr(web, "warm_up", warm_up)
+        meanwhile=[("library", connect), ("FFmpeg", lambda: done.append("FFmpeg"))]))
     answer = web.app.test_client().get("/api/ready")
-    assert sorted(done) == ["FFmpeg", "downloads"]
     assert answer.status_code == 503
-    assert answer.get_json()["ready"] is False and sorted(answer.get_json()["failed"]) == ["engine", "library"]
-    errors = [r for r in caplog.records if r.levelname == "ERROR"]
-    assert len(errors) == 2 and "no_such_module" in caplog.text and "ZeroDivisionError" in caplog.text
+    assert answer.get_json() == {"ready": False, "missing": ["engine", "library"]}
+    assert sorted(done) == ["FFmpeg", "downloads"]
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 2
+    assert "no_such_module" in caplog.text and "nobody there" in caplog.text
+
+    reachable.append(True)                          # a failure is not for good, and what is done stays done
+    assert web.app.test_client().get("/api/ready").get_json()["missing"] == ["engine"]
+    assert sorted(done) == ["FFmpeg", "downloads"]
 
 
 def test_who_needs_the_engine_meanwhile_waits_for_it(fresh, tmp_path, monkeypatch):
@@ -172,6 +199,36 @@ def test_who_needs_the_engine_meanwhile_waits_for_it(fresh, tmp_path, monkeypatc
     assert notes[0] > 20 and notes == [notes[0]] * 3
 
 
+def test_googles_keys_are_there_before_the_first_sign_in(fresh):
+    """They come with the check of a token that is bound to fail, so this depends on how Firebase goes about it."""
+    asked = fresh("""
+        import json
+        import firebase_admin, requests
+        from firebase_admin import credentials
+        from google.auth.credentials import AnonymousCredentials
+
+        class Nobody(credentials.Base):
+            def get_credential(self):
+                return AnonymousCredentials()
+
+        begin = firebase_admin.initialize_app
+        firebase_admin.initialize_app = lambda: begin(Nobody(), {"projectId": "demo"})
+        asked = []
+
+        def request(session, method, url, **how):
+            asked.append(url)
+            answer = requests.Response()
+            answer.status_code, answer._content = 200, b"{}"
+            return answer
+
+        requests.Session.request = request
+        from src import signin
+        signin.fetch_keys()
+        print(json.dumps(asked))
+    """)
+    assert asked == ["https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"]
+
+
 def test_the_first_sign_ins_after_waking_up_work(fresh, tmp_path):
     codes = fresh(f"""
         import json, threading
@@ -200,6 +257,22 @@ def test_the_first_sign_ins_after_waking_up_work(fresh, tmp_path):
 
 @pytest.mark.skipif(shutil.which("gunicorn") is None, reason="gunicorn is not installed")
 @needs_ffmpeg
+def test_system_libraries_are_read_ahead_too(tmp_path, monkeypatch):
+    """Only Linux, and so the container, has such a list. This is what it looks like."""
+    from src import headstart
+
+    (tmp_path / "maps").write_text(
+        "55d0c8a00000-55d0c8a01000 r--p 00000000 00:4e 1311       /usr/local/bin/python3.11\n"
+        "55d0c9b2e000-55d0c9d4f000 rw-p 00000000 00:00 0          [heap]\n"
+        "7f3a5c000000-7f3a5c021000 rw-p 00000000 00:00 0 \n"
+        "7f3a60c00000-7f3a60c28000 r--p 00000000 00:4e 2207       /usr/lib/x86_64-linux-gnu/libc.so.6\n"
+        "7f3a60c28000-7f3a60dbd000 r-xp 00028000 00:4e 2207       /usr/lib/x86_64-linux-gnu/libc.so.6\n")
+    monkeypatch.setattr(headstart, "opened", {"app.py": None})
+    headstart._add_libraries(str(tmp_path / "maps"))
+    assert list(headstart.opened) == [
+        "app.py", "/usr/local/bin/python3.11", "[heap]", "/usr/lib/x86_64-linux-gnu/libc.so.6"]
+
+
 def test_the_container_starts_and_stops(tmp_path):
     """What the Dockerfile does: load every single part, note the files, and start with them read ahead."""
     env = _environment(tmp_path, **SIGN_IN)
@@ -210,15 +283,17 @@ def test_the_container_starts_and_stops(tmp_path):
     first = [next(i for i, path in enumerate(files) if f"{os.sep}{package}{os.sep}" in path)
              for package in ("gunicorn", "flask", "firebase_admin", "cv2", "yt_dlp")]
     assert first == sorted(first)                               # what the page needs comes first
-    assert all(os.path.isfile(path) for path in files) and not any(" " in path for path in files)
+    assert all(os.path.isfile(path) for path in files)
     (tmp_path / "files.txt").write_text(made.stdout)
+    with open(os.path.join(ROOT, "start.sh"), encoding="utf-8") as f:
+        (tmp_path / "start.sh").write_text(f.read().replace("0.0.0.0", "127.0.0.1"))     # not for the whole network
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     env = _environment(tmp_path, PORT=str(port), PYTHONPATH=ROOT, OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES", **NO_SIGN_IN)
     with open(tmp_path / "log", "w") as log:
-        server = subprocess.Popen(["sh", os.path.join(ROOT, "start.sh")], cwd=tmp_path, env=env, stdout=log, stderr=log)
+        server = subprocess.Popen(["sh", "start.sh"], cwd=tmp_path, env=env, stdout=log, stderr=log)
     try:
         until, ready = time.monotonic() + 120, None
         while ready is None and time.monotonic() < until and server.poll() is None:

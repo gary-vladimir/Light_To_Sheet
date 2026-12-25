@@ -16,6 +16,7 @@
 #   gives the app hardly any processor time, which gunicorn would mistake for a
 #   worker that hangs
 # - no control socket: nobody uses it, and it takes loading
+# - no --worker-tmp-dir: that is for slow disks, and here the disk is memory
 # - not --preload: the port would only open once the app is loaded, and Cloud Run
 #   hands over the first request when the port is open
 # - exec: gunicorn takes the place of this script and gets Cloud Run's signals
