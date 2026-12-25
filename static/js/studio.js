@@ -14,7 +14,7 @@
 //   on("leave", () => …)       the studio is not showing any more
 
 import * as api from "./api.js";
-import { $, duration } from "./util.js";
+import { $, factsOf } from "./util.js";
 import { explain, onScene, scene, setScene, showMessage } from "./scenes.js";
 import { Player } from "./player.js";
 import { Overview, RollView } from "./roll.js";
@@ -133,17 +133,11 @@ export function closeJob() {
 /** (Re)load everything that depends on the transcription document. */
 export async function showSong(doc, { keepPosition }) {
   const job = state.job;
-  const music = doc.music, summary = doc.summary, kb = doc.keyboard || {};
-
-  const length = (summary.last_note ?? 0) - (summary.first_note ?? 0);
-  const keys = music.keys || [];
-  $("song-facts").textContent =
-    `${summary.notes} notes, ${duration(length)}, `
-    + (keys.length > 1 ? keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then ")
-      : `read from a keyboard of ${kb.n_keys || 88} keys`);
+  const music = doc.music;
 
   if (keepPosition) player.setNotes(doc.notes, ...spanOf(doc.notes, music));
   else player.load(doc.notes, ...spanOf(doc.notes, music));
+  $("song-facts").textContent = factsOf(doc, player.duration);
   player.setBeats(music.beats || [], music.beats_per_bar);
   roll.setSong(doc);
   overview.setSong();
