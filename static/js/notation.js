@@ -40,7 +40,7 @@ on("song", (doc) => {
   const changed = settings.bpm || settings.time_signature || settings.downbeat_shift || settings.key_fifths != null
     || settings.transpose || settings.split_point;
   $("reset-notation").hidden = !changed;
-  $("in-force").textContent = inForce(music, settings);
+  $("in-force").textContent = inForce(music);
   showAlternatives(doc);
 });
 
@@ -52,6 +52,9 @@ function showAlternatives(doc) {
   options.textContent = "";
   const open = !settings.bpm && !settings.time_signature;
   const alternatives = (open && music.alternatives) || [];
+  const other = (differs) => alternatives.every(differs);
+  $("maybe-what").textContent = other((alt) => alt.time_signature === music.time_signature_name) ? "The tempo"
+    : other((alt) => Math.abs(alt.bpm / music.bpm - 1) < 0.06) ? "The time signature" : "How to read the bars";
   for (const alt of alternatives) {
     const button = document.createElement("button");
     button.type = "button";

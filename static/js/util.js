@@ -67,11 +67,7 @@ export function remember(name, value) {
   try { localStorage.setItem(`video2notes.${name}`, JSON.stringify(value)); } catch { /* see above */ }
 }
 
-/** What a score is written in, in a few words: "3/4, 100 BPM, A major". What was a close call gets a question mark. */
-export function inForce(music, settings = {}) {
-  const rivals = settings.bpm || settings.time_signature ? [] : music.alternatives || [];
-  const time = rivals.some((r) => r.time_signature !== music.time_signature_name);
-  const tempo = !time && rivals.some((r) => Math.abs(r.bpm / music.bpm - 1) >= 0.06);
-  return [`${music.time_signature_name}${time ? "?" : ""}`, `${Math.round(music.bpm)} BPM${tempo ? "?" : ""}`,
-    music.key && music.key.name].filter(Boolean).join(", ");
+/** What a score is written in, in a few words: "3/4, 100 BPM, A major". */
+export function inForce(music) {
+  return [music.time_signature_name, `${Math.round(music.bpm)} BPM`, music.key && music.key.name].filter(Boolean).join(", ");
 }
