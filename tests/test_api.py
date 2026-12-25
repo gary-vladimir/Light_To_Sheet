@@ -437,7 +437,7 @@ def test_a_song_without_a_score_does_not_blame_what_was_asked_for(client):
 
 @pytest.fixture()
 def reading(client, monkeypatch):
-    """A video that is being read until ``finish`` is set; ``steps`` is how often it got on."""
+    """A video that is being read until ``finish`` is set; ``steps`` is how often it got on, ``told`` what it was asked."""
     import app as web
 
     data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
@@ -446,7 +446,8 @@ def reading(client, monkeypatch):
     song = SimpleNamespace(web=web, upload=upload, finish=threading.Event(), steps=0, runs=0,
                            ask={"upload_id": upload, "work_id": "12345678-1234-4123-8123-123456789abc"})
 
-    def transcribe(path, progress=None, **_):
+    def transcribe(path, progress=None, **told):
+        song.told = told
         song.runs += 1
         finish = song.finish
         while not finish.wait(0.01):
@@ -526,12 +527,22 @@ def test_work_stops_when_its_video_is_deleted(client, reading):
     _until(lambda: os.listdir(reading.web.WORK_DIR) == [])
 
 
+def test_a_video_waits_for_its_turn_and_people_hear_for_how_many(client, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "_decoding", reading.web.Turns(1))
+    reading.finish.set()
+    with reading.web._decoding.turn(lambda: None):
+        heard = _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
+        assert heard[1] == {"event": "waiting", "ahead": 1} and reading.runs == 0
+    rest = _events(client.post("/api/process", json={**reading.ask, "after": 2}))
+    assert rest[0] == {"event": "waiting", "ahead": 0} and rest[-1]["event"] == "done"
+
+
 def test_a_video_that_waits_for_its_turn_can_be_called_off(client, reading, monkeypatch):
-    monkeypatch.setattr(reading.web, "_decoding", threading.BoundedSemaphore(1))
-    with reading.web._decoding:
-        _some_events(client.post("/api/process", json=reading.ask, buffered=False), 1)
+    monkeypatch.setattr(reading.web, "_decoding", reading.web.Turns(1))
+    with reading.web._decoding.turn(lambda: None):
+        _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
         client.delete(f"/api/uploads/{reading.upload}")
-        last = _events(client.post("/api/process", json={**reading.ask, "after": 1}))[-1]
+        last = _events(client.post("/api/process", json={**reading.ask, "after": 2}))[-1]
     assert last["error_type"] == "stopped" and reading.runs == 0
 
 
@@ -588,28 +599,122 @@ def test_a_song_that_waits_to_be_saved_can_be_called_off(client, cloud, reading,
     assert client.get("/api/jobs").get_json()["jobs"] == [] and cloud.files == {}
 
 
-def test_the_look_at_a_video_goes_on_too(client, monkeypatch):
-    """A link: the server fetches the video itself, which takes a while."""
+MEGABYTE = 1024 * 1024
+VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+@pytest.fixture()
+def link(client, monkeypatch):
+    """A link to a video that has as many bytes as ``size`` says, and is fetched as soon as it may ``go``."""
     import app as web
 
-    go, fetched = threading.Event(), []
+    link = SimpleNamespace(web=web, go=threading.Event(), fetched=[], size=len(VIDEO),
+                           ask={"youtube_url": "https://youtu.be/abcdefghijk", "work_id": "12345678-1234-4123-8123-123456789abc"})
 
-    def download(url, folder):
-        go.wait(10)
-        fetched.append(url)
+    def download(url, folder, arriving):
+        link.go.wait(10)
+        arriving(0, link.size)
+        link.fetched.append(url)
         path = os.path.join(folder, "download.mp4")
         with open(path, "wb") as f:
-            f.write(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+            f.write(VIDEO)
+        arriving(len(VIDEO), link.size)
         return path, "A song", "abcdefghijk"
 
     monkeypatch.setattr(web.downloader, "download_youtube_video", download)
     monkeypatch.setattr(web.inspection, "inspect_video", lambda path: ({"found": None}, None))
-    ask = {"youtube_url": "https://youtu.be/abcdefghijk", "work_id": "12345678-1234-4123-8123-123456789abc"}
-    first = _some_events(client.post("/api/inspect", json=ask, buffered=False), 2)
-    go.set()
-    last = _events(client.post("/api/inspect", json={**ask, "after": len(first)}))[-1]
+    monkeypatch.setattr(web, "works", web.Works())
+    return link
+
+
+def test_the_look_at_a_video_goes_on_too(client, link):
+    """A link: the server fetches the video itself, which takes a while."""
+    first = _some_events(client.post("/api/inspect", json=link.ask, buffered=False), 2)
+    link.go.set()
+    last = _events(client.post("/api/inspect", json={**link.ask, "after": len(first)}))[-1]
     assert last["inspection"]["upload_id"] == first[0]["upload_id"] and last["inspection"]["title"] == "A song"
-    assert len(fetched) == 1
+    assert len(link.fetched) == 1
+
+
+def test_a_link_can_be_transcribed_right_away(client, link, reading):
+    link.go.set()
+    reading.finish.set()
+    events = _events(client.post("/api/process", json=link.ask))
+    assert events[-1]["event"] == "done"
+    assert (reading.told["title"], reading.told["source"]) == (
+        "A song", {"source_type": "youtube", "source_url": "https://youtu.be/abcdefghijk", "video_id": "abcdefghijk"})
+    _until(lambda: os.listdir(link.web.WORK_DIR) == [reading.upload])          # what was fetched is gone
+
+
+def test_a_file_can_come_along_with_the_request(client, reading):
+    reading.finish.set()
+    events = _events(client.post("/api/process", data={"video_file": (io.BytesIO(VIDEO), "Für Elise.mp4")}))
+    assert events[-1]["event"] == "done"
+    assert (reading.told["title"], reading.told["source"]) == (
+        "Für Elise", {"source_type": "upload", "source_filename": "Für Elise.mp4"})
+    _until(lambda: os.listdir(reading.web.WORK_DIR) == [reading.upload])
+
+
+# ---------------------------------------------------------------------------
+# Room for videos
+# ---------------------------------------------------------------------------
+
+def _announce(client, megabytes):
+    return client.post("/api/uploads", json={"filename": "x.mp4", "size": megabytes * MEGABYTE})
+
+
+def _forget(web, upload_id, minutes):
+    """Let a video lie there as if nobody had touched it for so long."""
+    long_ago = time.time() - 60 * minutes
+    os.utime(web._upload_dir(upload_id), (long_ago, long_ago))
+
+
+def test_videos_that_were_left_behind_make_room_for_the_next_one(client):
+    import app as web
+
+    a, b, c = (_announce(client, 180).get_json()["upload_id"] for _ in range(3))
+    for upload_id, minutes in ((a, 10), (b, 30), (c, 1)):
+        _forget(web, upload_id, minutes)
+    d = _announce(client, 200).get_json()["upload_id"]
+    assert sorted(os.listdir(web.WORK_DIR)) == sorted([a, c, d]), "the longest forgotten one goes, and no more than needed"
+    e = _announce(client, 150).get_json()["upload_id"]
+    assert sorted(os.listdir(web.WORK_DIR)) == sorted([c, d, e])
+    # The page of whoever comes back hears that, and sends the video once more.
+    assert client.get(f"/api/uploads/{a}").get_json()["error_type"] == "upload_gone"
+
+
+def test_when_there_is_no_room_people_are_told_to_come_back(client):
+    import app as web
+
+    kept = _announce(client, 400).get_json()["upload_id"]
+    refused = _announce(client, 300)
+    assert refused.status_code == 503 and refused.get_json()["error_type"] == "busy"
+    assert "try again in a few minutes" in refused.get_json()["error"]
+    assert os.listdir(web.WORK_DIR) == [kept]
+    assert _announce(client, 200).status_code == 200
+
+
+def test_a_video_that_is_being_read_stays_however_long_it_takes(client, reading):
+    """The server stands still while a phone is locked, and then hours have gone by."""
+    _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
+    with open(os.path.join(reading.web._upload_dir(reading.upload), "upload.json"), encoding="utf-8") as f:
+        about = json.load(f)
+    reading.web._write_upload_meta(reading.upload, {**about, "size": 400 * MEGABYTE})
+    _forget(reading.web, reading.upload, 600)
+    assert _announce(client, 300).get_json()["error_type"] == "busy"
+    assert os.path.isdir(reading.web._upload_dir(reading.upload))
+    reading.finish.set()
+    assert _events(client.post("/api/process", json={**reading.ask, "after": 2}))[-1]["event"] == "done"
+    assert _announce(client, 300).status_code == 200
+
+
+def test_a_link_needs_room_too(client, link):
+    link.size = 300 * MEGABYTE
+    link.go.set()
+    _announce(client, 400)
+    last = _events(client.post("/api/inspect", json=link.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "busy") and not link.fetched
+    _until(lambda: len(os.listdir(link.web.WORK_DIR)) == 1)
 
 
 # ---------------------------------------------------------------------------

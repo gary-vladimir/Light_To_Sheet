@@ -215,6 +215,7 @@ function say(words) {
 
 const onStep = (event) => {
   if (event.upload_id) state.upload = event.upload_id;         // the server fetches it, and can be told to stop
+  if (event.event === "waiting") { waitInLine(event.ahead); return; }
   if (event.event !== "progress") return;
   const step = STEP_OF[event.stage];
   if (!step) return;
@@ -225,6 +226,13 @@ const onStep = (event) => {
   setStep(step, event.fraction, fact);
   if (fact) say(fact);
 };
+
+/** The server reads two videos at a time, in the order in which they came. This many have to be done before ours. */
+function waitInLine(ahead) {
+  const words = ahead > 1 ? `Waiting for ${ahead} other videos` : ahead ? "Waiting for another video" : "";
+  setStep("survey", 0, words);
+  if (words) say(words);
+}
 
 /** How far into the video the reading is, for that takes longest: "0:12 of 0:36". */
 function soFar(read) {
