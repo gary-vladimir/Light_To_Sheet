@@ -11,7 +11,7 @@ import { $, clamp, midiName, recall, reducedMotion, remember } from "./util.js";
 import { barAt, barStarts } from "./bars.js";
 import { shortcut } from "./keys.js";
 import { keysToShow, slideTo } from "./key-window.js";
-import { currentView, showView } from "./layout.js";
+import { currentView, showView, small } from "./layout.js";
 import { canListen, listen } from "./midi.js";
 import { barsOf, describeBar, momentsOf, nameBars, pack, Steps, summaryOf, unpack } from "./practice-steps.js";
 import { drawBars, drawKeysToPress, drawNext, keyColor } from "./practice-view.js";
@@ -19,7 +19,7 @@ import { currentDoc, on, overview, player, roll, sheet, state } from "./studio.j
 import { endLoop, loopBars, setSpeed } from "./transport.js";
 
 const opener = $("practice-open"), bar = $("practice-bar"), says = $("practice-say");
-const touch = window.matchMedia("(pointer: coarse)"), small = window.matchMedia("(max-width: 900px)");
+const touch = window.matchMedia("(pointer: coarse)");
 
 const FINGER = 36, MOUSE = 18;         // how wide a white key has to be, in pixels, to be hit with these
 const LOST = 0.8;                      // seconds of waiting after which the notes are named as well
@@ -59,8 +59,11 @@ function open() {
   wanted = null;
   choose(part, wait);
 
+  // On a small screen there is no room for doing both.
+  if (small.matches && isCorrecting()) $("fix-done").click();
   const { window: seconds } = roll, view = currentView();
   if (!small.matches && view === "sheet") showView("both");
+  sheet.jump();                        // wherever the score has been scrolled to
   sizes.observe($("roll"));
   overview.lane = lane;
   overview.canvas.addEventListener("pointermove", tellBar);
@@ -461,7 +464,7 @@ function measure() {
   if (!steps || !w || !h) return;
   const onScreen = !keyboards.names.length;           // these are the keys that are played
   room = onScreen ? Math.floor(w / (touch.matches ? FINGER : MOUSE)) : Infinity;
-  roll.keysHeight = onScreen && touch.matches ? Math.round(clamp(h * 0.52, 84, 176)) : 0;
+  roll.keysHeight = onScreen && touch.matches ? Math.round(clamp(h * 0.52, Math.min(h - 16, 96), 176)) : 0;
   roll.window = clamp((h - roll.geometry().keysH) / 52, 1.2, 3.4);
   state.dirty = true;
 }
