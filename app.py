@@ -31,7 +31,7 @@ from flask import Flask, Request, Response, abort, jsonify, request, send_from_d
 from werkzeug.exceptions import ClientDisconnected
 from werkzeug.security import safe_join
 
-from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
+from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, score_version, storage
 from src.errors import (AuthError, DownloadFailedError, LibraryUnavailable, NotPianoError, TranscriptionError,
                         VideoError)
 from src.later import Later, WarmUp
@@ -1190,6 +1190,8 @@ def api_job_file(user, job_id: str, filename: str):
     if filename.endswith(".jpg"):
         response.headers["Cache-Control"] = "private, max-age=86400"
         response.headers["Vary"] = "Authorization"
+    if filename == "sheet.musicxml":
+        response.headers["Score-Version"] = score_version(data)
     if request.args.get("download"):
         name = _DOWNLOAD_NAMES[filename].format(title=storage.sanitize_filename(job.get("title") or "song"))
         ascii_name = name.encode("ascii", "ignore").decode() or "download"

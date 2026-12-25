@@ -6,6 +6,7 @@ key, a score (MusicXML) and a performance (MIDI). See ``pipeline`` for the
 whole journey and the README for how each step works.
 """
 
+import hashlib
 import re
 
 __version__ = "2.0.0"
@@ -31,6 +32,12 @@ def is_outdated(document: dict) -> bool:
         return int(document.get("version", 0)) < FORMAT_VERSION and bool(document.get("detected"))
     except (TypeError, ValueError):
         return False
+
+
+def score_version(musicxml: bytes) -> str:
+    """A short text that differs whenever the score does. A song's document has the one of its own score: the page, which
+    fetches one after the other, notices by it when somebody has changed both in between."""
+    return hashlib.sha256(musicxml).hexdigest()[:16]
 
 
 _UNPRINTABLE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]+")
