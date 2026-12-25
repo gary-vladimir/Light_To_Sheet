@@ -72,12 +72,14 @@ export class Steps {
    *                         it runs on, and what was hit is noted
    * @param options.rest     the notes the app plays; to play them as well isn't wrong
    * @param options.results  how it went so far: ms of the moment -> { waited, wrong, missed }
+   * @param options.noted    called with that ms whenever something is added to the results
    */
-  constructor(moments, { wait = true, rest = [], results = new Map() } = {}) {
+  constructor(moments, { wait = true, rest = [], results = new Map(), noted = () => {} } = {}) {
     this.moments = moments;
     this.wait = wait;
     this.rest = rest;
     this.results = results;
+    this.noted = noted;
     this.loop = null;
     this.open = [];          // moments being played: the next one first, later ones once they matter
     this.last = null;        // the one before
@@ -279,6 +281,7 @@ export class Steps {
     this.results.set(moment.ms, {
       waited: all > UNNOTICED ? all : 0, wrong, missed: this.wait ? 0 : moment.keys.size - found.size,
     });
+    this.noted(moment.ms);
   }
 }
 

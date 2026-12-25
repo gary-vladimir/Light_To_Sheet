@@ -45,6 +45,15 @@ export function keysToShow(chords, room, whole, current = null) {
   return [whiteKey(from), whiteKey(from + room - 1)];
 }
 
+/** The next picture on the way from the keys that are shown to those that should be, so that the eye can follow. */
+export function slideTo(shown, wanted) {
+  const [from, to] = [shown, wanted].map(([low, high]) => [whiteIndex(low), whiteIndex(high)]);
+  const gap = to[0] - from[0];
+  if (!gap || to[1] - from[1] !== gap) return wanted;
+  const step = Math.sign(gap) * Math.ceil(Math.abs(gap) / 4);
+  return from.map((index) => whiteKey(index + step));
+}
+
 /** As many of these keys as can be shown together. */
 function largestPart(keys, room) {
   const sorted = [...keys].sort((a, b) => a - b);

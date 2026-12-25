@@ -1,7 +1,8 @@
 // Which keys a small screen shows.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keysToShow } from "../../static/js/key-window.js";
+import { keysToShow, slideTo } from "../../static/js/key-window.js";
+import { whiteIndex } from "../../static/js/roll.js";
 
 const PIANO = [21, 108];
 const [C3, C4, D4, E4, F4, Fs4, G4, C5, D5, E5, G5] = [48, 60, 62, 64, 65, 66, 67, 72, 74, 76, 79];
@@ -41,6 +42,16 @@ test("a chord that is too wide comes in parts, beginning with the larger one", (
   shows(shown, C5, E5, G5);
   assert.equal(keysToShow([[C3, G5]], 9, PIANO, shown), shown, "some of it can still be played here");
   shows(keysToShow([[C3]], 9, PIANO, shown), C3);
+});
+
+test("it slides there in a few steps, or goes at once when it gets another size", () => {
+  const steps = [[C4, D5]];
+  while (steps.length < 20 && steps.at(-1)[0] !== 84) steps.push(slideTo(steps.at(-1), [84, 98]));
+  assert.deepEqual(steps.at(-1), [84, 98]);
+  assert.ok(steps.length > 4 && steps.length < 12, `${steps.length} pictures`);
+  assert.ok(steps.every(([low, high]) => whiteIndex(high) - whiteIndex(low) === 8), "always nine white keys");
+  assert.ok(slideTo([84, 98], [C4, D5])[0] < 84, "and back");
+  assert.deepEqual(slideTo([C4, D5], [C4, C5]), [C4, C5]);
 });
 
 test("it never leaves the keyboard, and has something to show without any notes", () => {
