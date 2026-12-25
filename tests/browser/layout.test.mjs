@@ -406,6 +406,7 @@ describe("on every screen", () => {
 
   test("a tool keeps the focus when the window gets another shape, and its menu has it when there is no room", async () => {
     await page.size({ width: 1180, height: 820 });                    // a tablet, before it is turned
+    await page.waitFor(() => document.querySelector("#stand-open").offsetWidth);       // it comes with the score
     await page.eval(() => document.querySelector("#stand-open").focus());
     for (const [width, height, has] of [[820, 1180, "stand-open"], [1180, 820, "stand-open"], [375, 812, "song-more"]]) {
       await page.size({ width, height });
