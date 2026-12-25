@@ -806,9 +806,10 @@ kbd {
   .view-switch button, .menu-btn, .in-force,
   .studio .field select, .studio .field input[type="number"], .studio .stepper button, .studio .stepper output { height: 40px; }
   .studio .toggle, .studio .link-btn, .hand, .choice button { position: relative; }
-  .studio .toggle::after, .studio .link-btn::after, .hand::after, .choice button::after { content: ""; position: absolute; inset: -6px -3px; }
-  .loop-range input { height: 40px; }
-  .volume input { height: 40px; }
+  .studio .toggle::after, .studio .link-btn::after, .hand::after, .choice button::after { content: ""; position: absolute; inset: -7px -3px; }
+  .loop-range input, .volume input { height: 40px; }
+  .studio .stepper button { min-width: 40px; }
+  .home { min-width: 40px; justify-content: center; }
 }
 @media (max-width: 1060px) {
   /* The line to play with keeps to play, the clock and the overview; the rest unfolds above it. */
