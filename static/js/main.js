@@ -219,8 +219,8 @@ const onStep = (event) => {
   if (!step) return;
   if (step === "fetch") { setStep(step, event.fraction, event.message); return; }
   if (step === "roll") { setStep(step, event.fraction, soFar(event.fraction)); return; }
-  // What was found out is worth reading: "Found 88 keys".
-  const fact = event.fraction >= 1 && step !== "save" ? event.message : undefined;
+  // What was found out is worth reading: "Found 88 keys". So is why saving takes longer than usual.
+  const fact = event.stage === "save" || (event.fraction >= 1 && step !== "save") ? event.message : undefined;
   setStep(step, event.fraction, fact);
   if (fact) say(fact);
 };
