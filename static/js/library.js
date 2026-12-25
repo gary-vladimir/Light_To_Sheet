@@ -4,7 +4,7 @@
 
 import * as api from "./api.js";
 import { $, ago, duration, recall, remember } from "./util.js";
-import { explain, showMessage } from "./scenes.js";
+import { explain, onScene, showMessage } from "./scenes.js";
 import { on, openJobById } from "./studio.js";
 import { settings } from "./shell.js";
 
@@ -92,9 +92,8 @@ function row(job) {
   const s = job.summary || {};
   meta.textContent = job.legacy
     ? "Made with the earlier version — transcribe it again for sheet music"
-    : [s.key, s.time_signature, s.bpm ? `${Math.round(s.bpm)} BPM` : "", s.notes ? `${s.notes} notes` : "",
-       duration(s.seconds)].filter(Boolean).join(", ");
-  open.append(name, when, meta);
+    : [duration(s.seconds), s.key].filter(Boolean).join(", ");
+  open.append(name, meta, when);
   open.addEventListener("click", async () => {
     opening = job.job_id;
     sayWhen();
@@ -124,5 +123,10 @@ function row(job) {
 function sayWhen() {
   for (const [id, { when, made }] of dates) when.textContent = id === opening ? "Opening…" : ago(made);
 }
+
+// Whoever has songs knows what this page is for: on a phone they come in place of
+// the introduction. That is only settled when the screen comes up (and in the page
+// itself, for the first time), so that nothing moves under a finger.
+onScene((name) => { if (name === "idle") $("scene-idle").classList.toggle("returning", jobs.length > 0); });
 
 on("renamed", refresh);

@@ -131,6 +131,10 @@
       document.getElementById("scene-idle").hidden = true;
       document.getElementById("scene-opening").hidden = false;
     }
+    // Whoever comes back to songs finds them instead of the introduction (see library.js).
+    try {
+      if (JSON.parse(localStorage.getItem("video2notes.library")).jobs.length) document.getElementById("scene-idle").classList.add("returning");
+    } catch (_) { /* a first visit */ }
   </script>
 
   <!-- ===================== Check the keyboard ===================== -->
