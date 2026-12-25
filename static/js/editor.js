@@ -189,14 +189,17 @@ function noteFor(midi, t, { alt, by }) {
   return { midi, start, end, hand: (seen && seen.hand) || guessHand(now.notes, midi, start, end), seen: Boolean(seen) };
 }
 
-/** The key a pointer means. A finger that just misses a block means the block. */
+/** The key a pointer means: that of the block it is on, or for a finger just beside, or else the one whose lane it is. */
 function keyAt(x, t, by) {
-  const g = roll.geometry(), limits = limitsOf(now.doc), at = (px) => clamp(g.midiAt(clamp(px, 1, g.w - 1)), limits.low, limits.high);
-  const midi = at(x);
-  if (by !== FINGER || seenAt(midi, t)) return midi;
-  return [at(x - 11), at(x + 11)].find((near) => near !== midi && !roomTaken(near, t) && seenAt(near, t)) ?? midi;
+  const g = roll.geometry(), limits = limitsOf(now.doc), midi = clamp(g.midiAt(clamp(x, 1, g.w - 1)), limits.low, limits.high);
+  if (seenAt(midi, t)) return midi;
+  const reach = by === FINGER ? 11 : 0;
+  return [midi - 1, midi + 1, midi - 2, midi + 2].find((near) => {
+    const [left, width] = g.blockX(near);
+    return x > left - reach && x < left + width + reach && near >= limits.low && near <= limits.high
+      && roomAt(now.notes, near, t) && seenAt(near, t);
+  }) ?? midi;
 }
-const roomTaken = (midi, t) => roomAt(now.notes, midi, t) === null;
 
 function writing(pressed, e) {
   const by = handOf(e), limits = limitsOf(now.doc), id = freeId(), held = roll.geometry().timeAt(pressed.y);

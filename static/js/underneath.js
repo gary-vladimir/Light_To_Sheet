@@ -4,7 +4,7 @@
 
 import { $, isBlack } from "./util.js";
 import { limitsOf } from "./edits.js";
-import { blockAround, handOfColour } from "./strip.js";
+import { alike, blockAround, handOfColour, typical } from "./strip.js";
 import { currentDoc, player, roll } from "./studio.js";
 
 const NARROW = 11, WIDE = 16;          // pixels a white key has when it is time to look closer, and what it gets then
@@ -50,20 +50,49 @@ const AROUND = 8;                      // seconds looked at before and after, to
 
 /** The block the video shows on a key at a moment, as { start, end, colour }; null without one, or without the video. */
 export function blockAt(midi, t, notes) {
-  const next = notes.filter((n) => Math.abs(n.midi - midi) === 1);
-  // Between two white keys that sound, their blocks may meet in the lane of the black one.
-  const sounding = (key) => next.some((n) => n.midi === key && n.start <= t && n.end > t);
-  if (!roll.xray || (isBlack(midi) && sounding(midi - 1) && sounding(midi + 1))) return null;
+  if (!roll.xray) return null;
+  const block = read(midi, t, notes);
+  if (!block) return null;
+  for (const next of [midi - 1, midi + 1]) {
+    // What begins and ends with the note next door is that one's, and so is what is
+    // cut off here and whole over there: white keys' blocks reach into black lanes.
+    if (notes.some((n) => n.midi === next && Math.abs(n.start - block.start) < 0.05 && Math.abs(n.end - block.end) < 0.05)) return null;
+    const other = block.uneven > 0.1 && read(next, t, notes);
+    if (other && other.uneven < block.uneven / 2 && other.start < block.start + 0.05 && other.end > block.end - 0.05) return null;
+  }
+  // Between two of them that sound, both may reach in.
+  const sounding = (key) => notes.some((n) => n.midi === key && n.start <= t && n.end > t);
+  return isBlack(midi) && sounding(midi - 1) && sounding(midi + 1) ? null : block;
+}
+
+function read(midi, t, notes) {
   const lane = roll.laneOf(midi, t - AROUND, t + AROUND);
   if (!lane) return null;
   const near = notes.filter((n) => n.midi === midi && n.end > t - AROUND && n.start < t + AROUND);
   const known = (row) => near.some((n) => lane.from + row / lane.rate > n.start - 0.04 && lane.from + row / lane.rate < n.end + 0.03);
-  const block = blockAround(lane.columns, (t - lane.from) * lane.rate - 0.5, known);
-  if (!block) return null;
-  const start = lane.from + block.first / lane.rate, end = lane.from + block.end / lane.rate;
-  // Exactly as long as the note next door: it is that one's block, reaching over.
-  if (next.some((n) => Math.abs(n.start - start) < 0.05 && Math.abs(n.end - end) < 0.05)) return null;
-  return { start, end, colour: block.colour };
+  const block = blockAround(lane.columns, (t - lane.from) * lane.rate - 0.5, known, () => usualColour(midi));
+  // A dark gap in the smoke has two ends as well, but it is only what is behind everything.
+  if (!block || alike(block.colour, usualColour(null))) return null;
+  return { ...block, start: lane.from + block.first / lane.rate, end: lane.from + block.end / lane.rate };
+}
+
+const usualColours = new WeakMap();    // for each strip: key as detected -> the colour its lane has most of the time
+
+/** The colour a lane has for most of the song. With null: the colour most of the strip has. */
+function usualColour(midi) {
+  if (!usualColours.has(roll.image)) usualColours.set(roll.image, new Map());
+  const known = usualColours.get(roll.image), source = midi && midi - roll.transpose;
+  if (!known.has(source)) known.set(source, typical(midi === null ? allOver() : roll.laneOf(midi, 0, Infinity).columns[1].filter((_, row) => row % 8 === 0)));
+  return known.get(source);
+}
+
+/** Colours from all over the strip. */
+function allOver() {
+  const pen = Object.assign(document.createElement("canvas"), { width: 60, height: 240 }).getContext("2d");
+  pen.imageSmoothingEnabled = false;
+  pen.drawImage(roll.image, 0, 0, 60, 240);
+  const { data } = pen.getImageData(0, 0, 60, 240);
+  return Array.from({ length: data.length / 4 }, (_, i) => data.subarray(4 * i, 4 * i + 3));
 }
 
 /** The hand that has this colour in the video, going by the notes nearby. Null when the video doesn't tell. */

@@ -10,24 +10,32 @@ const median = (values) => {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[sorted.length >> 1];
 };
-const typical = (colours) => [0, 1, 2].map((i) => median(colours.map((c) => c[i])));
+export const typical = (colours) => [0, 1, 2].map((i) => median(colours.map((c) => c[i])));
 const apart = (a, b) => Math.hypot(...a.map((c, i) => c - b[i]));
+/** Too close to be told apart: neither can be a block in front of the other. */
+export const alike = (a, b) => apart(a, b) < CONTRAST;
 
 /**
  * The block around a row of a lane. columns are the colours in the middle of the
  * lane, each a list of [r, g, b], row by row; known(row) says whether a note that
- * is known lies there. Returns { first, end, colour }, in rows with fractions, or
+ * is known lies there; usual() gives the colour the lane has for most of the song,
+ * for when there is little to go by nearby. Returns { first, end, colour, uneven }, with the ends in
+ * rows and fractions of them, and how much the columns differ (0: not at all); or
  * null when what is there isn't a block of this key: nothing at all, something
  * that fades in and out like smoke, or a block next door that reaches in.
  */
-export function blockAround(columns, at, known = () => false) {
+export function blockAround(columns, at, known = () => false, usual = null) {
   const here = Math.round(at), rows = columns[0].length;
   if (here < 1 || here > rows - 2) return null;
-  const empty = columns.flatMap((column) => column.filter((_, row) => !known(row)));
-  if (empty.length < 48) return null;
+  // One colour of each row is enough to know the empty lane.
+  const empty = columns[0].map((_, row) => columns[row % columns.length][row]).filter((_, row) => !known(row));
   const spots = columns.map((column) => typical(column.slice(here - 1, here + 2)));
-  const block = typical(spots), ground = typical(empty), far = apart(block, ground);
-  if (far < CONTRAST || spots.some((spot) => apart(spot, block) > far * 0.35)) return null;
+  const block = typical(spots);
+  let ground = empty.length ? typical(empty) : block;
+  // In a busy lane most of what isn't a known note may be this very block.
+  if (usual && alike(block, ground)) ground = usual();
+  const far = apart(block, ground), uneven = Math.max(...spots.map((spot) => apart(spot, block))) / far;
+  if (alike(block, ground) || uneven > 0.35) return null;
   // How much of the block's colour a row has, where it has least: 1 inside, 0 in the empty lane.
   const way = block.map((c, i) => (c - ground[i]) / (far * far));
   const share = (row) => Math.min(...columns.map((column) => way.reduce((sum, w, i) => sum + w * (column[row][i] - ground[i]), 0)));
@@ -44,7 +52,7 @@ export function blockAround(columns, at, known = () => false) {
     return row + step * (share(row) - 0.5) / Math.max(share(row) - share(next), 0.01);
   };
   const first = edge(-1), last = edge(1);
-  return first === null || last === null ? null : { first: first + 0.5, end: last + 0.5, colour: block };
+  return first === null || last === null ? null : { first: first + 0.5, end: last + 0.5, colour: block, uneven };
 }
 
 /** Which of the colours a hand's notes have is the nearest to this one: "L", "R", or null when it is a close call. */
