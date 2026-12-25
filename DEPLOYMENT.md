@@ -542,7 +542,7 @@ cloudflared tunnel run piano-proxy
 
 ### "Your library can't be reached at the moment"
 
-- `GCS_BUCKET` is set, but Firestore or the bucket doesn't answer, or doesn't let the app in. No songs are lost: a finished one is tried to save for some minutes, and corrections wait in the browser
+- `GCS_BUCKET` is set, but Firestore or the bucket doesn't answer, or doesn't let the app in. The songs in it are safe, and corrections wait in the browser. The app tries to save a song that was just finished for some minutes; then it has to be transcribed again
 - If it doesn't go away by itself, the log says why, below "The library can't be reached" or "The library could not be opened": `gcloud run services logs read light-to-sheet --region us-central1`
 - Check that the database and the bucket exist (Step 6b) and that the service account has its roles (Step 7)
 
