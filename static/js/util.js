@@ -49,6 +49,9 @@ export function debounce(fn, ms) {
 
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+/** What one does with something on the screen, to begin a sentence with. */
+export const press = () => (window.matchMedia("(pointer: coarse)").matches ? "Tap" : "Click");
+
 export const reducedMotion = () =>
   window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -65,6 +68,10 @@ export function recall(name, usual) {
 export function remember(name, value) {
   kept.set(name, value);
   try { localStorage.setItem(`video2notes.${name}`, JSON.stringify(value)); } catch { /* see above */ }
+}
+export function forget(name) {
+  kept.delete(name);
+  try { localStorage.removeItem(`video2notes.${name}`); } catch { /* see above */ }
 }
 
 /** What a score is written in, in a few words: "3/4, 100 BPM, A major". */
