@@ -22,7 +22,7 @@ async function onServer(ids, why) {
   assert.deepEqual(await deleted(), ids, why);
 }
 
-/** The song in a tab of its own. With window.offline set, no change gets out. */
+/** The song in a tab of its own, where it first has three notes that are easy to hit. With window.offline set, no change gets out. */
 async function open() {
   const page = await browser.page({ width: 1280, height: 800 });
   await page.before(() => {
@@ -32,6 +32,10 @@ async function open() {
   });
   await openSong(page, BASE_URL, SONG_ID, { score: false });
   await page.waitFor(() => window.video2notes.roll.notes.length);
+  for (let t = 0; (await inSight(page)).length < 3; t += 0.5) {
+    assert.ok(t < 30, "there are three such notes at once");
+    await page.eval((t) => window.video2notes.player.seek(t), t);
+  }
   return page;
 }
 
