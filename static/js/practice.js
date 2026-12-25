@@ -196,7 +196,7 @@ function refresh() {
     act.textContent = `Repeat ${summary.from === summary.to ? "it" : "them"}${slower}`;
   }
   $("practice-whole").hidden = !(stopped && detour);
-  $("practice-midi").hidden = !(ready && keyboards.offered);
+  $("practice-midi").hidden = !(ready && keyboards.offered && !detour);
   state.dirty = true;
 }
 
@@ -269,7 +269,7 @@ $("practice-act").addEventListener("click", () => {
   loopBars(from + 1, to + 1);
   detour = { loop: String(player.loop), speed };
   const named = nameBars(from, to);
-  intro = `${named[0].toUpperCase()}${named.slice(1)}, over and over at ${player.rate === 0.75 ? "¾" : "half"} speed. Play the first notes to begin.`;
+  intro = `${named[0].toUpperCase()}${named.slice(1)} at ${player.rate === 0.75 ? "¾" : "half"} speed, over and over.`;
   summary = null;
   player.seek(player.loop[0]);
 });
