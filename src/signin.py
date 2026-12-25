@@ -12,6 +12,7 @@ import base64
 import json
 
 import firebase_admin
+import google.auth.compute_engine       # noqa: F401 (else the first question to Google would import it)
 from firebase_admin import auth
 
 firebase_admin.initialize_app()

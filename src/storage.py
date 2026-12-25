@@ -323,6 +323,13 @@ def configured() -> bool:
     return bool(os.environ.get("GCS_BUCKET"))
 
 
+def load() -> None:
+    """Import what ``get_store()`` is going to need."""
+    if configured():
+        firestore.load()
+        buckets.load()
+
+
 def get_store() -> JobStore:
     """The store for this process: cloud if configured, otherwise local disk."""
     global _store, _try_again_at

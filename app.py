@@ -35,14 +35,14 @@ from src.page import VERSION_LENGTH, Page
 
 # The slow parts. Naming them here loads nothing: each is imported when it is
 # first used, or by the warm-up below. See ``src.later``.
-cv2 = Later("cv2")
-downloader = Later("src.video_downloader")
+signin = Later("src.signin")
+pipeline = Later("src.pipeline")
 inspection = Later("src.inspection")
 keyboard = Later("src.keyboard")
-pipeline = Later("src.pipeline")
 render = Later("src.render")
-signin = Later("src.signin")
 video = Later("src.video")
+cv2 = Later("cv2")
+downloader = Later("src.video_downloader")
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("light_to_sheet")
@@ -218,14 +218,19 @@ def api_config():
 # Waking up
 # ---------------------------------------------------------------------------
 
-# In the order in which people need them.
-warm_up = WarmUp([
-    *([("sign-in", lambda: signin.fetch_keys())] if AUTH_ENABLED else []),
-    ("library", lambda: storage.get_store().connect()),
-    ("engine", lambda: (pipeline.load(), inspection.load())),       # and with them OpenCV and NumPy
-    ("downloads", lambda: downloader.prepare()),
-    ("FFmpeg", lambda: video.check_ffmpeg()),
-])
+# In the order in which people need it: first their songs, then the engine.
+warm_up = WarmUp(
+    loading=[
+        *([("sign-in", signin.load)] if AUTH_ENABLED else []),
+        ("library", storage.load),
+        ("engine", lambda: (pipeline.load(), inspection.load())),       # and with them OpenCV and NumPy
+        ("downloads", lambda: downloader.prepare()),
+    ],
+    meanwhile=[
+        *([("keys for sign-in", lambda: signin.fetch_keys())] if AUTH_ENABLED else []),
+        ("connection to the library", lambda: storage.get_store().connect()),
+        ("FFmpeg", lambda: video.check_ffmpeg()),
+    ])
 
 
 @app.after_request

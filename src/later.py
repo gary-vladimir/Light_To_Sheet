@@ -18,16 +18,20 @@ from __future__ import annotations
 
 import importlib
 import logging
-import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
 
 log = logging.getLogger(__name__)
 
+Step = tuple[str, Callable[[], object]]
+
 # One thread imports at a time. Two of them importing packages whose modules
 # need each other can end up with one that is only half loaded.
 _importing = threading.RLock()
+
+# All there are, for the tests and the container's build: they load every one.
+stand_ins: list[Later] = []
 
 
 class Later:
@@ -40,6 +44,7 @@ class Later:
     def __init__(self, name: str) -> None:
         self._name = name
         self._module = None
+        stand_ins.append(self)
 
     def load(self):
         """The module itself, imported now if it was not yet."""
@@ -53,43 +58,48 @@ class Later:
 
 
 class WarmUp:
-    """Runs slow steps in the background: once, in order, each a name and a function.
+    """Runs the slow steps in the background, once. Each is a name and a function.
+
+    Importing keeps Python busy, so the ``loading`` is done one after the
+    other. What only waits for others, for the network above all, goes on
+    ``meanwhile``; if it needs something that isn't loaded yet, it waits for it.
 
     A step that fails is logged and the others go on. Nothing is lost by it:
     whoever needs that part loads it then, or is told what is wrong with it.
     """
 
-    def __init__(self, steps: Sequence[tuple[str, Callable[[], object]]]) -> None:
-        self._steps = steps
-        self._first = threading.Lock()
-        self._finished = threading.Event()
+    def __init__(self, loading: Sequence[Step], meanwhile: Sequence[Step] = ()) -> None:
+        # Not daemons: a program that ends in the middle of loading a library may crash.
+        self._threads = [threading.Thread(target=self._run, args=(steps,), name="warm-up")
+                         for steps in (loading, meanwhile)]
+        self._starting = threading.Lock()
+        self._started = False
         self.failed: list[str] = []
 
     def start(self) -> None:
         """Begin, unless it already has. Does not wait."""
-        if self._first.acquire(blocking=False):             # and never released
-            threading.Thread(target=self._run, name="warm-up", daemon=True).start()
+        with self._starting:
+            if not self._started:
+                self._started = True
+                for thread in self._threads:
+                    thread.start()
 
     def wait(self, seconds: float) -> bool:
-        """Wait for the end, and say whether it was reached."""
-        return self._finished.wait(seconds)
+        """Wait for the end of it, and say whether it was reached."""
+        until = time.monotonic() + seconds
+        for thread in self._threads:
+            thread.join(max(until - time.monotonic(), 0))
+        return not any(thread.is_alive() for thread in self._threads)
 
-    def _run(self) -> None:
-        began = time.monotonic()
-        # Importing keeps Python busy. Requests that arrive meanwhile should
-        # get their turn after half a millisecond rather than the usual five.
-        usual = sys.getswitchinterval()
-        sys.setswitchinterval(0.0005)
-        try:
-            for name, step in self._steps:
-                try:
-                    step()
-                except Exception:
-                    self.failed.append(name)
-                    log.exception("Warming up: %s could not be loaded", name)
-                time.sleep(0.001)               # lets a request go first that waits for the lock
-        finally:
-            sys.setswitchinterval(usual)
-            self._finished.set()
-        log.info("Awake: %d of %d parts loaded in %.1f s", len(self._steps) - len(self.failed),
-                 len(self._steps), time.monotonic() - began)
+    def _run(self, steps: Sequence[Step]) -> None:
+        took = []
+        for name, step in steps:
+            began = time.monotonic()
+            try:
+                step()
+            except Exception:
+                self.failed.append(name)
+                log.exception("Warming up: %s failed", name)
+            took.append(f"{name} {time.monotonic() - began:.2f} s")
+            time.sleep(0.001)               # lets a request go first that is waiting to load something
+        log.info("Warmed up: %s", ", ".join(took))
