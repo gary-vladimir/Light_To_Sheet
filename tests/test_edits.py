@@ -615,6 +615,18 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
     assert _open(client, job_id) == before
 
 
+@pytest.mark.parametrize("settings", [
+    [1], "3/4", 7, {"time_signature": [3, 4]}, {"time_signature": {"beats": 3}}, {"time_signature": 34}, {"bpm": [120]}, {"bpm": 10 ** 400},
+    {"transpose": float("inf")}, {"downbeat_shift": float("-inf")}, {"split_point": float("nan")}, {"key_fifths": {}}],
+    ids=lambda settings: repr(settings)[:40])
+def test_settings_that_make_no_sense_are_refused(client, settings):         # noqa: F811
+    job_id = _saved_song()
+    before = _open(client, job_id)
+    answer = _change(client, job_id, settings=settings)
+    assert answer.status_code == 400 and answer.get_json()["error_type"] == "validation"
+    assert _open(client, job_id) == before
+
+
 @pytest.mark.parametrize("announced", [True, False])
 def test_a_change_may_not_be_as_large_as_a_video(client, announced):        # noqa: F811
     job_id = _saved_song()

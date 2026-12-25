@@ -83,6 +83,8 @@ class Settings:
     @classmethod
     def from_dict(cls, data: dict | None) -> "Settings":
         data = data or {}
+        if not isinstance(data, dict):
+            raise ValueError("The settings couldn't be read. Reload the page and try again.")
 
         def number(name: str, lo: float, hi: float, cast=float):
             value = data.get(name)
@@ -90,7 +92,7 @@ class Settings:
                 return None
             try:
                 value = cast(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise ValueError(f"Invalid value for {name}")
             if not lo <= value <= hi:
                 raise ValueError(f"{name} must be between {lo} and {hi}")
@@ -99,7 +101,7 @@ class Settings:
         signature = data.get("time_signature")
         if signature in (None, "", "auto"):
             signature = None
-        elif signature not in TIME_SIGNATURES:
+        elif not isinstance(signature, str) or signature not in TIME_SIGNATURES:
             raise ValueError("Unsupported time signature")
         minor = data.get("key_minor")
         no, yes = (False, 0, "false", "0"), (True, 1, "true", "1")
