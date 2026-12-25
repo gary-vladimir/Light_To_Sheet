@@ -259,6 +259,21 @@ test("it learns how long the jumps of a silent video take", () => {
   assert.ok(w.apart(1.9) < 0.05, `${w.apart(1.9).toFixed(3)} s apart`);
 });
 
+test("a silent video that lands late has soon caught up", () => {
+  const w = world({ starts: 0.05 });
+  w.song.play();
+  w.run(3);
+  // A busy computer: now a jump is quick, now it takes almost half a second.
+  for (const jumps of [0.05, 0.45, 0.1, 0.35, 0.05, 0.3]) {
+    w.video.jumps = jumps;
+    w.song.seek(w.song.time > 30 ? 5 : w.song.time + 9);
+    w.run(1.4);
+    assert.ok(w.apart(0.1) < 0.05, `${w.apart(0.1).toFixed(3)} s apart 1.4 s after a jump that took ${jumps} s`);
+  }
+  const changes = w.video.log.filter(([what]) => what === "rate").length;
+  assert.ok(changes < 40, `${changes} changes of speed`);
+});
+
 test("a video that runs unevenly isn't told a new speed all the time", () => {
   const w = world({ ...KINDS.YouTube, runs: 0.97 });
   w.song.play();

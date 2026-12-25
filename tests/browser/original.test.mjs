@@ -122,9 +122,10 @@ test("it plays in step, after a jump and at half speed too", async () => {
 });
 
 test("a loop takes the video along", async () => {
+  await play('window.rounds = 0; player.addEventListener("seek", ({ round }) => { if (round) window.rounds++; })');
   await play("player.setLoop([5, 6]); player.seek(5)");
-  const seen = await watch(2.2, FILE);
-  assert.ok(seen.back > 0.8 && seen.song >= 4.95 && seen.song < 6.1, `at ${seen.song}`);
+  const seen = await watch(2.2, FILE), rounds = await page.eval(() => window.rounds);
+  assert.ok(rounds && seen.song >= 4.95 && seen.song < 6.1, `at ${seen.song} after ${rounds} rounds`);
   await play("player.setLoop(null)");
   together(await watch(0.6, FILE), "after the loop");
 });

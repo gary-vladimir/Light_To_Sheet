@@ -16,6 +16,7 @@ const FAR = 0.4;            // seconds apart from which on it takes a jump to me
 const VERY_FAR = 1;         // … and where a jump costs more than hurrying: on YouTube
 const CLOSE = 0.05;         // a silent video that is no further off than this is left alone
 const GENTLY = 0.5;         // seconds in which most of a small error is made up for
+const SPEEDS = [0.5, 0.75, 0.9, 1.1, 1.25, 1.5, 2];      // what a silent file is held back or hurried by: nobody hears it
 const PATIENCE = 0.6;       // how long the song plays on while a silent video is loading
 const UNHEARD = 0.7;        // seconds without a new time after which a video has stopped, whatever it says
 const SETTLES = 0.4;        // how long YouTube takes to tell the right time after a change of speed
@@ -90,14 +91,9 @@ export function steer(late, rate, speed = rate, rates = null) {
   if (Math.abs(late) > (rates ? VERY_FAR : FAR)) return null;
   const hurrying = Math.sign(speed - rate);
   if (hurrying ? late * hurrying < CLOSE / 4 : Math.abs(late) < CLOSE) return rate;
-  if (!rates) {
-    // In steps of a twentieth, so that the video isn't told something new for every picture.
-    const extra = Math.round(clamp(late * 2, -0.25, 0.25) * 20) / 20 || Math.sign(late) / 20;
-    return rate * (1 + extra);
-  }
-  // Of the speeds on offer, the one that brings it there in about half a second.
-  const wanted = rate + late * 2;
-  const side = rates.filter((r) => (late > 0 ? r > rate : r < rate));
+  // Of the speeds on offer, the one that brings it there in a third of a second. YouTube is slow to react: half a second.
+  const wanted = rate + late * (rates ? 2 : 3);
+  const side = (rates || SPEEDS.map((s) => s * rate)).filter((r) => (late > 0 ? r > rate : r < rate));
   return side.reduce((best, r) => (best === null || Math.abs(r - wanted) < Math.abs(best - wanted) ? r : best), null) ?? rate;
 }
 
