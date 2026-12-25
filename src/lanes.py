@@ -125,9 +125,12 @@ def fit_lanes(roll: Roll, layout: KeyboardLayout, evidence: np.ndarray, low: flo
         cost = np.sort(cost)[: max(1, int(0.9 * len(cost)))]
         return float(cost.mean())
 
+    def reach(fit: LaneFit) -> float:
+        """The furthest that any lane moves, in white keys."""
+        return float(np.abs(fit.shift_at(np.linspace(0, layout.n_white, 9), layout.n_white)).max())
+
     def allowed(fit: LaneFit) -> bool:
-        reach = np.abs(fit.shift_at(np.linspace(0, layout.n_white, 9), layout.n_white)).max()
-        return (reach <= MAX_BEND and -0.2 <= fit.white_margin <= 0.16
+        return (reach(fit) <= MAX_BEND and -0.2 <= fit.white_margin <= 0.16
                 and 0.2 <= fit.black_half <= 0.56 and 0.0 <= fit.black_offset <= 1.5)
 
     def improve(fit: LaneFit, best: float, bending: bool) -> tuple[LaneFit, float]:
@@ -159,7 +162,8 @@ def fit_lanes(roll: Roll, layout: KeyboardLayout, evidence: np.ndarray, low: flo
 
     still, still_cost = improve(start, misfit(start), bending=False)
     bent, bent_cost = improve(still, still_cost, bending=True)
-    chosen = bent if bent_cost < still_cost * (1.0 - WORTHWHILE) else still
+    # Moving the lanes takes time and sharpness, so it has to help clearly, and by half a column at least.
+    chosen = bent if bent_cost < still_cost * (1.0 - WORTHWHILE) and reach(bent) * s >= 0.5 else still
     return replace(chosen, misfit_before=still_cost, misfit_after=bent_cost)
 
 
