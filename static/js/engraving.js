@@ -1,0 +1,133 @@
+// How the library that draws the score (OSMD 1.9.0) should engrave.
+//
+// Its habits are changed here where a publisher's differ, on screen and on
+// paper. Printed pages get what the pages of a book have: staves of the usual
+// size, air between them, and systems that share the page from top to foot.
+
+/** Mend the library itself, once, as soon as it is there. */
+export function mend({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
+  // Rests stand where the score says. The library would push them on, taking the first voice for the upper one.
+  const staveNote = VexFlowConverter.StaveNote;
+  VexFlowConverter.StaveNote = (entry) => {
+    const note = staveNote.call(VexFlowConverter, entry);
+    note.shiftRestVerticalDisabled = true;
+    return note;
+  };
+  // ... and are no notes: their place says nothing about sharps and flats to come.
+  const checkAccidental = AccidentalCalculator.prototype.checkAccidental;
+  AccidentalCalculator.prototype.checkAccidental = function (note, pitch) {
+    if (!note.sourceNote.isRest()) checkAccidental.call(this, note, pitch);
+  };
+  // In the bass clef a rest with a place of its own (display-step) comes out one line too high.
+  const pitch = VexFlowConverter.pitch, steps = "cdefgab";
+  VexFlowConverter.pitch = (at, isRest, clef, head, octaves) => {
+    const found = pitch.call(VexFlowConverter, at, isRest, clef, head, octaves);
+    if (isRest && octaves === undefined && clef.ClefType === ClefEnum.F) {
+      const [, step, octave] = /^([a-g])n\/(-?\d+)/.exec(found[0]);
+      const line = steps.indexOf(step) + 7 * Number(octave) - 2;
+      found[0] = `${steps[line % 7]}n/${Math.floor(line / 7)}`;
+    }
+    return found;
+  };
+}
+
+// Distances are in staff spaces, the unit of an engraver and of the library.
+const ON_SCREEN = {
+  VoiceSpacingMultiplierVexflow: 0.65,       // how far apart notes stand
+  VoiceSpacingAddendVexflow: 2,
+  MinimumStaffLineDistance: 4,               // between the two staves
+  MinSkyBottomDistBetweenStaves: 1,          // ... and between what sticks out of them
+  PageBottomMargin: 0,
+};
+const ON_PAPER = {
+  VoiceSpacingMultiplierVexflow: 0.85,
+  VoiceSpacingAddendVexflow: 3,
+  MinimumStaffLineDistance: 6,
+  MinSkyBottomDistBetweenStaves: 1.5,
+  PageBottomMargin: 60,                      // makes more pages than it takes: fillPages drops the rest
+};
+/** Printed 186 mm wide, this gives staves 7 mm high. */
+const PAPER_ZOOM = 0.76;
+/** At least this much between two systems on paper, and no more than that for the sake of a full page. */
+const BETWEEN_SYSTEMS = [3, 12];
+
+/** Settings for a new drawing, whatever score it will show. */
+export function settle(osmd) {
+  const rules = osmd.EngravingRules;
+  rules.RenderMeasureNumbersOnlyAtSystemStart = true;
+  rules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;     // every bar has its own time in the video
+  rules.TupletNumberAlwaysDisableAfterFirstMax = false;               // after other rhythms a triplet says so again
+  rules.resetChordAccidentalTexts(rules.ChordAccidentalTexts, true);  // F♯m, not F#m
+}
+
+/** Lay the score out on A4 pages. */
+export function toPaper(osmd) {
+  Object.assign(osmd.EngravingRules, ON_PAPER);
+  osmd.setPageFormat("A4_P");
+  osmd.zoom = PAPER_ZOOM;
+  // The library leaves this step empty. It comes when all systems have their
+  // places and nothing has been drawn from them yet.
+  const { GraphicSheet: sheet } = osmd;
+  sheet.GetCalculator.calculateComments = () => fillPages(sheet, osmd.EngravingRules);
+  osmd.render();
+}
+
+/** One endless page again; the caller draws it. */
+export function toScreen(osmd) {
+  Object.assign(osmd.EngravingRules, ON_SCREEN);
+  osmd.setPageFormat("Endless");
+  delete osmd.GraphicSheet.GetCalculator.calculateComments;
+}
+
+/**
+ * Share the systems out over the pages. The library fills page after page as
+ * far as they go, cuts off what it misjudged, and leaves the rest of the page
+ * and most of the last one empty.
+ */
+function fillPages(sheet, rules) {
+  const pages = sheet.MusicPages, systems = pages.flatMap((page) => page.MusicSystems);
+  const sizes = systems.map(({ StaffLines: staves }) => {
+    const last = staves[staves.length - 1];
+    return {
+      above: -Math.min(0, ...staves[0].SkyLine),
+      below: last.PositionAndShape.RelativePosition.y + Math.max(rules.StaffHeight, ...last.BottomLine),
+    };
+  });
+  const title = rules.TitleTopDistance + rules.SheetTitleHeight + rules.TitleBottomDistance;
+  const [least, most] = BETWEEN_SYSTEMS;
+  /** What systems from..to leave free on a page; negative when they do not fit. */
+  const free = (from, to) => {
+    let room = rules.PageHeight - (from ? 0 : title) + least;
+    for (let i = from; i < to; i++) room -= sizes[i].above + sizes[i].below + least;
+    return room;
+  };
+
+  // best[n]: the best way to end a page after system n, as [pages, sum of squares of what is free, where the page began].
+  const best = [[0, 0, 0]];
+  for (let to = 1; to <= systems.length; to++) {
+    for (let from = to - 1; from >= 0; from--) {
+      const room = free(from, to);
+      if (room < 0 && from < to - 1) break;
+      const [count, waste] = best[from];
+      const way = [count + 1, waste + room * room, from];
+      if (!best[to] || way[0] < best[to][0] || (way[0] === best[to][0] && way[1] < best[to][1])) best[to] = way;
+    }
+  }
+  const starts = [];
+  for (let to = systems.length; to > 0; to = best[to][2]) starts.unshift(best[to][2]);
+
+  starts.forEach((from, n) => {
+    const to = starts[n + 1] ?? systems.length;
+    const gap = Math.min(least + Math.max(0, free(from, to)) / Math.max(1, to - from - 1), most);
+    // Afterwards the library moves the whole page down by what sticks out above its first staff.
+    let y = (n ? 0 : title) - sizes[from].above;
+    for (let i = from; i < to; i++) {
+      const place = systems[i].PositionAndShape;
+      systems[i].Parent = pages[n];
+      pages[n].MusicSystems.push(systems[i]);
+      place.RelativePosition.y = y + sizes[i].above;
+      y += sizes[i].above + sizes[i].below + gap;
+    }
+  });
+  pages.length = starts.length;
+}

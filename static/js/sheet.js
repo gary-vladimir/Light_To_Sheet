@@ -3,6 +3,7 @@
 // which detected note it stands for, so notes can be pointed at (their name
 // appears) and corrected one by one.
 
+import { mend, settle, toPaper, toScreen } from "./engraving.js";
 import { clamp } from "./util.js";
 
 const OSMD_URL = "https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.9.0/build/opensheetmusicdisplay.min.js";
@@ -14,26 +15,12 @@ function loadOsmd() {
     osmdLoading = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = OSMD_URL;
-      script.onload = () => { straightenRests(window.opensheetmusicdisplay); resolve(); };
+      script.onload = () => { mend(window.opensheetmusicdisplay); resolve(); };
       script.onerror = () => { osmdLoading = null; reject(new Error("notation renderer unavailable")); };
       document.head.appendChild(script);
     });
   }
   return osmdLoading;
-}
-
-// In the bass clef, OSMD 1.9.0 draws a rest that has a place of its own (display-step) one line too high.
-function straightenRests({ VexFlowConverter, ClefEnum }) {
-  const pitch = VexFlowConverter.pitch, steps = "cdefgab";
-  VexFlowConverter.pitch = (at, isRest, clef, head, octaves) => {
-    const found = pitch.call(VexFlowConverter, at, isRest, clef, head, octaves);
-    if (isRest && octaves === undefined && clef.ClefType === ClefEnum.F) {
-      const [, step, octave] = /^([a-g])n\/(-?\d+)/.exec(found[0]);
-      const line = steps.indexOf(step) + 7 * Number(octave) - 2;
-      found[0] = `${steps[line % 7]}n/${Math.floor(line / 7)}`;
-    }
-    return found;
-  };
 }
 
 // On paper the hands keep their colours, darkened to read on cream.
@@ -71,7 +58,7 @@ export class SheetView {
     let width = els.wrap.clientWidth;
     new ResizeObserver(() => {
       const next = els.wrap.clientWidth;
-      if (!this.osmd || Math.abs(next - width) < 24 || !next) return;
+      if (!this.osmd || this._paged || Math.abs(next - width) < 24 || !next) return;
       width = next;
       clearTimeout(this._resizeTimer);
       this._resizeTimer = setTimeout(() => this._render(), 250);
@@ -115,6 +102,7 @@ export class SheetView {
           drawingParameters: "compacttight",
           pageFormat: "Endless",
         });
+        settle(this.osmd);
       }
       await this.osmd.load(xml);
       if (generation !== this._generation) return;
@@ -378,14 +366,13 @@ export class SheetView {
   _toPages() {
     if (!this.osmd || this._paged) return;
     this._paged = true;
+    clearTimeout(this._resizeTimer);
     // The pages are laid out to the width of the score's container, which
     // may be narrow or (on a phone showing the piano roll) not displayed at
     // all. This class shows it at the width of an A4 sheet meanwhile.
     document.documentElement.classList.add("printing");
     try {
-      this.osmd.setPageFormat("A4_P");
-      this.osmd.zoom = 1.0;
-      this.osmd.render();
+      toPaper(this.osmd);
       this.els.playhead.hidden = true;
       this.els.barCursor.hidden = true;
     } catch (err) {
@@ -398,7 +385,7 @@ export class SheetView {
     this._paged = false;
     document.documentElement.classList.remove("printing");
     try {
-      this.osmd.setPageFormat("Endless");
+      toScreen(this.osmd);
       this._render();
     } catch (err) {
       console.error(err);
