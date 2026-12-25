@@ -234,14 +234,15 @@ const ON_PAPER = {
   MinSkyBottomDistBetweenStaves: 1.5,
   PageBottomMargin: 60,                      // makes more pages than it takes: fillPages drops the rest
 };
-/** Printed 186 mm wide, this gives staves 7 mm high. */
-const PAPER_ZOOM = 0.76;
+/** Printed 186 mm wide, this gives staves 7 mm high. A song may be a little smaller where that fills its pages. */
+const PAPER_ZOOM = 0.76, SIZES = [1, 0.97, 0.94, 0.91, 0.88];
 /** Finger numbers are this large, on a small page larger, so that they can still be read from the piano. */
 const fingerSize = (zoom) => Math.max(1.6, 1.15 / zoom);
 // On paper two systems keep this distance from staff to staff, and at least as
 // much air between whatever sticks out of them. A little more is better, a lot
-// more pulls a page apart. Only that far is the last page stretched to be full.
-const BETWEEN_SYSTEMS = 8, CLEAR = 2, BETTER = 4, LOOSEST = 10;
+// more pulls a page apart: with TORN more than that it is as bad as a page too
+// many. No page is stretched beyond LOOSEST to be full.
+const BETWEEN_SYSTEMS = 8, CLEAR = 2, BETTER = 4, LOOSEST = 10, TORN = 16;
 const PAGE_FOOT = 0.5;                       // the last line of a page is not cut in half
 
 /** Settings for a new drawing, whatever score it will show. */
@@ -254,15 +255,40 @@ export function settle(osmd) {
   rules.resetChordAccidentalTexts(rules.ChordAccidentalTexts, true);  // F♯m, not F#m
 }
 
-/** The next drawing is for A4 pages. */
+/**
+ * The next drawing is for A4 pages. Its notes are as large as they usually are,
+ * or a little smaller where that saves more of the pages than it takes off the
+ * notes, or keeps pages with few systems from being pulled apart.
+ */
 export function toPaper(osmd) {
-  Object.assign(osmd.EngravingRules, ON_PAPER, { FingeringTextSize: fingerSize(PAPER_ZOOM) });
+  const { GraphicSheet: sheet, EngravingRules: rules } = osmd, calculator = sheet.GetCalculator;
+  Object.assign(rules, ON_PAPER);
   osmd.setPageFormat("A4_P");
   osmd.zoom = PAPER_ZOOM;
   // The library leaves this step empty. It comes when all systems have their
   // places and nothing has been drawn from them yet.
-  const { GraphicSheet: sheet } = osmd;
-  sheet.GetCalculator.calculateComments = () => fillPages(sheet, osmd.EngravingRules);
+  let filled;
+  calculator.calculateComments = () => { filled = fillPages(sheet, rules); };
+  // And this one comes when the paper has been measured, just before all that.
+  sheet.reCalculate = () => {
+    const { pageWidth } = osmd.Sheet, { PageHeight } = rules;
+    const layOut = (size) => {
+      osmd.zoom = PAPER_ZOOM * size;
+      osmd.Sheet.pageWidth = pageWidth / size;
+      Object.assign(rules, { PageHeight: PageHeight / size, FingeringTextSize: fingerSize(osmd.zoom) });
+      calculator.calculate();
+      return { size, cost: filled.cost * (2 - size), needed: filled.needed };
+    };
+    const usual = layOut(SIZES[0]);
+    let best = usual, last = usual;
+    for (const size of SIZES.slice(1)) {
+      // Smaller notes make fewer systems, and more of them fit on a page. If even full pages were no gain, this need not be tried.
+      if (Math.ceil(usual.needed * size * size) * (2 - size) >= best.cost) continue;
+      last = layOut(size);
+      if (last.cost < best.cost) best = last;
+    }
+    if (last !== best) layOut(best.size);
+  };
 }
 
 /** The next drawing is for the screen: one endless page, written this large. */
@@ -271,12 +297,17 @@ export function toScreen(osmd, zoom) {
   osmd.setPageFormat("Endless");
   osmd.zoom = zoom;
   delete osmd.GraphicSheet.GetCalculator.calculateComments;
+  delete osmd.GraphicSheet.reCalculate;
 }
 
 /**
  * Share the systems out over the pages. The library fills page after page as
  * far as they go, cuts off what it misjudged, and leaves the foot of the pages
- * empty. Here every page is full, and only the last one may end earlier.
+ * empty. Here every page is full, unless that would pull its systems apart, and
+ * only the last one may end earlier.
+ *
+ * Returns { cost, needed }, both in pages: how many there are, a bad one counting
+ * for more than one, and how many it would take if systems could be cut in two.
  */
 function fillPages(sheet, rules) {
   const pages = sheet.MusicPages, systems = pages.flatMap((page) => page.MusicSystems);
@@ -302,26 +333,25 @@ function fillPages(sheet, rules) {
   /** ... and how much of it goes between any two of them. */
   const share = (from, to) => free(from, to) / Math.max(1, to - from - 1);
 
-  // best[n]: the best way to end a page after system n, as [pages, how far they are from good ones, where the page began].
-  // The last page may stay as empty as it likes, but no system stands there alone.
-  const best = [[0, 0, 0]];
+  // best[n]: the best way to end a page after system n, as [cost of the pages so far, where the last of them began].
+  // The last page of all may stay as empty as it likes, but a system should not stand there alone.
+  const best = [[0, 0]];
   for (let to = 1; to <= systems.length; to++) {
     for (let from = to - 1; from >= 0; from--) {
       const room = share(from, to), last = to === systems.length;
       if (room < 0 && from < to - 1) break;
-      const off = last && from === to - 1 ? rules.PageHeight : last ? Math.min(0, room - BETTER) : room - BETTER;
-      const [count, sum] = best[from];
-      const way = [count + 1, sum + off * off, from];
-      if (!best[to] || way[0] < best[to][0] || (way[0] === best[to][0] && way[1] < best[to][1])) best[to] = way;
+      const off = !last ? room - BETTER : from && from === to - 1 ? TORN : Math.min(0, room - BETTER);
+      const cost = best[from][0] + 1 + (off / TORN) ** 2;
+      if (!best[to] || cost < best[to][0]) best[to] = [cost, from];
     }
   }
   const starts = [];
-  for (let to = systems.length; to > 0; to = best[to][2]) starts.unshift(best[to][2]);
+  for (let to = systems.length; to > 0; to = best[to][1]) starts.unshift(best[to][1]);
 
   let more = BETTER;
   starts.forEach((from, n) => {
     const to = starts[n + 1] ?? systems.length, room = Math.max(0, share(from, to));
-    if (to < systems.length || room <= LOOSEST) more = room;
+    if (to < systems.length || room <= LOOSEST) more = Math.min(room, LOOSEST);
     // Afterwards the library moves the whole page down by what sticks out above its first staff.
     let y = n ? 0 : title;
     for (let i = from; i < to; i++) {
@@ -332,4 +362,5 @@ function fillPages(sheet, rules) {
     }
   });
   pages.length = starts.length;
+  return { cost: best[systems.length][0], needed: steps.reduce((sum, step) => sum + step, title) / rules.PageHeight };
 }

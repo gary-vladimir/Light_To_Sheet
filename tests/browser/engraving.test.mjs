@@ -19,39 +19,41 @@ after(() => browser.close());
  * A piece in 4/4 whose bars take turns: two long chord names, a short one in
  * the middle, the same notes without a name, and a name over a bar's rest. The
  * left hand is pedalled throughout; now and then it has an 8vb line, or rests.
+ * With fingers, every fourth bar has them for whole chords, which takes room.
  */
-function piece() {
+function piece(bars, fingers = false) {
   const long = ["B", -1, "major-seventh", "maj7", "F"], longToo = ["F", 1, "minor-seventh", "m7", "C"], short = ["G", 0, "diminished", "dim"];
   const name = ([root, alter, kind, text, bass]) => `<harmony><root><root-step>${root}</root-step><root-alter>${alter}</root-alter></root>
     <kind text="${text}">${kind}</kind>${bass ? `<bass><bass-step>${bass}</bass-step></bass>` : ""}<staff>1</staff></harmony>`;
   const mark = (staff, what) => `<direction placement="below"><direction-type>${what}</direction-type><staff>${staff}</staff></direction>`;
   const pedal = (type) => mark(2, `<pedal type="${type}" line="yes" sign="no"/>`);
   const octave = (type) => mark(2, `<octave-shift type="${type}" size="8" number="1"/>`);
-  const sound = (staff, what, ticks) => `<note>${what}<duration>${ticks}</duration><voice>${staff === 1 ? 1 : 5}</voice>
-    <type>${{ 1: "quarter", 2: "half", 4: "whole" }[ticks]}</type><staff>${staff}</staff></note>`;
-  const note = (staff, [step, octave], ticks) => sound(staff, `<pitch><step>${step}</step><octave>${octave}</octave></pitch>`, ticks);
+  const sound = (staff, what, ticks, more = "") => `<note>${what}<duration>${ticks}</duration><voice>${staff === 1 ? 1 : 5}</voice>
+    <type>${{ 1: "quarter", 2: "half", 4: "whole" }[ticks]}</type><staff>${staff}</staff>${more}</note>`;
+  const note = (staff, [step, octave], ticks, more) => sound(staff, `<pitch><step>${step}</step><octave>${octave}</octave></pitch>`, ticks, more);
+  const hand = fingers ? `<notations><technical>${[1, 2, 3, 4, 5].map((n) => `<fingering>${n}</fingering>`).join("")}</technical></notations>` : "";
   const quarters = (between) => note(1, "A4", 1) + note(1, "C5", 1) + between + note(1, "E5", 1) + note(1, "G5", 1);
   const above = [
-    name(long) + note(1, "D5", 2) + name(longToo) + note(1, "C5", 2),
+    name(long) + note(1, "D5", 2, hand) + name(longToo) + note(1, "C5", 2),
     quarters(name(short)),
     quarters(""),
     name(long) + mark(1, "<dynamics><mf/></dynamics>") + sound(1, '<rest measure="yes"/>', 4),
   ];
   const middle = "<rest><display-step>D</display-step><display-octave>3</display-octave></rest>";
-  const below = (bass) => note(2, bass, 2) + sound(2, middle, 1) + note(2, "A2", 1);
+  const below = (bass) => note(2, bass, 2, bass === "F1" ? hand : "") + sound(2, middle, 1) + note(2, "A2", 1);
   const left = { 0: below("F1"), 5: octave("up") + below("C1") + octave("stop"), 6: sound(2, '<rest measure="yes"/>', 4) };
   const start = `<attributes><divisions>1</divisions><key><fifths>-1</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>
     <clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>`;
-  const bars = Array.from({ length: BARS }, (_, i) => `<measure number="${i + 1}">${i ? "" : start}${above[i % 4]}<backup><duration>4</duration></backup>
-    ${pedal(i ? "change" : "start")}${left[i % 8] ?? below("C3")}${i === BARS - 1 ? pedal("stop") : ""}</measure>`);
+  const all = Array.from({ length: bars }, (_, i) => `<measure number="${i + 1}">${i ? "" : start}${above[i % 4]}<backup><duration>4</duration></backup>
+    ${pedal(i ? "change" : "start")}${left[i % 8] ?? below("C3")}${i === bars - 1 ? pedal("stop") : ""}</measure>`);
   return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>Made up</work-title></work>
-    <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${bars.join("")}</part></score-partwise>`;
+    <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${all.join("")}</part></score-partwise>`;
 }
 
-const show = () => page.eval((xml, bars) => {
-  const times = Array.from({ length: bars + 1 }, (_, i) => 2 * i);
+const show = (bars, fingers) => page.eval((xml, n) => {
+  const times = Array.from({ length: n + 1 }, (_, i) => 2 * i);
   return window.video2notes.sheet.show(xml, { measure_times: times });
-}, piece(), BARS);
+}, piece(bars, fingers), bars);
 /** Wait for a drawing as wide as the paper is now. */
 const engraved = () => page.waitFor(() => {
   const { drawing } = window.video2notes.sheet, spare = drawing && document.querySelector("#osmd").clientWidth - drawing.width;
@@ -86,7 +88,7 @@ const bars = () => page.eval(() => {
 for (const [width, when] of [[1280, "as first drawn"], [820, "drawn again on narrower paper"], [1440, "and on wider paper"]]) {
   test(`chord names have the room they need, and no more: ${when}`, async () => {
     await page.size({ width, height: 800 });
-    if (width === 1280) await show();
+    if (width === 1280) await show(BARS);
     await engraved();
     const all = await bars(), names = all.flatMap((bar) => bar.names.map((name) => ({ ...name, bar })));
     assert.equal(names.length, BARS);
@@ -159,32 +161,52 @@ test("there is more air between two lines of music than within one", async () =>
   assert.ok(Math.min(...air) > 2, `${Math.min(...air)} spaces between two lines`);
 });
 
-test("a printed score fills its pages, and nothing is cut off", async () => {
+/** Print a piece. For every page: the height of a staff in mm, and what is between its systems. */
+async function print(bars, fingers) {
+  await show(bars, fingers);
   await page.eval(() => addEventListener("beforeprint", () => {
     window.pages = [...document.querySelectorAll("#osmd svg")].map((svg) => {
       const paper = svg.getBoundingClientRect(), staves = [...svg.querySelectorAll(":scope > .staffline")];
       const ink = staves.map((staff) => staff.getBoundingClientRect()), air = 4;             // a text is higher than its letters
       const lines = staves.map((staff) => [...staff.querySelectorAll(":scope > .vf-measure > path")].slice(0, 5).map((line) => line.getBoundingClientRect().top));
-      const high = (five) => five[4] - five[0];
+      const high = (five) => five[4] - five[0], between = lines.map((_, i) => i).filter((i) => i && i % 2 === 0);
       return {
         staff: 186 * high(lines[0]) / paper.width,
         inside: ink.every((box) => box.top >= paper.top - air && box.bottom <= paper.bottom && box.left >= paper.left && box.right <= paper.right),
         foot: (Math.max(...ink.map((box) => box.bottom)) - paper.top) / paper.height,
-        apart: lines.flatMap((upper, i) => (i && i % 2 === 0 ? [(upper[0] - lines[i - 1][4]) / high(upper)] : [])),
+        apart: between.map((i) => (lines[i][0] - lines[i - 1][4]) / high(lines[i])),
+        white: between.map((i) => (ink[i].top - ink[i - 1].bottom) / (lines[i - 1][4] - lines[i - 2][0])),
       };
     });
   }, { once: true }));
   await page.cdp("Page.printToPDF", { preferCSSPageSize: true });
   await page.waitFor(() => !document.documentElement.classList.contains("printing"));
-  const pages = await page.eval(() => window.pages);
+  return page.eval(() => window.pages);
+}
+
+test("a printed score fills its pages, and nothing is cut off", async () => {
+  const pages = await print(BARS);
   assert.ok(pages.length > 1);
   pages.forEach(({ staff, inside, foot, apart }, i) => {
-    assert.ok(Math.abs(staff - 7) < 0.2, `a staff is ${staff} mm high`);
+    assert.ok(staff > 6.1 && staff < 7.2 && Math.abs(staff - pages[0].staff) < 0.01, `on page ${i + 1} a staff is ${staff} mm high`);
     assert.ok(inside, `page ${i + 1} is cut off`);
     assert.ok(apart.length, `a system stands alone on page ${i + 1}`);
     assert.ok(Math.min(...apart) >= 2, `systems are too close on page ${i + 1}: ${apart} staves`);
     if (i < pages.length - 1) assert.ok(foot > 0.95, `page ${i + 1} ends at ${foot}`);
   });
+});
+
+test("the notes are printed smaller to save a page, and none is pulled apart", async () => {
+  for (const [bars, most] of [[12, 1], [24, 1], [48, 2], [72, 3]]) {
+    const pages = await print(bars, true), sizes = pages.map(({ staff }) => staff);
+    assert.ok(pages.length <= most, `${bars} bars take ${pages.length} pages`);
+    assert.ok(Math.min(...sizes) > 6.1 && Math.max(...sizes) - Math.min(...sizes) < 0.01, `${bars} bars: staves of ${sizes} mm`);
+    if (bars === 12) assert.ok(sizes[0] > 6.9, `12 bars fit as they are, but are ${sizes[0]} mm high`);
+    pages.forEach(({ inside, white }, i) => {
+      assert.ok(inside, `${bars} bars: page ${i + 1} is cut off`);
+      assert.ok(Math.max(0, ...white) < 1.05, `${bars} bars: on page ${i + 1} there is ${white} times a system between two`);
+    });
+  }
 });
 
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
