@@ -11,7 +11,7 @@
 // column in both and the score keeps its height.
 
 import { $, clock, recall, remember } from "./util.js";
-import { currentView } from "./layout.js";
+import { currentView, lying, small } from "./layout.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
 import { setSpeed } from "./transport.js";
@@ -24,8 +24,6 @@ import { FileVideo, YouTubeVideo } from "./videos.js";
 
 const SAMPLE = { name: "Ode to Joy (sample).mp4", address: "/static/sample/ode-to-joy.mp4" };
 const benches = $("benches"), opener = $("original-open");
-const small = window.matchMedia("(max-width: 900px)");
-const beside = window.matchMedia("(max-width: 900px) and (max-height: 520px)");     // a phone on its side
 
 const files = new Map();       // the videos of this visit: a song's id -> its File
 let panel = null;              // the parts of the panel, once it has been opened
@@ -352,7 +350,7 @@ function fit() {
   const width = stage.clientWidth, room = benches.clientHeight;
   if (!width || !room) return;
   // Beside the score alone, or on a phone on its side, nothing stands below it.
-  const alone = beside.matches || (!small.matches && currentView() === "sheet");
+  const alone = lying.matches || (!small.matches && currentView() === "sheet");
   edge.hidden = !video || alone;
   if (!video) { stage.style.height = ""; return; }
 

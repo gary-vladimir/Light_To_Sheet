@@ -92,7 +92,8 @@ test("it covers nothing, at any size", async () => {
     }
     return found.join(", ");
   });
-  for (const size of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 375, height: 812, mobile: true }, { width: 812, height: 375, mobile: true }]) {
+  for (const size of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 375, height: 812, mobile: true }, { width: 812, height: 375, mobile: true },
+    { width: 932, height: 430, mobile: true }]) {
     await page.size(size);
     for (const view of ["roll", "both", "sheet"]) {
       if (await page.eval((view) => { const tab = document.querySelector(`#tab-${view}`); if (tab.hidden) return true; tab.click(); return false; }, view)) continue;
