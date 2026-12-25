@@ -243,6 +243,19 @@ def test_notes_can_be_corrected(client):
     assert listed["summary"]["notes"] == len(notes)
 
 
+@pytest.mark.parametrize("first, last, lines, seconds", [
+    (4.0, 60.0, [4.1, 6.1], 57),         # from 3.6 to 60.8: a moment before the first note until the last has faded
+    (4.0, 60.0, [2.0, 4.0], 59),         # it begins with a rest: from 1.6
+    (0.2, 60.0, [], 60),                 # not before the video
+    (None, None, [], None),
+])
+def test_the_list_gives_a_song_the_length_that_the_player_shows(first, last, lines, seconds):
+    import app as web
+
+    document = {"music": {"measure_times": lines}, "summary": {"notes": 3, "first_note": first, "last_note": last}}
+    assert web._summary_for_card(document)["seconds"] == seconds
+
+
 @pytest.mark.parametrize("edits", [
     {"deleted": [10 ** 6]}, {"deleted": ["x"]}, {"hands": {"0": "both"}}, {"hands": [1]}, "nope",
 ])

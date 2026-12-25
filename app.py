@@ -737,9 +737,15 @@ def _summary_for_card(document: dict) -> dict:
     music = document.get("music", {})
     summary = document.get("summary", {})
     first, last = summary.get("first_note"), summary.get("last_note")
+    seconds = None
+    if first is not None and last is not None:
+        # What the player's clock says at the end, or else the list and the open song would disagree. It sets off a
+        # moment before the first bar line or note, and lets the last one fade (spanOf in studio.js).
+        begins = max(0.0, min(first, *(music.get("measure_times") or [first])[:1]) - 0.4)
+        seconds = int(last + 0.8 - begins)
     return {
         "notes": summary.get("notes"),
-        "seconds": round(last - first, 1) if first is not None and last is not None else None,
+        "seconds": seconds,
         "bpm": music.get("bpm"),
         "key": (music.get("key") or {}).get("name"),
         "time_signature": music.get("time_signature_name"),
