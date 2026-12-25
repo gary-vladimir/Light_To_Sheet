@@ -6,6 +6,13 @@ import { clamp } from "./util.js";
 export const STEPS = { least: -4, most: 5 };
 
 /**
+ * The largest size at which the busiest bar still fits on a line, if need be
+ * alone. Any larger, and its notes would run into each other: at size 1 every
+ * onset takes up to 18 pixels, clefs, key and edges 140.
+ */
+export const largestFor = (width, onsets) => width / (140 + 18 * onsets.most);
+
+/**
  * A size for a paper this wide. The wider it is, the larger the notes, though
  * not in step: more bars fit on a line, too. But three lines should fit one
  * below the other, for the eyes are always ahead of the music. On a phone the
@@ -21,17 +28,15 @@ export function zoomFor(width, { height = 900, lying = false, onsets = { mean: 5
   const usual = lying ? (height - 48) / 460 : Math.max(0.84, Math.min(0.42 + width * 0.00053, height / 900));
   // At size 1 a bar is about 40 pixels wide and 14 more per onset, stretched by half; clefs and key take 130.
   const twoBars = clamp(width / (250 + 42 * onsets.mean), 0.66, usual);
-  // The busiest bar has a line of its own if need be. Any larger, and its notes would run into each other.
-  const oneBar = width / (140 + 12 * onsets.most);
-  return clamp(twoBars * 1.13 ** step, 0.4, clamp(oneBar, twoBars, 2));
+  return clamp(twoBars * 1.13 ** step, 0.4, clamp(largestFor(width, onsets), twoBars, 2));
 }
 
 /**
  * The next step up (by = 1) or down (-1) that makes a difference, or null when
  * there is none. sizeOf(step) is the size at a step.
  */
-export function nextStep(step, by, sizeOf) {
-  for (let next = step + by; next >= STEPS.least && next <= STEPS.most; next += by) {
+export function nextStep(step, by, sizeOf, { least, most } = STEPS) {
+  for (let next = step + by; next >= least && next <= most; next += by) {
     if (sizeOf(next) !== sizeOf(step)) return next;
   }
   return null;

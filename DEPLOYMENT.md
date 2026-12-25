@@ -703,13 +703,13 @@ Plus your **$300 free credit** covers the first 90 days regardless.
 
 ## The page from the edge
 
-*Prepared in `edge/`, not switched on.*
+*Prepared in `edge/`, and tested without Cloudflare. It has never been switched on.*
 
 Cloudflare, where the domain is registered already, can give out the page itself, from a data centre close to each visitor. Only what is under `/api/` then goes on to Cloud Run.
 
-- The page opens at once for first-time visitors too. With a server that takes 7 seconds to wake up, a test showed it after 0.4 seconds instead of 7.4.
+- The page opens at once for first-time visitors too. In a test with a server that takes 7 seconds to wake up, it was there in less than a second instead of 7 to 8.
 - Robots that only look at the page don't wake the server any more.
-- People who come back notice no difference: their browser has kept the page anyway (`static/sw.js`).
+- People who come back hardly notice a difference: their browser has kept the page anyway (`static/sw.js`).
 
 ### To decide first
 

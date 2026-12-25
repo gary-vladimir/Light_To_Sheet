@@ -132,11 +132,12 @@ test("what goes wrong with signing in is said in plain words", async () => {
 test("the page is there without Google, and signing in comes later", async () => {
   await google({});
   unreachable = true;
-  gate.sleep(1000, { of: (path) => path.startsWith("/api/") });
+  gate.sleep(Infinity, { of: (path) => path.startsWith("/api/") });
   await page.goto(gate.url);
   await page.waitFor(() => window.video2notes);
   assert.equal(await messages(), "");
   unreachable = false;                                  // it was only a bad moment
+  gate.awake();
   await known();
   assert.equal(await visible("#sign-in"), true);
   assert.equal(await messages(), "");

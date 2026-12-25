@@ -7,7 +7,7 @@
 .benches.with-original { grid-template-rows: auto minmax(0, 1fr); }
 .with-original > .original { grid-area: 1 / 1; }
 .with-original > .roll-pane { grid-area: 2 / 1; }
-@media (min-width: 901px) {
+@media (min-width: 1001px), (min-width: 901px) and (min-height: 501px) {
   /* Next to the score it takes the piano roll's column, also when the roll itself is away. */
   .benches.with-original:not([data-view="roll"]) { grid-template-columns: minmax(240px, var(--share, 45%)) auto minmax(330px, 1fr); }
   .benches.with-original[data-view="sheet"] > .divider { display: block; }
@@ -84,7 +84,7 @@
   .original-lead, .original-outline i { display: none; }        /* the words that can be done without */
   .original-bar { column-gap: 8px; }
 }
-@media (max-width: 900px) and (max-height: 520px) {
+@media (max-width: 1000px) and (max-height: 500px) {
   /* A phone on its side: next to each other. */
   .benches.with-original { grid-template: minmax(0, 1fr) / minmax(200px, 42%) minmax(0, 1fr); }
   .with-original > .roll-pane, .with-original > .sheet-pane { grid-area: 1 / 2; }

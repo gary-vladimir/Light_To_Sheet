@@ -12,12 +12,15 @@
   <meta name="description" content="Turn a Synthesia-style piano video into sheet music, MIDI and a piano roll you can play back. Paste a YouTube link or upload a file.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link id="fonts" rel="stylesheet" media="print" onload="this.media = 'all'"
+  <link id="fonts" rel="stylesheet" media="print"
         href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..700&family=Instrument+Sans:wght@400..700&display=swap">
   <script>
-    // A first visit doesn't wait for Google's fonts, the page shows without them until
-    // they arrive. Later they are in the browser already, and the page starts with them.
-    if (navigator.serviceWorker && navigator.serviceWorker.controller) document.getElementById("fonts").media = "all";
+    // A first visit doesn't wait for Google's fonts: the page shows without them until they
+    // arrive. After that they are in the browser, and the page starts with them.
+    (function (fonts, name) {
+      fonts.onload = function () { fonts.media = "all"; try { localStorage.setItem(name, "true"); } catch (_) { /* then not */ } };
+      try { if (localStorage.getItem(name)) fonts.media = "all"; } catch (_) { /* a first visit every time */ }
+    })(document.getElementById("fonts"), "video2notes.fonts");
   </script>
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/edit.css">
@@ -37,6 +40,7 @@
   <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 8h8.5M18.5 8H20M4 16h1.5M11.5 16H20"/><circle cx="15.5" cy="8" r="2.6"/><circle cx="8.5" cy="16" r="2.6"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m5 19 .9-4L15.6 5.3a1.8 1.8 0 0 1 2.55 0l.55.55a1.8 1.8 0 0 1 0 2.55L9 18.1z"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
+  <symbol id="i-paper" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><ellipse cx="9" cy="17.2" rx="3.9" ry="2.9" transform="rotate(-22 9 17.2)" fill="currentColor"/><path d="M12.7 16V4.5c.5 3.2 4.3 3.6 3.7 8"/></symbol>
 </svg>
 
@@ -233,7 +237,8 @@
       <div class="head-end" id="head-end">
         <!-- Each tool shows its own button once a song is open. On a phone they are the first thing in the menu. -->
         <div class="studio-tools" id="studio-tools">
-          <button type="button" class="toggle" id="stand-open" hidden>Music stand</button>
+          <button type="button" class="toggle" id="stand-open" title="The score alone, in pages to turn (S)" hidden>Music stand
+            <small>The score alone, in pages to turn</small></button>
           <button type="button" class="toggle" id="original-open" aria-pressed="false" title="Watch it in step with the score (O)" hidden>Original video
             <small>Watch it in step with the score</small></button>
           <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
@@ -469,6 +474,32 @@
     <h2>Keyboard shortcuts</h2>
     <dl class="keys-list" id="keys-list"></dl>
     <form method="dialog"><button class="quiet-btn">Close</button></form>
+  </dialog>
+
+  <!-- The music stand: the score alone, in pages to turn (stand.js). -->
+  <dialog class="stand" id="stand" aria-label="Music stand">
+    <div class="stand-screen" id="stand-screen">
+      <div class="stand-sheets" id="stand-sheets" tabindex="-1" autofocus>
+        <button type="button" class="stand-turn" id="stand-back" aria-label="Previous page"></button>
+        <button type="button" class="stand-turn" id="stand-on" aria-label="Next page"></button>
+        <p class="stand-status" id="stand-status" role="status"></p>
+      </div>
+      <div class="stand-tools" id="stand-tools" role="toolbar" aria-label="Music stand">
+        <button type="button" id="stand-close" aria-label="Close the music stand" title="Close (Esc)">
+          <svg class="icon"><use href="#i-close"/></svg></button>
+        <button type="button" id="stand-smaller" aria-label="Smaller notes" title="Smaller notes (−)">
+          <svg class="icon"><use href="#i-note"/></svg></button>
+        <button type="button" id="stand-larger" aria-label="Larger notes" title="Larger notes (+)">
+          <svg class="icon"><use href="#i-note"/></svg></button>
+        <output class="stand-number" id="stand-number"></output>
+        <button type="button" id="stand-dark" aria-pressed="false" aria-label="Dark paper" title="Dark paper (D)">
+          <svg class="icon"><use href="#i-paper"/></svg></button>
+        <button type="button" id="stand-play" aria-label="Play" title="Play (P)">
+          <svg class="icon"><path id="stand-play-icon" d="M7 4l14 8-14 8z" fill="currentColor"/></svg></button>
+      </div>
+      <!-- Where the score is engraved before it is cut into pages. -->
+      <div class="stand-strip" id="stand-strip" aria-hidden="true"><div id="stand-osmd"></div></div>
+    </div>
   </dialog>
 </div>
 
