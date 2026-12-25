@@ -82,7 +82,7 @@ export function openJob(job) {
   state.job = job;
   const doc = job.transcription;
   history.replaceState(null, "", `#${job.job_id}`);
-  titleEl.textContent = job.title || "Untitled";
+  showTitle(job.title || "Untitled");
   document.title = `${job.title || "Untitled"} — video2notes`;
   emit("open", job);
 
@@ -272,6 +272,11 @@ function safeName(title) {
 const titleEl = $("song-title");
 if (titleEl.contentEditable !== "plaintext-only") titleEl.contentEditable = "true";
 
+function showTitle(title) {
+  titleEl.textContent = title;
+  titleEl.setAttribute("aria-label", title);         // what can be written into isn't read out as a heading's name by itself
+}
+
 let titleBefore = "";
 titleEl.addEventListener("focus", () => { titleBefore = titleEl.textContent; });
 titleEl.addEventListener("keydown", (e) => {
@@ -291,7 +296,7 @@ savesFirst(() => renaming);
 
 async function rename() {
   const next = titleEl.textContent.replace(/\s+/g, " ").trim().slice(0, 200);
-  titleEl.textContent = next || titleBefore;
+  showTitle(next || titleBefore);
   titleEl.scrollLeft = 0;
   if (!next || next === titleBefore || !state.job) return;
   const job = state.job;
@@ -309,7 +314,7 @@ async function rename() {
     }
     emit("renamed");
   } catch (err) {
-    titleEl.textContent = titleBefore;
+    showTitle(titleBefore);
     alert(explain(err)[0]);
   }
 }
