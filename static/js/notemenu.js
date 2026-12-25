@@ -3,7 +3,7 @@
 // shape is in editor.js.
 
 import { $, clamp } from "./util.js";
-import { correct, noteOf, now, onCorrected } from "./corrections.js";
+import { correct, noteOf, now, onCorrected, tellOf } from "./corrections.js";
 import { FIRST_ADDED, asRead, isAsRead, limitsOf, nameOf, remove, reshape } from "./edits.js";
 import { shortcut } from "./keys.js";
 import { gridOf, lengthName, placeName, stepLength, stepTime } from "./snap.js";
@@ -19,10 +19,15 @@ const visible = () => roll.canvas.clientWidth > 0;
 /** The note that is picked, or null. */
 export const picked = () => (roll.selected == null ? null : noteOf(roll.selected));
 
+/** The key of the note that was picked last, even when it isn't any more. */
+export const lastKey = () => key;
+let key = null;
+
 /** Pick a note; with menu, open its menu as well. */
 export function pick(note, { menu: open = true } = {}) {
   hideTip();
   roll.select(note.id);
+  tell();
   if (open) openMenu(); else closeMenu();
 }
 
@@ -30,6 +35,18 @@ export function pick(note, { menu: open = true } = {}) {
 export function letGo() {
   closeMenu();
   if (roll.selected != null) roll.select(null);
+  tell();
+}
+
+/** Say which note is picked: in the bar where there is room, and to whoever can't see the roll. */
+function tell() {
+  const note = picked();
+  if (!note) { tellOf(null); return; }
+  key = note.midi;
+  const { music } = now.doc, grid = gridOf(music), place = placeName(grid, music.measure_times, note.start);
+  const length = lengthName(grid, note.start, note.end);
+  tellOf(`${nameOf(now.doc, note.midi)}, ${note.removed ? "removed" : `${note.hand === "L" ? "left" : "right"} hand`}, `
+    + `${length === "short" ? "a short note" : length}${place ? ` in bar ${place.bar}` : ""}`);
 }
 
 // ---- hearing it ------------------------------------------------------------
@@ -96,7 +113,7 @@ function fill() {
   $("note-menu-title").textContent = `${note.name || nameOf(doc, note.midi)}, ${note.removed ? "removed" : note.hand === "L" ? "left hand" : "right hand"}`;
   $("note-steps").hidden = Boolean(note.removed);
   $("note-pitch").textContent = note.name || nameOf(doc, note.midi);
-  $("note-start").textContent = place ? `bar ${place.bar}, ${brief ? "" : "beat "}${place.beat}` : `${note.start.toFixed(2)} s`;
+  $("note-start").textContent = place ? `bar ${place.bar}, beat ${place.beat}` : `${note.start.toFixed(2)} s`;
   $("note-length").textContent = lengthName(grid, note.start, note.end);
   $("note-hand").hidden = Boolean(note.removed);
   $("note-hand").textContent = brief ? `To the ${other} hand` : `Move to the ${other} hand`;
@@ -142,7 +159,9 @@ onCorrected((stepped) => {
   if (roll.selected == null) return;
   const note = picked();
   // Gone, or taken out and not to be seen.
-  if (!note || (note.removed && !roll.xray)) letGo(); else if (menuOpen()) fill();
+  if (!note || (note.removed && !roll.xray)) { letGo(); return; }
+  tell();
+  if (menuOpen()) fill();
 });
 // The menu goes along with its note, until that is out of sight.
 on("frame", () => {
@@ -156,7 +175,7 @@ asSheet.addEventListener("change", () => { if (menuOpen()) fill(); });
 document.addEventListener("pointerdown", (e) => {
   if (roll.selected != null && !menu.contains(e.target) && !$("roll-pane").contains(e.target)) letGo();
 });
-on("open", letGo);
+on("open", () => { letGo(); key = null; });
 on("leave", letGo);
 player.addEventListener("state", () => { if (player.playing) closeMenu(); });
 
@@ -169,7 +188,7 @@ const act = (what) => () => {
   player.pause();
   if (!roll.reveal(note) && !note.removed) what(note);
 };
-const key = (keys, label, what) => shortcut(keys, label, act(what), { when: editing });
+const forPicked = (keys, label, what) => shortcut(keys, label, act(what), { when: editing });
 
 /** Pick the next note, or the one before; without one, the first from here on. */
 function pickNext(direction) {
@@ -185,15 +204,15 @@ function pickNext(direction) {
 }
 shortcut(",", "Pick the note before or after", () => pickNext(-1), { when: visible });
 shortcut(".", "Pick the note before or after", () => pickNext(1), { when: visible });
-key("ArrowUp", "Change the pitch of the picked note", (note) => steps.pitch(note, 1));
-key("ArrowDown", "Change the pitch of the picked note", (note) => steps.pitch(note, -1));
-key("Alt+ArrowLeft", "Move it to an earlier or later moment", (note) => steps.start(note, -1));
-key("Alt+ArrowRight", "Move it to an earlier or later moment", (note) => steps.start(note, 1));
-key("Shift+ArrowLeft", "Make it shorter or longer", (note) => steps.length(note, -1));
-key("Shift+ArrowRight", "Make it shorter or longer", (note) => steps.length(note, 1));
-key("h", "Give it to the other hand", toOtherHand);
-key("Delete", "Take it out", takeOut);
-key("Backspace", null, takeOut);
+forPicked("ArrowUp", "Change the pitch of the picked note", (note) => steps.pitch(note, 1));
+forPicked("ArrowDown", "Change the pitch of the picked note", (note) => steps.pitch(note, -1));
+forPicked("Alt+ArrowLeft", "Move it to an earlier or later moment", (note) => steps.start(note, -1));
+forPicked("Alt+ArrowRight", "Move it to an earlier or later moment", (note) => steps.start(note, 1));
+forPicked("Shift+ArrowLeft", "Make it shorter or longer", (note) => steps.length(note, -1));
+forPicked("Shift+ArrowRight", "Make it shorter or longer", (note) => steps.length(note, 1));
+forPicked("h", "Give it to the other hand", toOtherHand);
+forPicked("Delete", "Take it out", takeOut);
+forPicked("Backspace", null, takeOut);
 shortcut("Enter", "Open its menu", () => {
   openMenu();
   menu.querySelector("button[data-step]:not([hidden]), .note-actions button:not([hidden])").focus({ preventScroll: true });
