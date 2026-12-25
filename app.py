@@ -132,6 +132,18 @@ def _security_headers(response):
     return response
 
 
+@app.after_request
+def _compress(response):
+    """Songs travel compressed: a score is about thirty times smaller that way. Cloud Run doesn't do it by itself."""
+    if (response.mimetype in ("application/json", "application/vnd.recordare.musicxml+xml")
+            and not response.is_streamed and "Content-Encoding" not in response.headers
+            and len(response.get_data()) > 2000 and request.accept_encodings.quality("gzip") > 0):
+        response.set_data(gzip.compress(response.get_data(), 6))
+        response.content_encoding = "gzip"
+        response.vary.add("Accept-Encoding")
+    return response
+
+
 @app.errorhandler(413)
 def _too_large(_):
     return jsonify({"error_type": "validation", "error": "That request is too large."}), 413

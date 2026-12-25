@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -258,6 +259,21 @@ def test_texts_travel_compressed_when_the_browser_takes_it(client):
         assert client.get(address, headers={"Accept-Encoding": "gzip", "If-None-Match": packed.headers["ETag"]}).status_code == 304
     refused = client.get("/", headers={"Accept-Encoding": "gzip;q=0"})
     assert "Content-Encoding" not in refused.headers
+
+
+def test_songs_travel_compressed_too(client, monkeypatch):
+    import app as web
+
+    score = b"<note/>" * 1000
+    store = SimpleNamespace(get=lambda *_: {"title": "Song"}, read=lambda *_: score)
+    monkeypatch.setattr(web.storage, "get_store", lambda: store)
+    song = "/api/jobs/12345678-1234-4123-8123-123456789abc/files/"
+    assert client.get(f"{song}sheet.musicxml").data == score
+    packed = client.get(f"{song}sheet.musicxml", headers={"Accept-Encoding": "gzip"})
+    assert packed.headers["Content-Encoding"] == "gzip" and packed.headers["Vary"] == "Accept-Encoding"
+    assert gzip.decompress(packed.data) == score and int(packed.headers["Content-Length"]) == len(packed.data) < 200
+    # A picture is as small as it gets already.
+    assert "Content-Encoding" not in client.get(f"{song}roll.jpg", headers={"Accept-Encoding": "gzip"}).headers
 
 
 # ---------------------------------------------------------------------------
