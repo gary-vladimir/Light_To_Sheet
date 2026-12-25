@@ -11,7 +11,7 @@ import pytest
 from src import edges, pipeline
 from src.edges import measure_look_offset
 from src.keyboard import Alignment, layout_from_alignment
-from src.notes import detect_notes
+from src.notes import Note, _Block, detect_notes
 from src.roll import Roll
 from tests.synth import TruthNote, score
 
@@ -105,6 +105,16 @@ def test_a_key_that_takes_over_from_the_ones_beside_it_is_no_doubt():
     s = score(song, notes, 0.03)
     assert not s.missed and not s.extra
     assert not maybe and not any(n.unsure for n in notes)
+
+
+@pytest.mark.parametrize("what, crack", [
+    ({}, True), ({"seconds": 0.09}, False), ({"clear_ends": True}, False), ({"beside": False}, False), ({"left": 0.7}, False)])
+def test_what_opens_between_two_blocks_is_no_note(what, crack):
+    # Where a block fades out beside another one, the black key between them seems to light up for a moment.
+    # A very short note is only left out if everything speaks against it.
+    seen = {"seconds": 0.06, "came": 0.33, "left": 0.33, "clear_ends": False, "touches": False, "beside": True, **what}
+    note = Note(70, 22.09, 22.09 + seen.pop("seconds"))
+    assert _Block(note, is_black=True, light=250.0, tiny=False, **seen).is_crack == crack
 
 
 def test_smoke_alone_is_no_note():
