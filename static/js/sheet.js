@@ -19,6 +19,7 @@ const MARK_COLOR = { L: "#1466b8", R: "#c4560d", removed: "#b9b3a4" };
 const KEPT = 3;                // drawings: with the piano roll beside it, alone, on a phone turned round
 const SETTLED = 250;           // milliseconds a new width has to last before it is engraved for
 const TO_BE_SAFE = 1.5;        // it may take this much longer than the last time
+let pace = 1e-6;               // seconds it took that time on this device, per character of MusicXML
 
 export class SheetView {
   /**
@@ -52,7 +53,6 @@ export class SheetView {
     this.current = -1;
     this._kept = [];               // drawings of these notes, the latest first
     this._read = "";               // the score the engraver has in front of it
-    this._pace = 0.001;            // seconds it takes per notehead, on this device
     this._paged = false;           // laid out as pages for printing
     this.follower = alone ? null : new Follower(els.wrap, els.back);
 
@@ -179,15 +179,15 @@ export class SheetView {
   _engrave() {
     const width = this._width();
     if (!this.xml || !width) return;
-    const zoom = this.zoom(width), heads = Math.max(this.heads.size, 100), begun = performance.now();
-    if (this.on.standstill) this.on.standstill(heads * this._pace * TO_BE_SAFE);
+    const zoom = this.zoom(width), begun = performance.now();
+    if (this.on.standstill) this.on.standstill(this.xml.length * pace * TO_BE_SAFE);
     this._put(() => {
       this._draw((osmd) => toScreen(osmd, zoom));
       const drawing = { xml: this.xml, width, zoom, nodes: [...this.els.host.childNodes], ...this._measure() };
       if (!this.alone) this._kept = [drawing, ...this._kept].slice(0, KEPT);
       return drawing;
     });
-    this._pace = (performance.now() - begun) / 1000 / heads;
+    pace = (performance.now() - begun) / 1000 / this.xml.length;
   }
 
   /** Have the engraver draw the newest notes, set by layOut; what is on the paper is taken off, but not destroyed. */
