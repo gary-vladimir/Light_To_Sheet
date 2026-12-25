@@ -72,10 +72,6 @@ class Segment:
     def is_rest(self) -> bool:
         return not self.pitches
 
-    @property
-    def tie_out(self) -> bool:
-        return bool(self.tied_out)
-
 
 @dataclass
 class Measure:
@@ -316,7 +312,7 @@ def _separate(
 
 
 def _voice(quantised: list[_Quantised], beat_ticks: int, measure_ticks: int,
-           triplets: set[int] = frozenset(), beside: list[_Chord] = ()) -> list[_Chord]:
+           triplets: set[int], beside: list[_Chord]) -> list[_Chord]:
     """One hand as a line of ``(start, end, pitches, ids, held)`` chords, in tick order.
 
     ``beside`` are the chords the same hand holds meanwhile. Where it strikes

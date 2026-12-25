@@ -1,7 +1,7 @@
 """
 Find the piano keyboard in a video and work out which key is which.
 
-The old engine assumed 88 keys stretched exactly across the frame. Here the
+Not every video shows all 88 keys, or a keyboard that fills the frame. So the
 keyboard is *measured* from a clean background plate (the video with the
 moving notes median-ed away):
 

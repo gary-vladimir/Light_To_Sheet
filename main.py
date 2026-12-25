@@ -20,11 +20,12 @@ import shutil
 import sys
 import tempfile
 
+from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
 from src.inspection import inspect_video
 from src.keyboard import Alignment
-from src.pipeline import TIME_SIGNATURES, Settings, TranscriptionError, transcribe
+from src.pipeline import TIME_SIGNATURES, Settings, transcribe
 from src.pitch import midi_name, midi_of
-from src.video import VideoError, parse_timecode
+from src.video import parse_timecode
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -73,10 +74,7 @@ def _alignment(args: argparse.Namespace, path: str) -> Alignment | None:
     """The keyboard as given on the command line, completed with what is found in the video."""
     if args.keys is None and args.edges is None and args.land is None and args.tilt is None:
         return None
-    try:
-        found = inspect_video(path, args.tilt)[0]["found"]
-    except VideoError as e:
-        raise ValueError(str(e)) from None
+    found = inspect_video(path, args.tilt)[0]["found"]
     place = dict(found["alignment"]) if found else {"tilt": args.tilt or 0.0}
     if args.keys is not None:
         ends = [midi_of(name) for name in args.keys.split("-")] if args.keys.count("-") == 1 else [None]
@@ -132,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         source = {"source_type": "upload", "source_filename": os.path.basename(args.source)}
         title = args.title
         if re.match(r"^https?://", args.source):
-            from src.video_downloader import DownloadFailedError, NotPianoError, download_youtube_video
+            from src.video_downloader import download_youtube_video
 
             workdir = tempfile.mkdtemp(prefix="light_to_sheet_")
             say("Fetching the video from YouTube")
@@ -175,7 +173,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"(--time {alt['time_signature']} --bpm {alt['bpm']:.0f})")
         for warning in doc["warnings"]:
             say(f"note: {warning}")
-        doubtful = sorted([n for n in doc["notes"] if n.get("unsure")] + doc["maybe"], key=lambda n: n["start"])
+        maybe = [{**n, "midi": n["midi"] + settings.transpose} for n in doc["maybe"]]      # they are as detected
+        doubtful = sorted([n for n in doc["notes"] if n.get("unsure")] + maybe, key=lambda n: n["start"])
         if doubtful:
             places = [f"{midi_name(n['midi'])} at {int(n['start'] // 60)}:{n['start'] % 60:04.1f}" for n in doubtful[:8]]
             say(f"note: Hard to see in the video, so worth checking: {', '.join(places)}{', …' if len(doubtful) > 8 else ''}")
@@ -183,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         for name in written:
             print(os.path.join(out, name))
         return 0
-    except (TranscriptionError, ValueError) as e:
+    except (TranscriptionError, VideoError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

@@ -262,6 +262,14 @@ def test_doubts_stay_as_they_are_when_the_music_is_worked_out_again(document):
     assert sum(bool(n.get("unsure")) for n in again["notes"]) == sum(bool(n.get("unsure")) for n in document["notes"])
 
 
+def test_the_command_line_names_doubts_as_the_score_names_notes(decoded, videos, monkeypatch, capsys, tmp_path):
+    from main import main
+
+    monkeypatch.setattr(pipeline, "decode_video", lambda *args, **kwargs: decoded["thick_smoke"][0])
+    assert main([videos["thick_smoke"][0], "--transpose", "-12", "--no-images", "-o", str(tmp_path)]) == 0
+    assert "E4 at 0:03.2" in capsys.readouterr().err                    # key 76, an octave lower
+
+
 def test_doubts_follow_the_notes_when_a_part_is_chosen_and_the_octave_heard(decoded, videos, monkeypatch):
     whole = decoded["thick_smoke"][0]
     hearing = type("Hearing", (), {"shift": 12, "confidence": 1.0, "notes": 9})

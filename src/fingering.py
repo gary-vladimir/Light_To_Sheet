@@ -78,6 +78,7 @@ _REACH = 30 * _KEY                                 # the springs are tabled this
 _NOWHERE = 9999
 _NEVER = 1e6
 
+_TOGETHER = .045                                   # seconds within which keys go down as one grip
 _FORGOTTEN = 4 * 48                                # ticks after which a number is worth repeating: four bars of 4/4
 
 
@@ -101,12 +102,11 @@ def _place(pitch: int) -> int:
     return _OCTAVE * (pitch // 12) + _PLACES[pitch % 12]
 
 
-def moments_of(notes, hand: str, grips: dict | None = None, window: float = .045) -> list[Moment]:
+def moments_of(notes, hand: str, grips: dict) -> list[Moment]:
     """The hand's line as a list of moments. grips: for a note's id, the chord on the page that it belongs to."""
-    grips = grips or {}
     groups: list[list] = []
     for note in sorted((n for n in notes if n.hand == hand), key=lambda n: (n.start, n.midi)):
-        if groups and (note.start - groups[-1][0].start <= window or note.id in grips and grips[note.id] == grips.get(groups[-1][0].id)):
+        if groups and (note.start - groups[-1][0].start <= _TOGETHER or note.id in grips and grips[note.id] == grips.get(groups[-1][0].id)):
             groups[-1].append(note)
         else:
             groups.append([note])
@@ -172,8 +172,8 @@ class Shape:
 class Player:
     """The hand and what everything costs it. Remembers shapes and moves, which come again and again in music."""
 
-    def __init__(self, costs: dict | None = None) -> None:
-        self.costs = c = {**COSTS, **(costs or {})}
+    def __init__(self) -> None:
+        c = COSTS
         self.shapes: dict = {}
         self.moves: dict = {}
         distance = np.arange(-_REACH, _REACH + 1) / _KEY
@@ -190,7 +190,7 @@ class Player:
 
     def price(self, keys: tuple, ways: np.ndarray) -> np.ndarray:
         """What each way of playing the keys costs, with the hand anywhere from an octave below the lowest key upwards."""
-        c = self.costs
+        c = COSTS
         place, kind, how = (np.array(v) for v in zip(*keys))
         struck, black = how == STRUCK, kind == BLACK
         hands = np.arange(-_OCTAVE, place[-1] + 5 * _KEY + 1, _KEY // 2)
@@ -235,7 +235,7 @@ class Player:
     # ---- from one moment to the next --------------------------------------
     def move(self, a: Moment, b: Moment) -> np.ndarray:
         """What it costs to get from every state of one moment to every state of the next."""
-        c = self.costs
+        c = COSTS
         name = (a.keys, b.keys, b.origin - a.origin)
         if name not in self.moves:
             self.moves[name] = self._move(self.shape(a.keys), self.shape(b.keys), b.origin - a.origin)
@@ -244,7 +244,7 @@ class Player:
         return np.minimum(in_touch, let_go * hurry + leap * (.3 + .7 * hurry)) + always
 
     def _move(self, a: Shape, b: Shape, shift: int) -> tuple:
-        c = self.costs
+        c = COSTS
         distance = np.abs(b.hand + shift - a.hand[:, None]) / _KEY
 
         # Notes struck together can't all be joined to the next ones: the more there are, the less letting go matters.
@@ -293,7 +293,7 @@ class Player:
 
     def _forward(self, one: Shape, two: Shape) -> np.ndarray:
         """The thumb or the little finger of one alone on a black key, with the other on a white one."""
-        c = self.costs
+        c = COSTS
         cost = c["thumb_forward"] * (one.black[:, 0] & one.strikes[:, 0]) + c["fifth_forward"] * (one.black[:, 4] & one.strikes[:, 4])
         return cost[:, None] * (two.strikes & ~two.black).any(1)
 
@@ -303,7 +303,7 @@ class Player:
 
     def _crossing(self, one: Shape, two: Shape, shift: int) -> np.ndarray:
         """The thumb of one on the far side of a finger of the other: it passed under, or the finger over it."""
-        c = self.costs
+        c = COSTS
         thumb, dark = (one.at[:, 0] + shift)[:, None, None], one.black[:, 0][:, None, None]
         passed = one.strikes[:, 0][:, None, None] & two.strikes[:, 1:] & (thumb > two.at[:, 1:])
         room = np.where(two.black[:, 1:] & ~dark, [1.0, c["cross_black"], c["cross_black"], 1.0], 1.0)
@@ -319,7 +319,7 @@ class Player:
             return []
         shapes = [self.shape(m.keys) for m in moments]
         moves = [self.move(a, b) for a, b in zip(moments, moments[1:])]
-        costs = [s.cost - self.costs["practised"] * (s.ways[:, 0] == finger)[s.way] if finger else s.cost
+        costs = [s.cost - COSTS["practised"] * (s.ways[:, 0] == finger)[s.way] if finger else s.cost
                  for s, finger in zip(shapes, _practised(moments, tonic))]
         extra = self._habits(moments, shapes, costs, moves)
         line = _cheapest([cost + more for cost, more in zip(costs, extra)], moves)
@@ -361,7 +361,7 @@ class Player:
             if alike[i][0] == i:
                 choice = int((price(i, now) + sum(price(j, until[j]) for j in alike[i][1:])).argmin())
                 for j in alike[i]:
-                    extra[j] = np.where(shapes[j].way == choice, 0.0, self.costs["habit"])
+                    extra[j] = np.where(shapes[j].way == choice, 0.0, COSTS["habit"])
                 now = np.where(shapes[i].way == choice, now, _NEVER)
             else:
                 now = now + extra[i]

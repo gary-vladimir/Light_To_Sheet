@@ -15,6 +15,7 @@ __version__ = "2.0.0"
 
 MAX_DURATION_SECONDS = 30 * 60
 
+# For one video in the web app, sent in or fetched from a link: its disk is memory.
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 # Uploads arrive in pieces: Cloud Run rejects request bodies over 32 MB, and
 # pieces give the browser honest progress and a way to resume.

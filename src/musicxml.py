@@ -85,8 +85,6 @@ def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
         out.append(f"<type>{seg.kind}</type>")
         out.extend("<dot/>" for _ in range(seg.dots))
 
-        # An accidental is printed when the note differs from what the key
-        # signature (or an earlier accidental in this bar) already says.
         if printed.get((voice, seg.start, midi)):
             out.append(f"<accidental>{_ACCIDENTAL[alter]}</accidental>")
 

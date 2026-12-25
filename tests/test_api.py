@@ -15,6 +15,7 @@ import pytest
 
 os.environ["DEBUG"] = "1"           # no sign-in, local library
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64        # looks like one from outside
 
 
 @pytest.fixture()
@@ -443,9 +444,8 @@ def reading(client, monkeypatch):
     """A video that is being read until ``finish`` is set; ``steps`` is how often it got on, ``told`` what it was asked."""
     import app as web
 
-    data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
-    upload = client.post("/api/uploads", json={"filename": "Song.mp4", "size": len(data)}).get_json()["upload_id"]
-    client.put(f"/api/uploads/{upload}?offset=0", data=data)
+    upload = client.post("/api/uploads", json={"filename": "Song.mp4", "size": len(VIDEO)}).get_json()["upload_id"]
+    client.put(f"/api/uploads/{upload}?offset=0", data=VIDEO)
     song = SimpleNamespace(web=web, upload=upload, finish=threading.Event(), steps=0, runs=0,
                            ask={"upload_id": upload, "work_id": "12345678-1234-4123-8123-123456789abc"})
 
@@ -607,7 +607,7 @@ def test_a_link_sent_twice_at_once_is_fetched_once(client, monkeypatch):
         go.wait(10)
         path = os.path.join(folder, "download.mp4")
         with open(path, "wb") as f:
-            f.write(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+            f.write(VIDEO)
         return path, "A song", "abcdefghijk"
 
     monkeypatch.setattr(web, "works", web.Works())
@@ -677,7 +677,6 @@ def test_a_song_that_waits_to_be_saved_can_be_called_off(client, cloud, reading,
 
 
 MEGABYTE = 1024 * 1024
-VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
 
 @pytest.fixture()
@@ -785,6 +784,33 @@ def test_a_video_that_is_being_read_stays_however_long_it_takes(client, reading)
     assert _announce(client, 300).status_code == 200
 
 
+def test_a_link_that_is_too_large_takes_no_room(client, link):
+    link.size = 501 * MEGABYTE
+    link.go.set()
+    left_behind = _announce(client, 400).get_json()["upload_id"]
+    _forget(link.web, left_behind, 30)
+    last = _events(client.post("/api/inspect", json=link.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "bad_video") and "larger than 500 MB" in last["error"]
+    assert not link.fetched
+    _until(lambda: os.listdir(link.web.WORK_DIR) == [left_behind])
+
+
+@pytest.mark.parametrize("announced, taken", [(50, 0), (3, 6), (None, 6)], ids=["said so", "said less", "didn't say"])
+def test_a_link_is_dropped_as_soon_as_it_is_too_large(client, monkeypatch, announced, taken):
+    import app as web
+    from src import video_downloader
+    from tests.test_video import Proxy
+
+    answer = Proxy(50, announced)
+    monkeypatch.setattr(web, "MAX_UPLOAD_BYTES", 5 * MEGABYTE)
+    monkeypatch.setattr(video_downloader, "_PROXY_URL", "https://proxy.example")
+    monkeypatch.setattr(video_downloader.requests, "post", lambda *_, **__: answer)
+    last = _events(client.post("/api/process", json={"youtube_url": "https://youtu.be/abcdefghijk"}))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "bad_video") and "larger than 5 MB" in last["error"]
+    assert answer.given == taken and answer.closed
+    _until(lambda: os.listdir(web.WORK_DIR) == [])
+
+
 def test_a_link_needs_room_too(client, link):
     link.size = 300 * MEGABYTE
     link.go.set()
@@ -792,6 +818,39 @@ def test_a_link_needs_room_too(client, link):
     last = _events(client.post("/api/inspect", json=link.ask))[-1]
     assert (last["event"], last["error_type"]) == ("error", "busy") and not link.fetched
     _until(lambda: len(os.listdir(link.web.WORK_DIR)) == 1)
+
+
+def test_links_that_do_not_say_how_large_they_are_are_counted_as_they_come(client, link, monkeypatch):
+    """Two of them, 400 MB each. Whoever needs more when there is no room left has to go, and the other one goes on."""
+    far, go_on = threading.Event(), threading.Event()
+
+    def download(url, folder, arriving):
+        for got in range(0, 401, 10):
+            if got == 250 and url.endswith("first"):
+                far.set()
+                go_on.wait(10)
+            arriving(got * MEGABYTE, 0)
+        path = os.path.join(folder, "download.mp4")
+        with open(path, "wb") as f:
+            f.write(VIDEO)
+        return path, "A song", "abcdefghijk"
+
+    monkeypatch.setattr(link.web.downloader, "download_youtube_video", download)
+    first = client.post("/api/inspect", json={"youtube_url": "https://youtu.be/first"}, buffered=False)
+    assert far.wait(10)
+    last = _events(client.post("/api/inspect", json={"youtube_url": "https://youtu.be/second"}))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "busy")
+    _until(lambda: len(os.listdir(link.web.WORK_DIR)) == 1)                     # with what had come of it
+    go_on.set()
+    assert _events(first)[-1]["event"] == "done"
+
+
+def test_a_small_link_finds_room_beside_others_without_saying_how_large_it_is(client, link):
+    link.size = 0
+    link.go.set()
+    _announce(client, 150)
+    assert _events(client.post("/api/inspect", json=link.ask))[-1]["event"] == "done"
+    assert _announce(client, 440).status_code == 200, "once it is here, it takes no more than it has"
 
 
 # ---------------------------------------------------------------------------
@@ -882,11 +941,10 @@ def test_videos_cannot_be_sent_back_to_back(signed_in, monkeypatch):
     import app as web
 
     monkeypatch.setattr(web.pipeline, "transcribe", lambda *a, **k: (_ for _ in ()).throw(web.TranscriptionError("x")))
-    data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
     def send(name):
-        upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(data)}, headers=_as(name)).get_json()
-        client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=data, headers=_as(name))
+        upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(VIDEO)}, headers=_as(name)).get_json()
+        client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=VIDEO, headers=_as(name))
         return client.post("/api/process", json={"upload_id": upload["upload_id"]}, headers=_as(name))
 
     client = signed_in

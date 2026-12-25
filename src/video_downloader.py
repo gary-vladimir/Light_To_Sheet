@@ -22,8 +22,7 @@ from urllib.parse import urlparse, parse_qs, unquote
 
 import requests
 
-from . import MAX_UPLOAD_BYTES
-from .errors import DownloadFailedError, NotPianoError, VideoError
+from .errors import DownloadFailedError, NotPianoError
 from .later import Later
 
 yt_dlp = Later("yt_dlp")            # hundreds of files, and not needed when there is a proxy
@@ -41,7 +40,7 @@ YTDLP_FORMAT = ("bv*[height<=720][vcodec^=avc1]+wa[ext=m4a]/bv*[height<=720]+wa/
 _PROXY_URL = os.environ.get("DOWNLOAD_PROXY_URL", "").rstrip("/")
 _PROXY_KEY = os.environ.get("PROXY_API_KEY", "")
 _PROXY_CONNECT_TIMEOUT = 30   # 30s to establish connection
-_PROXY_READ_TIMEOUT = 600     # 10 min for the full download stream
+_PROXY_READ_TIMEOUT = 600     # 10 min of silence: it fetches the whole video before it sends any of it
 
 
 def prepare() -> None:
@@ -61,7 +60,7 @@ def download_youtube_video(
 
     ``arriving(got, size)`` is called again and again with the bytes that have
     come and those there are in all (0: not known). What it raises ends the
-    download. A video may be as large as an upload.
+    download.
     """
     video_id = _extract_video_id(url)
     if not video_id:
@@ -69,23 +68,17 @@ def download_youtube_video(
 
     output_path = os.path.join(job_dir, "downloaded.mp4")
 
-    def came(got: int, size: int) -> None:
-        if max(got, size) > MAX_UPLOAD_BYTES:
-            raise VideoError(f"That video is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. "
-                             "Download it yourself, cut out the part you need, and upload that.")
-        arriving(got, size)
-
     if _PROXY_URL:
-        title = _download_via_proxy(url, output_path, came)
+        title = _download_via_proxy(url, output_path, arriving)
     else:
-        title = _download_via_ytdlp(url, output_path, came)
+        title = _download_via_ytdlp(url, output_path, arriving)
 
     return output_path, title, video_id
 
 
 # --- Strategy 1: Download Proxy (production) ---
 
-def _download_via_proxy(url: str, output_path: str, came: Callable[[int, int], None]) -> str:
+def _download_via_proxy(url: str, output_path: str, arriving: Callable[[int, int], None]) -> str:
     """Call the home download proxy to fetch the video (with retry).
 
     Returns the video title if the proxy provided one via the X-Video-Title
@@ -101,7 +94,6 @@ def _download_via_proxy(url: str, output_path: str, came: Callable[[int, int], N
     print(f"[proxy] Requesting download from proxy: {url}")
 
     max_retries = 2
-    last_error: Exception | None = None
     for attempt in range(1 + max_retries):
         try:
             resp = requests.post(
@@ -113,7 +105,6 @@ def _download_via_proxy(url: str, output_path: str, came: Callable[[int, int], N
             )
             break  # success — got a response
         except (requests.ConnectionError, requests.Timeout) as e:
-            last_error = e
             if attempt < max_retries:
                 wait = 2 ** attempt  # 1s, 2s
                 print(f"[proxy] Attempt {attempt + 1} failed, retrying in {wait}s...")
@@ -144,10 +135,10 @@ def _download_via_proxy(url: str, output_path: str, came: Callable[[int, int], N
     try:
         size, got = int(resp.headers.get("Content-Length") or 0), 0
         with resp, open(output_path, "wb") as f:
-            came(0, size)
+            arriving(0, size)
             for chunk in resp.iter_content(chunk_size=1024 * 1024):
                 got += len(chunk)
-                came(got, size)
+                arriving(got, size)
                 f.write(chunk)
     except requests.RequestException as e:
         if os.path.exists(output_path):
@@ -167,7 +158,7 @@ def _download_via_proxy(url: str, output_path: str, came: Callable[[int, int], N
 
 # --- Strategy 2: yt-dlp direct (local dev) ---
 
-def _download_via_ytdlp(url: str, output_path: str, came: Callable[[int, int], None]) -> str:
+def _download_via_ytdlp(url: str, output_path: str, arriving: Callable[[int, int], None]) -> str:
     """Download directly with yt-dlp (works from residential IPs).
 
     Returns the video title if yt-dlp provided one, else empty string.
@@ -177,7 +168,7 @@ def _download_via_ytdlp(url: str, output_path: str, came: Callable[[int, int], N
 
     def hook(news: dict) -> None:
         try:                                    # picture and sound come one after the other
-            came(news.get("downloaded_bytes") or 0, news.get("total_bytes") or 0)
+            arriving(news.get("downloaded_bytes") or 0, news.get("total_bytes") or 0)
         except Exception as e:
             trouble.append(e)                   # yt-dlp would make an error of its own of it
             raise

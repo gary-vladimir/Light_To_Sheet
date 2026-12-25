@@ -3,18 +3,19 @@ End-to-end: video file in, transcription out.
 
     video ──survey──▶ background, keyboard, scroll speed
           ──roll────▶ one continuous piano-roll image
-          ──notes───▶ pitches with start/end times and colours        (vision)
+          ──notes───▶ pitches with start/end times and colours
+          ──listen──▶ octave, pedal and loudness, from the sound      (vision)
           ─────────────────────────────────────────────────────────────────────
           ──hands───▶ left / right hand per note
           ──rhythm──▶ beats, tempo, metre
           ──harmony─▶ key and note spelling
           ──score───▶ bars of notation → MusicXML, MIDI               (music)
 
-The vision half is expensive and runs once per video (``decode_video``). The
-music half is instant and can be re-run with different settings — a tempo,
-time signature or key the user knows better — without touching the video
-again (``interpret``). ``transcribe`` does both and returns everything a
-caller needs to save or display.
+The vision half, listening included, is expensive and runs once per video
+(``decode_video``). The music half is instant and can be re-run with different
+settings — a tempo, time signature or key the user knows better — without
+touching the video again (``interpret``). ``transcribe`` does both and returns
+everything a caller needs to save or display.
 """
 
 from __future__ import annotations
@@ -48,9 +49,6 @@ from .score import Score, build_score
 from .steady import keep_bars
 from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoInfo, probe
-
-#: Files written for every transcription, in the order the UI lists them.
-OUTPUT_FILES = ("transcription.json", "sheet.musicxml", "song.mid", "roll.jpg", "keyboard.jpg")
 
 TIME_SIGNATURES = {
     "4/4": (4, False), "3/4": (3, False), "2/4": (2, False),
@@ -520,7 +518,7 @@ def _warnings(document: dict) -> list[str]:
     return out
 
 
-def _doubts(decoded: Decoded, music: Interpretation, transpose: int = 0) -> list[dict]:
+def _doubts(decoded: Decoded, music: Interpretation, transpose: int) -> list[dict]:
     """The blocks that were left out but may be notes, each with the hand that would play it."""
     out = []
     for n in decoded.maybe:

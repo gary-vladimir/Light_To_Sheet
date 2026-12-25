@@ -43,7 +43,7 @@ google_errors = Later("google.api_core.exceptions")
 
 log = logging.getLogger(__name__)
 
-# What a transcription consists of (see pipeline.OUTPUT_FILES) …
+# What a transcription consists of …
 JOB_FILES: tuple[str, ...] = (
     "transcription.json", "sheet.musicxml", "song.mid", "roll.jpg", "keyboard.jpg",
 )

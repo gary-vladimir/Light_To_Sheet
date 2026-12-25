@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 
 from src.keyboard import Key
-from src.pitch import is_black
 from tests.conftest import needs_ffmpeg
 from tools import benchmark, blocks, truth
 from tools.blocks import Block
@@ -118,8 +117,9 @@ C4, CS4, D4, E4, G4 = 60, 61, 62, 64, 67
 def _keys() -> list[Key]:
     keys, index = [], 0
     for midi in range(48, 85):
-        keys.append(Key(midi, is_black(midi), float(index) if is_black(midi) else index + 0.5, index))
-        index += not is_black(midi)
+        black = midi % 12 in (1, 3, 6, 8, 10)
+        keys.append(Key(midi, black, float(index) if black else index + 0.5, index))
+        index += not black
     return keys
 
 
@@ -133,7 +133,7 @@ def _drawn(*boxes, smoke=False, extra=None) -> blocks.Picture:
     # From the sixth second on, every key once and far from the last: that shows how wide blocks are.
     alone = [(48 + i * 7 % len(keys), 6 + 0.1 * i, 6.08 + 0.1 * i, 220) for i in range(len(keys))]
     for midi, start, end, light in [*boxes, *([] if smoke else alone)]:
-        half = 2.5 if is_black(midi) else 3.6
+        half = 2.5 if keys[midi].is_black else 3.6
         left, right = (int(round(keys[midi].center * 8 + d)) for d in (-half, half))
         patch = np.zeros_like(look)
         cv2.rectangle(patch, (left + 1, round(start * 100)), (right - 2, round(end * 100) - 1), light, -1)

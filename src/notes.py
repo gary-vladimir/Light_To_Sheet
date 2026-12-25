@@ -5,10 +5,9 @@ Each row of the roll is a horizontal slice through the falling blocks at one
 instant. The question per row is: *which keys are sounding?* The catch is
 geometry — a white-key block spans its whole key, while a black-key block
 straddles the boundary between two white keys and may be as wide as a white
-one. Looking at one key's lane in isolation therefore sees its neighbours
-(the "spillover" the previous engine patched over with a brightness ratio).
+one. Looking at one key's lane in isolation therefore sees its neighbours.
 
-Here every row is explained jointly: we look for the smallest set of blocks
+So every row is explained jointly: we look for the smallest set of blocks
 whose known footprints best reproduce the observed activity. Because a block
 only overlaps its immediate neighbours, the optimum is found exactly with a
 short dynamic program along the keyboard.
@@ -33,6 +32,7 @@ import numpy as np
 
 from .edges import Edges, Steps, chunks, follow, follow_back
 from .keyboard import KeyboardLayout
+from .lanes import bend_roll, fit_lanes
 from .roll import Roll
 
 # Cost of switching a key on, in "columns of unexplained activity". A block is
@@ -306,8 +306,6 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
     out to be (see ``lanes.py``). That is done in place: the roll of a long
     video takes hundreds of megabytes, and there is no room for a second one.
     """
-    from .lanes import bend_roll, fit_lanes
-
     seen = _agreed(roll)
     edges = follow(roll, seen)
     lo, hi = _thresholds(edges.light)

@@ -8,7 +8,7 @@ This guide walks you through deploying Light to Sheet as a public web app with G
 - Google Cloud Run — hosts your app, scales automatically
 - Custom domain (`video2notes.app`) — your app's public address
 - YouTube download proxy — routes YouTube downloads through your Mac
-- Total monthly cost: **$0** (free tier)
+- Total monthly cost: **$0** (free tier), and about $1 for the domain
 
 **Time required:** ~45 minutes
 
@@ -372,7 +372,7 @@ For full setup instructions, see **[DOWNLOAD_PROXY_SETUP.md](DOWNLOAD_PROXY_SETU
 ```bash
 gcloud run services update light-to-sheet \
   --region us-central1 \
-  --set-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-key"
+  --update-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-key"
 ```
 
 The proxy URL `proxy.video2notes.app` is permanent — it never changes when you restart the tunnel.
@@ -387,10 +387,10 @@ The proxy URL `proxy.video2notes.app` is permanent — it never changes when you
 4. The progress steps tick off: upload, find the keyboard, read the notes, find the beat, save
 5. The studio opens with the piano roll and the sheet music of "Ode to Joy"
    (110 notes, 4/4, D major); press play
-6. Go back with **New video** — the song is listed under **Your songs**.
+6. Go back with the arrow at the top left — the song is listed under **Your songs**.
    Reload the page: it should still be there (that is Firestore + Cloud Storage working)
 7. Now paste a YouTube URL of a Synthesia piano video and click **Transcribe**.
-   This is the step that needs the download proxy (see below); if only this
+   This is the step that needs the download proxy (Step 10); if only this
    step fails, the app itself is fine and the proxy or tunnel is not
 
 If everything works, congratulations — your app is live!
@@ -453,6 +453,8 @@ curl https://video2notes.app/api/ready
 curl https://proxy.video2notes.app/health
 # → {"status":"ok"}
 ```
+
+If a part can't be loaded, the first answer names it, and the log says why. (While others wait for the app to wake up, it may name what is only still loading: ask again a few seconds later.)
 
 Open [https://video2notes.app](https://video2notes.app), sign in, and test with a YouTube URL.
 
@@ -575,14 +577,9 @@ The app sleeps when nobody has used it for about 15 minutes. That is why it
 costs nothing. Whoever comes next wakes it up: Google starts a container, which
 takes about a second, and Python loads the app inside it. In a fresh container
 a file is fetched over the network when it is first read, so what counts is how
-much has to be read before the first answer.
-
-**What was slow.** Until December 2026 the app loaded everything before it
-answered anything: OpenCV, NumPy, Google's libraries and yt-dlp, together 850
-files. The page usually took 6 to 7 seconds, sometimes 9, and the library
-almost 3 more.
-
-**What happens now**
+much has to be read before the first answer. OpenCV, NumPy, Google's libraries
+and yt-dlp are about a thousand files: with them, the page takes 6 to 9 seconds.
+Therefore:
 
 - Only what the page itself needs is loaded before the first answer. The rest
   follows in the background, first what the library needs, then the engine
@@ -598,23 +595,9 @@ almost 3 more.
   request is handed over right then. A probe that asks the app itself would only
   do so once a second.
 
-Going by the old starts, the page should now take about 2 seconds, and the
-library 2 or 3 more, in the background. That is an estimate; the log below shows
-what it really is.
-
-**After a deploy** this wakes the app up and tells whether every part of it can
-be loaded. If one can't, it is named here and the log says why:
-
-```bash
-curl https://video2notes.app/api/ready
-# → {"ready":true}
-```
-
-If it names something at once, the app may only still be loading, with two
-visitors waiting for that already: more than two never do, so that the page
-always gets through. Ask again a few seconds later.
-
-And this shows how long the last starts took, step by step:
+That way the page should take about 2 seconds, and the library 2 or 3 more, in
+the background. This is an estimate. How long the last starts really took, step
+by step, is in the log:
 
 ```bash
 gcloud logging read 'resource.labels.service_name="light-to-sheet" AND
@@ -681,7 +664,7 @@ gcloud run services update light-to-sheet --region us-central1 --min 0
 | Firebase Auth | Unlimited users | Any | **$0** |
 | Cloud Run | 180,000 vCPU-seconds/month | ~750 video requests (2 min each) | **$0** |
 | Cloud Build | 120 build-minutes/day | A few deploys | **$0** |
-| Artifact Registry | 500 MB storage | 1 Docker image (~1 GB, but within free tier) | **$0** |
+| Artifact Registry | 500 MB storage, then $0.10 per GB a month | 1 Docker image (~1 GB); those of earlier deploys stay until you delete them | **a few cents** |
 | Cloudflare Tunnel | Unlimited | Always-on tunnel | **$0** |
 | Cloudflare Domain | ~$10-15/year | `video2notes.app` | **~$1/month** |
 | **Total** | | | **~$1/month** |
@@ -693,19 +676,23 @@ Plus your **$300 free credit** covers the first 90 days regardless.
 ## Scaling Up Later (If Your App Gets Popular)
 
 1. **Give the one instance more room first.** It decodes two videos at a time
-   and queues the rest; `--cpu 4 --memory 4Gi` roughly doubles that and is the
-   cheapest step.
+   and queues the rest. With `--cpu 4 --memory 4Gi` it can do about twice that,
+   once `app.py` says so too (`Turns(2)` and `ROOM_FOR_VIDEOS_BYTES`). This is
+   the cheapest step.
 
-2. **More instances need one code change.** Finished songs already live in
+2. **More instances need changes to the code.** Finished songs already live in
    Firestore and Cloud Storage, so they are visible from any instance. What
-   still ties the app to `--max-instances 1` is uploads: a file arrives in
-   8 MB pieces that are kept on the disk of the instance that received them,
-   and the request that starts the transcription must reach that same
-   instance. `--session-affinity` makes that likely but not certain. To scale
-   out properly, have the browser upload straight to Cloud Storage (a signed
-   resumable-upload URL) and let `/api/process` read the file from the bucket.
-   The per-user rate limit in `app.py` is also in memory and would move to
-   Firestore at the same time.
+   ties the app to `--max-instances 1` is what one instance knows and the
+   others don't. A file arrives in 8 MB pieces that are kept on the disk of the
+   instance that received them, and the request that starts the transcription
+   must reach that same instance. So must the one that asks for its events again
+   after the connection broke (`src/work.py`). `--session-affinity` makes that
+   likely but not certain. To scale out properly, have the browser upload
+   straight to Cloud Storage (a signed resumable-upload URL) and let
+   `/api/process` read the file from the bucket. Three more things in `app.py`
+   are in memory and would move to Firestore at the same time: the work that is
+   going on, the turns of those who change the same song (`in_turn`), and the
+   rate limit.
 
 3. **Keep one instance awake** if people often have to wait for the first
    answer: see [Waking up](#waking-up) for what that costs and what is free.
@@ -733,7 +720,7 @@ Nothing, within these limits of the free plan ([Workers](https://developers.clou
 
 | | Free plan | This app |
 |---|---|---|
-| The page and its files | Free and unlimited, up to 20,000 files of 25 MiB each | About 100 files, the largest 0.25 MB |
+| The page and its files | Free and unlimited, up to 20,000 files of 25 MiB each | About 160 files, the largest 0.25 MB |
 | Requests that run the Worker: `/api/…`, and addresses that don't exist | 100,000 a day | About 5 to open a song, 70 to send in a video of 500 MB |
 | Size of a request | 100 MB | Videos are sent in pieces of 8 MB |
 | How long an answer may take | No limit while the visitor stays connected | A transcription reports its progress for a few minutes |

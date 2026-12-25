@@ -33,7 +33,7 @@ using your proxy. Run this to generate one:
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Save the output — you'll need it in steps 2 and 6. Example:
+Save the output — you'll need it in steps 2 and 10. Example:
 ```
 aB3dEf_GhIjKlMnOpQrStUvWxYz1234567890abc
 ```
@@ -49,12 +49,11 @@ cd ~/Documents/Light_To_Sheet
 PROXY_API_KEY=your-secret-from-step-1 python3 download_proxy.py
 ```
 
-The proxy now uses **Gunicorn** (2 workers, 15-minute timeout) for stability. You should see:
+You should see:
 ```
 [proxy] Starting download proxy on port 8787
 [proxy] API key is set (length=43)
-[INFO] Listening at: http://0.0.0.0:8787
-[INFO] Booting worker with pid: ...
+[proxy] Using waitress (threaded, no fork) · 4 threads · 15min timeout
 ```
 
 If `waitress` is not installed, it falls back to the Flask dev server with a warning.
@@ -153,7 +152,7 @@ Set the proxy URL and API key as environment variables on your Cloud Run service
 ```bash
 gcloud run services update light-to-sheet \
   --region us-central1 \
-  --set-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-secret-from-step-1"
+  --update-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-secret-from-step-1"
 ```
 
 **That's it!** Pasting a YouTube link into your web app will now work.
@@ -163,10 +162,8 @@ gcloud run services update light-to-sheet \
 ## Step 11: End-to-End Test
 
 1. Go to your app: [https://video2notes.app](https://video2notes.app)
-2. Click the **YouTube URL** tab
-3. Paste a Synthesia video URL
-4. Click **Process Video**
-5. Watch your Mac's terminal — you'll see `[proxy] Downloading: ...`
+2. Paste a Synthesia video URL and click **Transcribe**
+3. Watch your Mac's terminal — you'll see `[proxy] Downloading: ...`
 
 ---
 
@@ -193,13 +190,13 @@ Cloud Run when you restart.
 
 ## Stopping the Proxy
 
-**Stop the proxy** — press `Ctrl+C` in Terminal 1 (kills Gunicorn and its workers).
+**Stop the proxy** — press `Ctrl+C` in Terminal 1.
 
 **Stop the tunnel** — press `Ctrl+C` in Terminal 2.
 
-Old temp files in `/tmp/lts_proxy_*` are cleaned up automatically (deleted after 5 minutes), but you can also clean them manually:
+Every request deletes the temp files that are older than 5 minutes. To delete the last ones as well:
 ```bash
-rm -rf /tmp/lts_proxy_*
+rm -rf "$TMPDIR"/lts_proxy_*
 ```
 
 ---
@@ -213,8 +210,7 @@ Synthesia, keyboard, etc.).
 
 - **Not piano-related** → `403` error. The web app shows a friendly amber notice.
 - **Metadata extraction failed** (network error, age-gate, etc.) → `502` error with
-  the real reason. Previously this was silently treated as "not piano", which caused
-  legitimate piano videos to be incorrectly rejected.
+  the real reason.
 
 ---
 
