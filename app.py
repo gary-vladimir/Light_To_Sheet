@@ -27,11 +27,11 @@ import firebase_admin
 from firebase_admin import auth as firebase_auth
 from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
-from src import storage
+from src import MAX_DURATION_SECONDS, storage
 from src.inspection import find_in, frame_jpeg, inspect_video
 from src.keyboard import MAX_TILT, Alignment
-from src.pipeline import (MAX_DURATION_SECONDS, Edits, Settings, Transcription, TranscriptionError,
-                          is_outdated, reinterpret, transcribe)
+from src.pipeline import (Edits, Settings, Transcription, TranscriptionError, is_outdated, reinterpret,
+                          transcribe)
 from src.render import encode_jpeg
 from src.video import VideoError, parse_timecode, probe
 from src.video_downloader import DownloadFailedError, NotPianoError, download_youtube_video
