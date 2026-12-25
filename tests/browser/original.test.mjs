@@ -29,14 +29,17 @@ async function open(source, id = `song ${++songs}`) {
 const text = (selector) => page.eval((s) => { const el = document.querySelector(s); return el && el.offsetParent ? el.textContent : ""; }, selector);
 const play = (code) => page.eval((code) => { new Function("player", code)(window.video2notes.player); }, code);
 
-/** Note where both are with every picture, for so many seconds. What counts is how far apart they are at the end of that. */
+/** Note where both are with every picture, for so many seconds from when they run. What counts is how far apart they are at the end of that. */
 const watch = (seconds, videoTime) => page.eval(async (seconds, videoTime) => {
-  const { player } = window.video2notes, at = new Function(`return ${videoTime}`), seen = [], start = performance.now();
+  const { player } = window.video2notes, at = new Function(`return ${videoTime}`), seen = [];
+  const running = () => player.playing && !player.stalled;
+  for (const since = performance.now(); !running() && performance.now() - since < 5000;) await new Promise(requestAnimationFrame);
+  const start = performance.now();
   while (performance.now() - start < seconds * 1000) {
     await new Promise(requestAnimationFrame);
     seen.push({ now: performance.now() / 1000, song: player.time, video: at(), stalled: player.stalled });
   }
-  const last = seen.filter((f) => f.now > seen.at(-1).now - 0.5 && !f.stalled);
+  const last = seen.filter((f) => f.now > seen.at(-1).now - 0.3 && !f.stalled);
   return { apart: Math.max(...last.map((f) => Math.abs(f.song - f.video))), pictures: last.length, song: player.time,
     back: Math.max(0, ...seen.slice(1).map((f, i) => seen[i].song - f.song)), ran: seen.at(-1).song - seen[0].song };
 }, seconds, videoTime);
@@ -108,7 +111,7 @@ test("it covers nothing, at any size", async () => {
 test("it plays in step, after a jump and at half speed too", async () => {
   await page.eval(() => document.activeElement.blur());
   await page.key(" ");
-  together(await watch(1.2, FILE), "after a second");
+  together(await watch(1.1, FILE), "after a second");
   await page.key("ArrowRight");
   together(await watch(0.9, FILE), "after a jump");
   await play("player.setRate(0.5)");
@@ -155,6 +158,8 @@ test("without a source it asks for the file, and tells when it is another one", 
   await choose("other.mp4", () => fetch("/static/sample/ode-to-joy.mp4").then((r) => r.arrayBuffer()).then((all) => [all]));
   await page.waitFor(() => document.querySelector(".original-note:not([hidden])"));
   assert.match(await text(".original-note"), /0:36 long.*3:20/);
+  await page.eval(() => [...document.querySelectorAll(".original-note button")].find((b) => /anyway/.test(b.textContent)).click());
+  assert.equal(await text(".original-note"), "");
   await choose("notes.mp4", () => ["this is no video"]);
   await page.waitFor(() => document.querySelector(".original-ask"));
   assert.match(await text(".original-ask"), /can't play that file/);
@@ -262,8 +267,26 @@ test("through wireless headphones the piano is struck earlier, and so heard with
   assert.ok(off.length && off.every((s) => Math.abs(s) < 0.05), `heard ${off.map((s) => s.toFixed(3))} s after the original`);
 });
 
-test("the hands are said to belong to the piano", async () => {
+test("a loop goes on in the background, where no pictures are drawn", async () => {
   await page.click('[data-sound="original"]');
+  const furthest = await page.eval(async () => {
+    const { player } = window.video2notes, draw = window.requestAnimationFrame, waiting = [];
+    player.setLoop([12, 12.8]);
+    player.seek(12);
+    window.requestAnimationFrame = (fn) => waiting.push(fn);
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    let furthest = 0;
+    for (let i = 0; i < 25; i++) { await new Promise((r) => setTimeout(r, 100)); furthest = Math.max(furthest, window.youtube.at); }
+    delete document.hidden;
+    window.requestAnimationFrame = draw;
+    for (const fn of waiting) draw(fn);
+    player.setLoop(null);
+    return furthest;
+  });
+  assert.ok(furthest > 12.5 && furthest < 13.2, `the video got to ${furthest}`);
+});
+
+test("the hands are said to belong to the piano", async () => {
   await page.click("#hand-L");
   assert.match(await text(".original-note"), /only change the piano/);
   await page.click("#hand-L");

@@ -310,6 +310,7 @@ export class Duet {
   }
 
   _jump(time) {
+    time = Math.max(time, 0);                          // one can look at what comes before the song
     this.toldAt = this.jumpedAt = this.now();
     this.aim = { time, at: this.now() };
     this._since = null;

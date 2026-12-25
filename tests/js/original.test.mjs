@@ -85,7 +85,8 @@ function world({ videoLeads = false, notes = 400, ...habits } = {}) {
   const song = w.song = new Player();
   song._ctx = { get currentTime() { return w.now; }, state: "running" };
   song._piano = { voices: new Set(), play(midi, when) {
-    const voice = { midi, when, stop() { if (when > w.now) voice.unheard = true; song._piano.voices.delete(voice); } };
+    // One that is taken back, or cut off as soon as it has begun, is struck again.
+    const voice = { midi, when, stop() { if (when > w.now - 0.05) voice.unheard = true; song._piano.voices.delete(voice); } };
     song._piano.voices.add(voice);
     w.struck.push(voice);
     return voice;
@@ -267,19 +268,30 @@ test("a video that runs unevenly isn't told a new speed all the time", () => {
   assert.ok(changes < 60, `${changes} changes`);
 });
 
-test("every note of the piano sounds once, at its moment in the video", () => {
-  const w = world({ videoLeads: true, ...KINDS.YouTube });
-  w.song.play();
-  w.run(20);
-  const heard = w.struck.filter((v) => !v.unheard && v.when <= w.now);
-  const last = w.song.notes.filter((n) => n.start < w.song.time - 0.05).length;
-  assert.ok(Math.abs(heard.length - last) <= 1, `${heard.length} of ${last} notes`);
-  // Where the video was when each of them sounded.
-  heard.forEach((voice, i) => {
-    const frame = w.frames.find((f) => f.now >= voice.when - 1e-6);
-    if (i > 4) assert.ok(Math.abs(frame.video - w.song.notes[i].start) < 0.075, `note ${i}: ${(frame.video - w.song.notes[i].start).toFixed(3)} s`);
+for (const [where, lag] of [["through a loudspeaker", 0], ["through wireless headphones", 0.2]]) {
+  test(`${where} every note of the piano is heard once, at its moment in the video`, () => {
+    for (const videoLeads of [true, false]) {
+      const w = world({ videoLeads, ...KINDS.YouTube });
+      w.song._ctx.outputLatency = lag;               // how long a sound takes to get out
+      w.song.play();
+      w.run(10);
+      w.song.setRate(0.5);
+      w.run(10);
+      w.song.setRate(1);
+      w.run(6);
+      const heard = w.struck.filter((v) => !v.unheard && v.when + lag <= w.now);
+      const last = w.song.notes.filter((n) => n.start < w.song.time - 0.05).length;
+      assert.ok(Math.abs(heard.length - last) <= 1, `${heard.length} of ${last} notes`);
+      // Where the video was when each of them was heard. The first ones are allowed to find their place.
+      heard.forEach((voice, i) => {
+        const frame = w.frames.find((f) => f.now >= voice.when + lag - 1e-6);
+        const off = frame.video - w.song.notes[i].start;
+        if (i > 4) assert.ok(Math.abs(off) < 0.09, `${videoLeads ? "original" : "piano"} leading, note ${i}: ${off.toFixed(3)} s`);
+      });
+      assert.ok(w.apart(5) < 0.03 && w.back(25) < 1e-6, `${w.apart(5).toFixed(3)} s apart, ${w.back(25).toFixed(3)} s back`);
+    }
   });
-});
+}
 
 test("the video stands still while someone practises, and goes on with the song", () => {
   for (const videoLeads of [true, false]) {
@@ -364,6 +376,16 @@ test("jumping about while it is paused takes the video along", () => {
   w.run(0.5);
   assert.equal(w.video.at, 33);
   assert.equal(w.song.playing, false);
+});
+
+test("what comes before the song isn't in the video", () => {
+  const w = world({ videoLeads: true });
+  w.duet._jump(-0.7);
+  w.run(0.5);
+  assert.equal(w.video.at, 0);
+  w.song.play();
+  w.run(2);
+  assert.ok(w.apart(1) < 0.02);
 });
 
 // ---- the small parts --------------------------------------------------

@@ -32,6 +32,7 @@ let video = null, duet = null; // what is playing in it; the duet comes when the
 let outlines = null;           // the notes, drawn over the picture of a file
 let sound = recall("original.sound", "original");       // what to hear: "original", "piano" or "both"
 let volume = null;             // how loud the video has been told to be
+let pulse = 0;                 // keeps the two in step while the page is in the background
 
 /** Keep the file a song was made from, for as long as the page is open. */
 export function keepVideo(id, file) { files.set(id, file); }
@@ -134,6 +135,7 @@ function close() {
 
 /** Take the video away. The song goes on without it. */
 function drop() {
+  clearInterval(pulse);
   if (video) video.close();
   video = duet = outlines = volume = null;
   player.setStalled(false);
@@ -154,14 +156,21 @@ const toggle = () => (isOpen() ? closeByHand() : open());
 // ---- where the video comes from -------------------------------------------
 const showFile = (file) => start(new FileVideo(file));
 
+/** For what takes a while: a way to ask afterwards whether the panel is still open, and for this song. */
+function stay() {
+  const { job_id: id } = state.job;
+  return () => isOpen() && state.job?.job_id === id;
+}
+
 /** Show a file that takes a moment to get. If there is none, YouTube or the person may have the video. */
 async function bring(get, problem = "") {
   drop();
   wait(true);
-  const job = state.job, file = await get().catch(() => null);
-  if (state.job !== job || !isOpen() || video) return;             // something else has been opened meanwhile
+  const here = stay(), file = await get().catch(() => null);
+  if (!here() || video) return;
+  const { source_type: type, source_url: link } = state.job;
   if (file) choose(file);
-  else if (job.source_type === "youtube" && youtubeId(job.source_url)) showYouTube(job.source_url);
+  else if (type === "youtube" && youtubeId(link)) showYouTube(link);
   else ask(problem);
 }
 
@@ -171,10 +180,10 @@ async function sample() {
 }
 
 async function pick() {
-  const job = state.job;
+  const here = stay();
   try {
     const chosen = canKeep ? await chooseVideo() : undefined;
-    if (chosen === null || state.job !== job || !isOpen()) return;
+    if (chosen === null || !here()) return;
     if (chosen) { choose(chosen.file, chosen.place); return; }
   } catch { /* not allowed here; the ordinary way is */ }
   panel.input.value = "";
@@ -185,16 +194,16 @@ async function pick() {
 function choose(file, place = null) {
   showFile(file);
   const mine = video, { job_id: id } = state.job;
-  mine.addEventListener("ready", async () => {
+  const keep = async () => {
+    files.set(id, file);
+    place = await place;
+    if (place) keepPlace(id, place);
+  };
+  mine.addEventListener("ready", () => {
     const expected = currentDoc().video?.duration;
-    if (sameLength(mine.duration, expected)) {
-      files.set(id, file);
-      place = await place;
-      if (place) keepPlace(id, place);
-      return;
-    }
-    say(`This one is ${clock(mine.duration)} long, the video these notes were read from ${clock(expected)}. Is it the same one?`,
-      button("Choose another", pick));
+    if (sameLength(mine.duration, expected)) { keep(); return; }
+    say(`This video is ${clock(mine.duration)} long, but the one these notes were read from is ${clock(expected)}.`,
+      button("Use it anyway", () => { say(""); keep(); }), button("Choose another", pick));
   });
 }
 
@@ -255,6 +264,8 @@ function start(next) {
     hear();
     if (outlines) outlines.setSong(currentDoc());
     if (player.playing) duet.songChanged(); else duet.songJumped();
+    // A page in the background draws no pictures, but its music goes on.
+    pulse = setInterval(() => { if (document.hidden) duet.tick(); }, 100);
   }));
   next.addEventListener("change", mine(() => {
     if (!duet) return;

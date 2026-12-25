@@ -32,7 +32,8 @@
   background: var(--night-2); border-bottom: 1px solid var(--line);
   color: var(--ink-soft); font-size: 13.5px; line-height: 1.45;
 }
-.original-note .link-btn { font-size: inherit; }
+.original-note .link-btn { font-size: inherit; white-space: nowrap; }
+.original-note .link-btn + .link-btn { margin-left: 10px; }
 
 /* ---- the picture ---- */
 .original-stage { position: relative; overflow: hidden; }
