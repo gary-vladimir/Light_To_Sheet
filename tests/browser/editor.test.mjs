@@ -266,9 +266,16 @@ test("where a note is missing in the score, the way leads to the piano roll and 
   assert.equal((await added()).length, 1);
   for (let i = 0; i < 3 && await shown("#roll"); i++) await page.key("Escape");             // its menu, the note, adding
   assert.equal(await shown("#roll"), false, "back in the score");
+  assert.ok(await shown("#fix-bar"), "and still correcting");
   await page.key("z", { meta: true });
   await saved((doc) => doc.edits.added.length === 0);
+  // Whoever ends correcting while adding isn't correcting afterwards.
+  await page.click(await freePaper());
+  await page.click("#fix-add");
   await page.click("#fix-done");
+  await page.click("#add-notes");
+  await page.sleep(100);
+  assert.deepEqual([await shown("#roll"), await shown("#fix-bar")], [false, false]);
   await page.click("#tab-both");
 });
 
@@ -535,6 +542,7 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   await phone.tap("#check-done");
 
   // The same menu for the notes of the score. What it covers can't be reached with the Tab key either.
+  await phone.eval(() => localStorage.clear());          // that the places can wait was said in the other window
   await phone.tap("#tab-sheet");
   await phone.waitFor(() => window.video2notes.sheet.bars.some((b) => b && b.heads.length) && document.querySelector("#paper-status").hidden, { timeout: 60000 });
   await phone.tap("#fix-mode");
@@ -547,12 +555,15 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   assert.equal(await phone.eval(() => document.querySelector("#transport").inert), true);
   await phone.tap("#note-done");
   assert.equal(await phone.eval(() => document.querySelector("#transport").inert), false);
-  // Away to add one, and back to correcting.
+  // Away to add one, or to check a place, and back to correcting.
   await phone.tap(await freePaper(phone));
-  await phone.tap("#fix-add");
-  assert.ok(await shown("#roll", phone));
-  await phone.tap("#add-notes");
-  await phone.waitFor(() => document.querySelector("#fix-bar").getClientRects().length);
+  for (const [there, back] of [["#fix-add", "#add-notes"], ["#places-check", "#check-done"]]) {
+    await phone.tap(there);
+    await phone.waitFor(() => !document.querySelector("#fix-bar").getClientRects().length);
+    assert.ok(await shown("#roll", phone));
+    await phone.tap(back);
+    await phone.waitFor(() => document.querySelector("#fix-bar").getClientRects().length);
+  }
   assert.deepEqual(phone.problems, []);
   await phone.close();
 });
