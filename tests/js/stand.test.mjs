@@ -1,7 +1,7 @@
 // The arithmetic of the music stand: lines from bars, pages from lines, and when to turn.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitPages, foldOf, layoutFor, pageOf, pagesOf, SIZES, spreadOf, systemsOf, viewAt } from "../../static/js/pages.js";
+import { fitPages, foldOf, layoutFor, pageOf, pagesOf, sharpen, SIZES, spreadOf, systemsOf, viewAt } from "../../static/js/pages.js";
 
 /** Systems of four bars each with these heights. */
 const lines = (...heights) => heights.map((height, i) => ({ first: i * 4, last: i * 4 + 3, height }));
@@ -47,17 +47,27 @@ test("a system higher than the page still gets one of its own", () => {
 
 test("a little smaller where that saves a page, and not for nothing", () => {
   const room = { height: 1000, gap: 10 };
-  const saved = fitPages(lines(...Array(12).fill(255)), room);                 // four of them need 1050
+  const size = (pages) => pages[0].systems[0].bottom - pages[0].systems[0].top;
+  const saved = fitPages(lines(...Array(12).fill(255)), room, 30);             // four of them need 1050
   assert.deepEqual(counts(saved), [4, 4, 4]);
-  assert.ok(saved[0].systems[0].bottom - saved[0].systems[0].top >= 0.92 * 255 - 1);
-  const kept = fitPages(lines(...Array(12).fill(280)), room);                  // four would need 1150
+  assert.equal(size(saved), Math.floor(255 * 28 / 30), "smaller by whole dots between the lines");
+  const kept = fitPages(lines(...Array(12).fill(280)), room, 30);              // four would need 1150
   assert.deepEqual(counts(kept), [3, 3, 3, 3]);
-  assert.equal(kept[0].systems[0].bottom - kept[0].systems[0].top, 280);
-  const long = fitPages(lines(...Array(60).fill(190), 86), room);              // 8 % smaller for one page of thirteen
+  assert.equal(size(kept), 280);
+  assert.equal(size(fitPages(lines(...Array(12).fill(255)), room, 9)), 255, "on a coarse screen one dot is too much");
+  const long = fitPages(lines(...Array(60).fill(190), 86), room, 30);          // 7 % smaller for one page of thirteen
   assert.equal(long.length, 13);
-  assert.equal(long[0].systems[0].bottom - long[0].systems[0].top, 190);
-  const [, high] = fitPages(lines(300, 1300), room);
+  assert.equal(size(long), 190);
+  const [, high] = fitPages(lines(300, 1300), room, 30);
   assert.deepEqual([high.systems[0].top, high.systems[0].bottom], [0, 1000], "made to fit the page");
+});
+
+test("lines are put where they fill whole dots", () => {
+  assert.equal(sharpen(10.3, 0.9, 1), 10.5, "one dot: its middle");
+  assert.equal(sharpen(10.3, 0.9, 2), 10.5, "two dots: the edge between them");
+  assert.equal(sharpen(10.1, 0.9, 2), 10);
+  assert.equal(sharpen(10.3, 1, 3), 10 + 1 / 6, "three dots: the middle of the second");
+  for (let y = 0; y < 3; y += 0.07) for (const dots of [1, 1.5, 2, 3]) assert.ok(Math.abs(sharpen(y, 0.8, dots) - y) <= 0.5 / dots + 1e-9);
 });
 
 test("the space left over goes between the systems, then around them", () => {

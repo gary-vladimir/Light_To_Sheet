@@ -14,7 +14,7 @@ import { $, clamp, recall, reducedMotion, remember } from "./util.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, sheet, state } from "./studio.js";
 import { SheetView } from "./sheet.js";
-import { fitPages, foldOf, layoutFor, pageOf, SIZES, spreadOf, systemsOf, viewAt } from "./pages.js";
+import { fitPages, foldOf, layoutFor, pageOf, sharpen, SIZES, spreadOf, systemsOf, viewAt } from "./pages.js";
 
 const dialog = $("stand"), surface = $("stand-screen"), sheets = $("stand-sheets"), tools = $("stand-tools");
 
@@ -28,7 +28,7 @@ const playhead = make("playhead"), barCursor = make("bar-cursor");
 
 let plan = { columns: 1, width: 0, zoom: 1 };       // how the score is set, see layoutFor
 let room = { side: 0, gutter: 0, top: 0, width: 0, height: 0 };       // the margins, and how much there is between them
-let pieces = [];                                    // the systems, cut out: { first, last, y, height, svg }
+let pieces = [];                                    // the systems, cut out: { first, last, y, height, svg, staves: [{ el, y }] }
 let pages = [], leaves = [];                        // see pagesOf; the sheets they are on
 let panes = [];                                     // one or two piles of sheets
 let shown = [];                                     // what is on the screen: [{ page, over }], see viewAt
@@ -49,8 +49,10 @@ const score = new SheetView({
 // ============================================================
 let asked = 0, busy = false;
 
+const dots = () => window.devicePixelRatio || 1;    // of the screen, per pixel of the page
+
 /** How the score is set at one of the sizes. */
-const planAt = (i) => layoutFor(room.width, room.height, SIZES[i], { gutter: room.gutter, dots: window.devicePixelRatio || 1 });
+const planAt = (i) => layoutFor(room.width, room.height, SIZES[i], { gutter: room.gutter, dots: dots() });
 
 /** Lay out the pages for the screen as it is now, staying at the same bar. */
 async function layOut() {
@@ -95,7 +97,7 @@ async function layOutOnce() {
 /** Cut the strip into its systems, each with everything that is drawn around its staves. */
 function cut() {
   const svg = $("stand-osmd").querySelector("svg"), zoom = plan.zoom;
-  pieces = svg ? systemsOf(score.bars).map((system) => ({ ...system, parts: [], top: Infinity, bottom: -Infinity })) : [];
+  pieces = svg ? systemsOf(score.bars).map((system) => ({ ...system, parts: [], staves: [], top: Infinity, bottom: -Infinity })) : [];
   if (!pieces.length) return;
   // The strip is drawn line by line: first the staves with their notes and chord names, then the brace and
   // the numbers of the bars. Such a number can be nearer to the line above than to its own.
@@ -106,6 +108,7 @@ function cut() {
     staves = staff;
     const piece = pieces[clamp(line, 0, pieces.length - 1)], box = el.getBBox();
     piece.parts.push(el);
+    if (staff) piece.staves.push({ el, y: el.querySelector("path").getBBox().y * zoom });       // the first of its five lines
     if (!box.width && !box.height) continue;
     piece.top = Math.min(piece.top, box.y * zoom);
     piece.bottom = Math.max(piece.bottom, (box.y + box.height) * zoom);
@@ -142,7 +145,8 @@ function setPages(width, height) {
   putAway();
   let title = height > 480 && pieces.length ? titleOf(width / plan.columns) : null;
   if (title && title.height + pieces[0].height > room.height) title = null;
-  pages = fitPages(pieces, { height: room.height, gap: 12 * zoom, spread: 110 * zoom, head: title ? title.height : 0 });
+  pages = fitPages(pieces, { height: room.height, gap: 12 * zoom, spread: 110 * zoom, head: title ? title.height : 0 },
+    Math.round(10 * zoom * dots()));
   if (!pages.length) return;                        // it couldn't be engraved, and the paper says so
   if (pages.length === 1) {                         // nothing to put next to it: then it goes in the middle
     plan = { ...plan, columns: 1 };
@@ -211,11 +215,18 @@ class Leaf {
       this.face.append(title.el);
     }
     this.systems = page ? page.systems.map(({ index, top, bottom }) => {
-      const { svg, height } = pieces[index], scale = (bottom - top) / height;
+      const { svg, height, y, staves } = pieces[index], scale = (bottom - top) / height;
       svg.setAttribute("width", plan.width * scale);
       svg.setAttribute("height", height * scale);
       svg.style.left = `${room.side + plan.width * (1 - scale) / 2}px`;
-      svg.style.top = `${room.top + top}px`;
+      // Each staff is moved by less than a dot to where its lines are sharp: the upper one with all the rest, then the lower one.
+      const size = plan.zoom * scale;
+      let above = room.top + top;
+      staves.forEach((staff, i) => {
+        const at = above + (staff.y - y) * scale, off = sharpen(at, size, dots()) - at;
+        if (i) staff.el.setAttribute("transform", `translate(0 ${off / size})`); else above += off;
+      });
+      svg.style.top = `${above}px`;
       this.face.append(svg);
       return svg;
     }) : [];
@@ -311,7 +322,7 @@ function show(view, duration) {
 
 function showNumber() {
   const numbers = shown.map((v) => v.page + 1).filter((n) => n <= pages.length).sort((a, b) => a - b);
-  $("stand-number").textContent = numbers.length ? `${numbers.join("–")} / ${pages.length}` : "";
+  $("stand-number").textContent = numbers.length ? `${numbers.join("–")} /\u00a0${pages.length}` : "";
   // Not "disabled": a swipe may still begin there.
   $("stand-back").setAttribute("aria-disabled", String(!numbers.length || (numbers[0] === 1 && !halfway())));
   $("stand-on").setAttribute("aria-disabled", String(!numbers.length || (numbers[numbers.length - 1] === pages.length && !halfway())));

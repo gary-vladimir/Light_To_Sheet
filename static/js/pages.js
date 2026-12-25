@@ -96,10 +96,14 @@ export function pagesOf(systems, { height, gap, spread = Infinity, head = 0 }) {
  * The same, but a little smaller (by 8 % at most) where that saves more pages
  * than it takes off the size: a fourth line that nearly fits should fit. A
  * system that is higher than a page is made to fit it as well.
+ *
+ * @param dots  how many dots of the screen the lines of a staff are apart. They
+ *              come closer by whole dots only, or some would look bolder than others.
  */
-export function fitPages(systems, room) {
+export function fitPages(systems, room, dots) {
   let best = null, size = 1;
-  for (let scale = 1; scale > 0.915; scale -= 0.01) {
+  for (let apart = dots; apart / dots >= 0.92; apart--) {
+    const scale = apart / dots;
     const smaller = systems.map((s) => ({ ...s, height: Math.floor(Math.min(s.height * scale, room.height)) }));
     const pages = pagesOf(smaller, { ...room, gap: room.gap * scale });
     if (best && pages.length >= best.length * (1 - (size - scale))) continue;
@@ -107,6 +111,12 @@ export function fitPages(systems, room) {
     size = scale;
   }
   return best;
+}
+
+/** The nearest height at which a horizontal line is sharp, because it fills whole dots of the screen. */
+export function sharpen(y, thickness, dots) {
+  const middle = (Math.max(1, Math.round(thickness * dots)) % 2) / 2;      // of a line of 1, 3, … dots: in the middle of one
+  return (Math.round(y * dots - middle) + middle) / dots;
 }
 
 /** The number of the page a bar is on. */

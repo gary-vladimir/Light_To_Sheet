@@ -122,7 +122,7 @@
   #stand-close { grid-row: 1; }
   #stand-smaller { grid-row: 3; }
   #stand-larger { grid-row: 4; }
-  .stand-number { grid-row: 5; font-size: 13px; }
+  .stand-number { grid-row: 5; font-size: 13px; line-height: 1.15; white-space: normal; }        /* "11–12 / 27" takes two lines */
   #stand-dark { grid-row: 6; }
   #stand-play { grid-row: 8; }
 }

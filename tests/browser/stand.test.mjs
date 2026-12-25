@@ -26,7 +26,7 @@ const close = async () => {
 };
 /** The numbers at the foot: "3–4 / 9" is { from: 3, to: 4, of: 9 }. */
 const number = () => page.eval(() => {
-  const [, from, to, of] = /^(\d+)(?:–(\d+))? \/ (\d+)$/.exec(document.querySelector("#stand-number").textContent);
+  const [, from, to, of] = /^(\d+)(?:–(\d+))? \/\s(\d+)$/.exec(document.querySelector("#stand-number").textContent);
   return { from: +from, to: +(to || from), of: +of };
 });
 const turned = async (from) => {
@@ -103,11 +103,11 @@ test("two fingers change the size of the notes, and it stays", async () => {
   await pinch("touchStart", 240);
   for (let apart = 230; apart >= 120; apart -= 10) await pinch("touchMove", apart);
   await pinch("touchEnd");
-  await page.waitFor((of) => +document.querySelector("#stand-number").textContent.split(" / ")[1] < of, { args: [of] });
+  await page.waitFor((of) => +document.querySelector("#stand-number").textContent.split("/")[1] < of, { args: [of] });
   const kept = await page.eval(() => JSON.parse(localStorage.getItem("video2notes.stand.size")));
   assert.ok(kept < 8);
   for (let i = kept; i < 8; i++) await page.key("+");
-  await page.waitFor((of) => document.querySelector("#stand-number").textContent.endsWith(` / ${of}`), { args: [of] });
+  await page.waitFor((of) => +document.querySelector("#stand-number").textContent.split("/")[1] === of, { args: [of] });
   await close();
 });
 
