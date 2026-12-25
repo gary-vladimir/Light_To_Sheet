@@ -28,7 +28,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import FORMAT_VERSION, MAX_DURATION_SECONDS
+from . import FORMAT_VERSION, MAX_DURATION_SECONDS, one_line
 from .corrections import FIRST_ADDED, Edits
 from .errors import TranscriptionError, VideoError
 from .hands import Track, assign_hands
@@ -525,6 +525,7 @@ def transcribe(
 ) -> Transcription:
     """Video file in, complete transcription out."""
     settings = settings or Settings()
+    title = one_line(title) or "Untitled"
     decoded = decode_video(path, trim_start, trim_end, progress, alignment)
 
     progress("music", 0.0, "Finding the beat and the key")
@@ -623,7 +624,7 @@ def reinterpret(document: dict, settings: Settings | None = None, title: str | N
         settings = Settings.from_dict(document.get("settings"))
     if edits is None:
         edits = Edits.from_dict(document.get("edits"), document)
-    title = title or document.get("title") or "Untitled"
+    title = one_line(title or document.get("title") or "") or "Untitled"
     music = interpret(raw, settings, title, edits)
 
     updated = dict(document)

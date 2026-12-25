@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import tracemalloc
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from itertools import islice
@@ -625,6 +626,22 @@ def test_settings_that_make_no_sense_are_refused(client, settings):         # no
     answer = _change(client, job_id, settings=settings)
     assert answer.status_code == 400 and answer.get_json()["error_type"] == "validation"
     assert _open(client, job_id) == before
+
+
+def test_whatever_the_title_the_score_can_be_opened(client, tmp_path):      # noqa: F811
+    job_id = _saved_song()
+
+    def printed() -> str:
+        return ET.fromstring(client.get(f"/api/jobs/{job_id}/files/sheet.musicxml").get_data()).find("work/work-title").text
+
+    song = _change(client, job_id, title="\x07Für\x01\u2028\ud800Elise & <Co> \U0001f3b9\n").get_json()
+    assert song["title"] == song["transcription"]["title"] == printed() == "Für Elise & <Co> \U0001f3b9"
+    assert _change(client, job_id, title="\x00\n").status_code == 400        # nothing is left of it
+
+    # One that was stored like this before is put right when it is worked on.
+    [stored] = tmp_path.rglob("transcription.json")
+    stored.write_text(json.dumps({**json.loads(stored.read_text()), "version": 6, "title": "Moon\x0blight"}))
+    assert _open(client, job_id)["title"] == printed() == "Moon light"
 
 
 @pytest.mark.parametrize("announced", [True, False])

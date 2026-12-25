@@ -31,7 +31,7 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory,
 from werkzeug.security import safe_join
 from werkzeug.wsgi import get_input_stream
 
-from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, storage
+from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
 from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
@@ -958,7 +958,7 @@ def _update(user, job_id: str, body: dict):
 
     title = body.get("title")
     if title is not None:
-        title = str(title).strip()
+        title = one_line(str(title))
         if not title:
             raise ValueError("The title can't be empty.")
         if len(title) > MAX_TITLE_LEN:
