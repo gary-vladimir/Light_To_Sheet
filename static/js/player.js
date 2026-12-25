@@ -2,7 +2,7 @@
 // piano, so the transcription can be heard, not just seen. For practising it
 // can repeat a passage, tick on the detected beats and wait at a moment.
 
-import { Piano } from "./piano.js";
+import { Piano, prepare } from "./piano.js";
 
 const LOOKAHEAD = 0.18;        // seconds of music scheduled ahead of the clock
 const JUST_NOW = 0.05;         // a chord is never struck all at once: starting here, this much before counts in
@@ -42,6 +42,7 @@ export class Player extends EventTarget {
     this._time = start;
     this.loop = null;
     this.holdAt = null;
+    if (notes.length) prepare();   // so that the piano is ready when play is pressed
     this._emit("seek");
   }
 
