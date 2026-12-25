@@ -78,6 +78,25 @@ test("a request is not repeated once our server has spoken, whatever it says", a
   }
 });
 
+test("our server may say that something isn't there just now: it is asked again, but not for ever", async () => {
+  for (const asleep of [true, false]) {
+    const { server, told } = make(async () => true);
+    if (!asleep) server.answered();
+    const answers = [json(503), json(503), json(200)];
+    let sent = 0;
+    const got = watch(server.patiently(async () => answers[sent++]));
+    await pass(3000);
+    assert.equal(got.value.status, 200);
+    assert.equal(sent, 3);
+
+    const refused = watch(server.patiently(async () => { sent++; return json(503, { error: "Not now" }); }));
+    await pass(3000);
+    assert.deepEqual(await refused.value.json(), { error: "Not now" });
+    assert.equal(sent, 6);
+    assert.deepEqual(told, ["awake"], "which is no reason to say that the server isn't there");
+  }
+});
+
 test("as soon as anyone gets through, everyone tries again at once", async () => {
   let there = false;
   const { server } = make(async () => there);

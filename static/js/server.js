@@ -92,7 +92,8 @@ export class Server {
   /**
    * Send a request that only reads something: send() is called until our server
    * answers, for as long as it isn't there. One that is known to be awake gets
-   * three chances, and the last answer, or failure, is passed on.
+   * three chances, and the last answer, or failure, is passed on. A 503 doesn't
+   * count as an answer, whoever says it: something isn't there at the moment.
    */
   patiently(send, signal) {
     return this._hold(async () => {
@@ -106,7 +107,7 @@ export class Server {
           if (!(err instanceof TypeError)) throw err;        // not the connection: called off, or no sign-in
           failure = err;
         }
-        if (answer && !notOurs(answer)) { this.answered(); return answer; }
+        if (answer && answer.status !== 503 && !notOurs(answer)) { this.answered(); return answer; }
         if (awake && !--left) {
           if (failure) throw failure;
           return answer;
