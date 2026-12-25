@@ -142,6 +142,96 @@ describe("on a desk", () => {
     assert.deepEqual(await now(), [false, "false"], "but it presses the button one has gone to with Tab");
   });
 
+  test("whoever has set the volume or the speed with the mouse has the keys for the song again", async () => {
+    const now = () => page.eval(() => {
+      const { player } = window.video2notes, value = (id) => document.getElementById(id).value;
+      return { playing: player.playing, looping: Boolean(player.loop), time: player.time, volume: value("volume"), speed: value("speed") };
+    });
+    const { x, y, w, h } = await page.box("#volume");
+    const moved = () => page.drag({ x: x + w * 0.8, y: y + h / 2 }, { x: x + w * 0.5, y: y + h / 2 });
+    const chosen = async () => { await page.click("#speed"); await page.key("Escape"); };         // the list itself is the system's
+    for (const use of [moved, chosen]) {
+      await use();
+      await page.key("l");
+      await page.key(" ");
+      const { playing, looping } = await now();
+      assert.deepEqual([playing, looping], [true, true], use.name);
+      await page.key(" ");
+      await page.key("l");
+      const before = await now();
+      await page.key("ArrowRight");
+      assert.deepEqual(await now(), { ...before, time: before.time + 2 }, use.name);
+      await page.key("Home");
+    }
+    // Reached with Tab, the slider has the arrows.
+    await page.eval(() => document.activeElement.blur());
+    await page.eval(() => document.querySelector("#hand-R").focus());
+    await page.key("Tab");
+    const before = await now();
+    await page.key("ArrowLeft");
+    const after = await now();
+    assert.equal(after.time, before.time);
+    assert.ok(Number(after.volume) < Number(before.volume));
+  });
+
+  test("Escape closes what lies on top, and a menu goes with its song", async () => {
+    const open = () => page.eval(() => [["adding", document.querySelector("#add-notes").getAttribute("aria-pressed") === "true"],
+      ["menu", document.querySelector("#song-panel").classList.contains("open")]].filter(([, on]) => on).map(([name]) => name).join(" and "));
+    const menu = async () => { await page.eval(() => document.querySelector("#song-more").focus()); await page.key("Enter"); };
+    await page.key("n");
+    await menu();
+    assert.equal(await open(), "adding and menu");
+    await page.key("Escape");
+    assert.equal(await open(), "adding");
+    const title = () => page.eval(() => document.querySelector("#song-title").textContent), before = await title();
+    await page.click("#song-title");
+    await page.type("Another ");
+    assert.notEqual(await title(), before);
+    await page.key("Escape");
+    assert.deepEqual([await title(), await open()], [before, "adding"], "it only calls off the new title");
+    await page.key("Escape");
+    assert.equal(await open(), "");
+    await menu();
+    await page.key("Tab", { shift: true });
+    assert.equal(await open(), "", "gone with the focus, backwards too");
+    await menu();
+    await page.eval(() => document.querySelector("#new-video").click());
+    await page.waitFor(() => document.querySelector("#app").dataset.scene === "idle");
+    assert.equal(await open(), "");
+    await openSong(page, BASE_URL, SONG_ID);
+  });
+
+  test("a loop stays with its music when its bars get other numbers", async () => {
+    const loop = () => page.eval(() => ({ span: window.video2notes.player.loop, bars: ["#loop-from", "#loop-to"].map((id) => Number(document.querySelector(id).value)) }));
+    const changed = () => page.waitFor(() => !document.querySelector(".busy") && document.querySelector("#paper-status").hidden, { timeout: 40000 });
+    await jump(0.4);
+    await page.key("l");
+    const before = await loop(), [from, to] = before.bars, bar = (before.span[1] - before.span[0]) / (to - from + 1);
+    await page.click("#notation-more");
+    await page.click('[data-tempo="2"]');
+    await changed();
+    const faster = await loop();
+    assert.notDeepEqual(faster.bars, before.bars);
+    for (const end of [0, 1]) assert.ok(Math.abs(faster.span[end] - before.span[end]) < bar / 2, `${before.span} -> ${faster.span}`);
+    await page.click("#reset-notation");
+    await changed();
+    assert.deepEqual(await loop(), before);
+    assert.equal(await page.eval(() => document.activeElement.id), "notation-more", "the button that had the focus is gone");
+    await page.click("#notation-more");
+    await page.key("l");
+  });
+
+  test("whatever can take the focus has a name, and the heading is called what the song is called", async () => {
+    await page.cdp("Accessibility.enable");
+    const { nodes } = await page.cdp("Accessibility.getFullAXTree");
+    const told = nodes.filter((node) => !node.ignored).map((node) => ({
+      role: node.role.value, name: (node.name?.value ?? "").trim(), focusable: Boolean(node.properties?.find((p) => p.name === "focusable")?.value.value),
+    }));
+    assert.deepEqual(told.filter((node) => node.focusable && !node.name), []);
+    assert.deepEqual(told.filter((node) => node.role === "heading").map((node) => node.name), [await page.eval(() => window.video2notes.state.job.title)]);
+    await page.cdp("Accessibility.disable");
+  });
+
   test("only who comes by keyboard sees a frame around the notes", async () => {
     const framed = (id) => page.eval((id) => {
       const el = document.querySelector(id);
