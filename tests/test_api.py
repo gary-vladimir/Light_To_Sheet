@@ -321,6 +321,7 @@ def signed_in(client, monkeypatch):
 
     monkeypatch.setattr(web, "AUTH_ENABLED", True)
     monkeypatch.setattr(web, "DEBUG", False)
+    monkeypatch.setattr(web, "page", web.Page(web.page_settings(auth=True)))
     monkeypatch.setattr(web.signin, "check", verify)
     monkeypatch.setattr(web, "_last_request", {})
     return client

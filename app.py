@@ -6,7 +6,7 @@ music, MIDI and a playable piano roll back. This module is the thin HTTP
 layer; all the work happens in ``src.pipeline``.
 
 Run locally:  DEBUG=1 python app.py        (no sign-in required)
-Production:   gunicorn app:app             (Firebase sign-in, see DEPLOYMENT.md)
+Production:   sh start.sh                  (gunicorn, Firebase sign-in; see DEPLOYMENT.md)
 """
 
 from __future__ import annotations
