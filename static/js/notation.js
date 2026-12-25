@@ -2,7 +2,7 @@
 // the split between the hands. Every change goes to the server, which works
 // the music out again, and the score comes back engraved anew.
 
-import { $, midiName } from "./util.js";
+import { $, inForce, midiName } from "./util.js";
 import { explain } from "./scenes.js";
 import { currentDoc, on, showSong, update } from "./studio.js";
 
@@ -40,6 +40,7 @@ on("song", (doc) => {
   const changed = settings.bpm || settings.time_signature || settings.downbeat_shift || settings.key_fifths != null
     || settings.transpose || settings.split_point;
   $("reset-notation").hidden = !changed;
+  $("in-force").textContent = inForce(music);
   showAlternatives(doc);
 });
 
@@ -51,6 +52,9 @@ function showAlternatives(doc) {
   options.textContent = "";
   const open = !settings.bpm && !settings.time_signature;
   const alternatives = (open && music.alternatives) || [];
+  const other = (differs) => alternatives.every(differs);
+  $("maybe-what").textContent = other((alt) => alt.time_signature === music.time_signature_name) ? "The tempo"
+    : other((alt) => Math.abs(alt.bpm / music.bpm - 1) < 0.06) ? "The time signature" : "How to read the bars";
   for (const alt of alternatives) {
     const button = document.createElement("button");
     button.type = "button";
@@ -80,10 +84,6 @@ export async function applySettings(patch, reset = false) {
 }
 
 $("notation").addEventListener("submit", (e) => e.preventDefault());
-$("notation-more").addEventListener("click", () => {
-  const open = $("notation").classList.toggle("open");
-  $("notation-more").setAttribute("aria-expanded", String(open));
-});
 $("set-bpm").addEventListener("change", () => {
   const bpm = Number($("set-bpm").value);
   if (bpm >= 20 && bpm <= 400) applySettings({ bpm });

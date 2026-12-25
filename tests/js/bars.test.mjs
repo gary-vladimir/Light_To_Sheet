@@ -1,0 +1,32 @@
+// Where bars begin and end in seconds, when the notes on the bar lines are struck early.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { barAt, barSpan, barStarts, countBars } from "../../static/js/bars.js";
+
+const note = (id, start, end = start + 0.4) => ({ id, midi: 60 + id, start, end, hand: "R" });
+/** Three bars of two seconds. noteheads: [note, bar, staff, tick, midi, tied]. */
+const song = {
+  notes: [note(0, 0.99), note(1, 1.03), note(2, 2), note(3, 2.94, 5.5), note(4, 2.98), note(5, 5.02), note(6, 6.9, 7.4)],
+  music: {
+    measure_times: [1, 3, 5, 7],
+    noteheads: [[0, 0, 1, 0, 60, 0], [1, 0, 2, 0, 61, 0], [2, 0, 1, 24, 62, 0], [3, 1, 2, 0, 63, 0], [4, 1, 1, 0, 64, 0],
+      [3, 2, 2, 0, 63, 1], [5, 2, 1, 0, 65, 0], [6, 2, 1, 46, 66, 0]],
+  },
+};
+const heard = ([from, to]) => song.notes.filter((n) => n.start >= from && n.start < to).map((n) => n.id);
+
+test("a bar begins with its first note, also when that comes before the line", () => {
+  assert.equal(countBars(song), 3);
+  assert.deepEqual(barStarts(song), [0.99, 2.94, 5, 7]);           // not at 2.94 again, where only a tie arrives
+});
+
+test("repeating bars plays all of their notes and none of the next bar", () => {
+  assert.deepEqual(heard(barSpan(song, 1, 1, 7.8)), [0, 1, 2]);
+  assert.deepEqual(heard(barSpan(song, 2, 2, 7.8)), [3, 4]);
+  assert.deepEqual(heard(barSpan(song, 1, 2, 7.8)), [0, 1, 2, 3, 4]);
+  assert.deepEqual(barSpan(song, 3, 3, 7.8), [5, 7.8]);            // to the end, until the last note has faded
+});
+
+test("a time belongs to the bar that has been struck up", () => {
+  assert.deepEqual([0, 0.99, 2.9, 2.94, 3, 4.98, 5, 7.5].map((t) => barAt(barStarts(song), t)), [0, 0, 0, 1, 1, 1, 2, 2]);
+});

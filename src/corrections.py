@@ -52,7 +52,9 @@ class Edits:
             return cls()
 
         def part(name: str, kind: type):
-            value = data.get(name) or kind()
+            value = data.get(name)
+            if value is None:
+                return kind()
             if not isinstance(value, kind):
                 raise ValueError("The corrections couldn't be read. Reload the page and try again.")
             return value
@@ -100,6 +102,13 @@ class Edits:
             "kept": sorted(self.kept),
         }
 
+    def moments(self, detected: list[Note]) -> tuple[np.ndarray, np.ndarray]:
+        """When each note begins, before and after it was put right, and whether it was."""
+        touched = {*self.deleted, *self.changed, *self.hands}
+        starts = [n.start for n in detected]
+        new = [n.start for n in self.added] + [change["start"] for change in self.changed.values() if "start" in change]
+        return np.array(starts + new), np.array([i in touched for i in range(len(starts))] + [True] * len(new))
+
     def correct(self, detected: list[Note]) -> list[Note]:
         """The detected notes, numbered: without those that were removed, and the others put right.
 
@@ -113,10 +122,13 @@ class Edits:
                 continue
             note = replace(n, id=i, unsure=n.unsure and i not in looked_at, **self.changed.get(i, {}))
             if i in self.changed and n.ring > 0:
-                # It is the pedal that lets a string ring on, and that came up
-                # when it came up, wherever the finger was. (Where the note was
-                # moved to before it had begun, there is no telling.)
-                note.ring = max(n.end + n.ring - note.end, 0.0) if note.end > n.start else 0.0
+                # A note that somebody made shorter is over where they let it
+                # end. (To move one rounds its length by a millisecond, no more.)
+                shorter = note.end < n.end and note.duration < n.duration - 0.002
+                # Otherwise it is the pedal that lets the string ring on, and that
+                # came up when it came up, wherever the finger was. (For a note
+                # moved to before all this there is no telling.)
+                note.ring = 0.0 if shorter or note.end <= n.start else max(n.end + n.ring - note.end, 0.0)
             out.append(note)
         return out
 

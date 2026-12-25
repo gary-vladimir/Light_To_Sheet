@@ -51,3 +51,23 @@ export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 export const reducedMotion = () =>
   window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// Small choices, kept on this device. Where nothing can be kept (a private
+// window, storage switched off) they last as long as the page.
+const kept = new Map();
+export function recall(name, usual) {
+  try {
+    const text = localStorage.getItem(`video2notes.${name}`);
+    if (text !== null) return JSON.parse(text);
+  } catch { /* unreadable: as if nothing was kept */ }
+  return kept.has(name) ? kept.get(name) : usual;
+}
+export function remember(name, value) {
+  kept.set(name, value);
+  try { localStorage.setItem(`video2notes.${name}`, JSON.stringify(value)); } catch { /* see above */ }
+}
+
+/** What a score is written in, in a few words: "3/4, 100 BPM, A major". */
+export function inForce(music) {
+  return [music.time_signature_name, `${Math.round(music.bpm)} BPM`, music.key && music.key.name].filter(Boolean).join(", ");
+}

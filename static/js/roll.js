@@ -8,11 +8,11 @@
 
 import { clamp, isBlack, midiName } from "./util.js";
 
-const HAND_COLOR = { L: "#3da7ff", R: "#ff8a3d" };
-const HAND_DARK = { L: "#2a78bd", R: "#c9682a" };
+export const HAND_COLOR = { L: "#3da7ff", R: "#ff8a3d" };
+export const HAND_DARK = { L: "#2a78bd", R: "#c9682a" };       // on black keys
 const STANDARD_OFFSET = { 1: -0.08, 3: 0.08, 6: -0.14, 8: 0, 10: 0.14 };
 
-function whiteIndex(midi) {
+export function whiteIndex(midi) {
   // number of white keys below this pitch
   const octave = Math.floor(midi / 12), pc = ((midi % 12) + 12) % 12;
   return octave * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][pc] + (isBlack(midi) ? 0 : 0);
@@ -38,8 +38,11 @@ export class RollView {
     this.image = null;
     this.imageMeta = null;
     this.transpose = 0;
+    this.whole = [21, 108];            // first and last key of the keyboard
+    this.shown = null;                 // the part of it that is shown (see showKeys)
     this.low = 21;
     this.high = 108;
+    this.keysHeight = 0;               // height of the keys in CSS pixels; 0 leaves it to the roll
     this.measured = new Map();         // black key midi -> position in white units (as in the video)
     this.videoLow = 21;
     this.blackWidth = 0.58;
@@ -80,12 +83,8 @@ export class RollView {
     // Show the video's keyboard, widened if transposing pushed notes past it.
     let low = this.videoLow + this.transpose, high = videoHigh + this.transpose;
     for (const n of this.notes) { low = Math.min(low, n.midi); high = Math.max(high, n.midi); }
-    if (isBlack(low)) low--;
-    if (isBlack(high)) high++;
-    this.low = low;
-    this.high = high;
-    this.whites = whiteIndex(high) - whiteIndex(low) + 1;
-    this.draw();
+    this.whole = [isBlack(low) ? low - 1 : low, isBlack(high) ? high + 1 : high];
+    this.showKeys(this.shown);
   }
 
   // ---- for other features ---------------------------------------------
@@ -96,7 +95,7 @@ export class RollView {
    */
   geometry() {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    const keysH = clamp(h * 0.17, 54, 128), laneH = h - keysH;
+    const keysH = this._keysH(h), laneH = h - keysH;
     const time = this.player.time, pps = laneH / this.window;
     return {
       w, h, laneH, keysH, time, pps,
@@ -106,6 +105,14 @@ export class RollView {
       keyX: (midi) => this._keyX(midi, w),                // [left, width] of the key itself
       midiAt: (x, y = 0) => this._midiAt(x, y, w, laneH, keysH),
     };
+  }
+
+  /** Show only the keys from low to high (two white keys, as MIDI numbers), which makes them larger; null shows them all. */
+  showKeys(range) {
+    this.shown = range;
+    [this.low, this.high] = range || this.whole;
+    this.whites = whiteIndex(this.high) - whiteIndex(this.low) + 1;
+    this.draw();
   }
 
   /** The key a point belongs to. In the lanes black keys are as wide as their blocks. */
@@ -122,7 +129,8 @@ export class RollView {
 
   /**
    * Draw something of your own with every frame: layer.draw(ctx, geometry, roll)
-   * comes after the notes and before the keys. Returns a function that removes it.
+   * comes after the notes and before the keys, layer.drawKeys(…) on top of the
+   * keys; each is optional. Returns a function that removes the layer.
    */
   addLayer(layer) {
     this.layers.push(layer);
@@ -134,8 +142,10 @@ export class RollView {
    * Handle the pointer before the roll does. tool.down(point, event) is asked
    * on every press (the tool added last first); to take the gesture it returns
    * { move(point, event), up(point, event), cancel() }, each optional, and the
-   * roll neither scrubs nor picks. tool.hover(point, event) may return a CSS
-   * cursor. Points are { x, y } on the canvas. Returns a function that removes it.
+   * roll neither scrubs nor picks. A second finger is only offered to a tool
+   * with severalFingers: true, as a gesture of its own. tool.hover(point, event)
+   * may return a CSS cursor. Points are { x, y } on the canvas. Returns a
+   * function that removes it.
    */
   addTool(tool) {
     this.tools.unshift(tool);
@@ -150,7 +160,7 @@ export class RollView {
   /** The note drawn at a point of the canvas (CSS pixels), or null. */
   noteAt(x, y) {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    const laneH = h - clamp(h * 0.17, 54, 128);
+    const laneH = h - this._keysH(h);
     if (y > laneH) return null;
     const t = this.player.time, pps = laneH / this.window;
     const yOf = (time) => laneH - (time - t) * pps;
@@ -178,6 +188,9 @@ export class RollView {
   }
 
   // ---- geometry -------------------------------------------------------
+  /** The height of the keys on a canvas this high. */
+  _keysH(h) { return this.keysHeight || clamp(h * 0.17, 54, 128); }
+
   _keyX(midi, width) {
     // left edge and width (px) of the key itself
     const ww = width / this.whites;
@@ -209,7 +222,7 @@ export class RollView {
     const ctx = this.ctx;
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     if (!w || !h) return;
-    const keysH = clamp(h * 0.17, 54, 128);
+    const keysH = this._keysH(h);
     const laneH = h - keysH;
     const t = this.player.time;
     const pps = laneH / this.window;
@@ -266,9 +279,10 @@ export class RollView {
       const [x, bw] = this._blockX(n.midi, w);
       const yBottom = yOf(n.start), yTop = yOf(n.end);
       const height = Math.max(yBottom - yTop - 1, 2);
-      const on = this.player.hands[n.hand];
-      const live = n.start <= t && n.end > t;
-      if (live && on) sounding.set(n.midi, n.hand);
+      const mine = this.player.mine[n.hand];           // played by the person: it sounds when its key goes down
+      const on = this.player.hands[n.hand] || mine;
+      const live = n.start <= t && n.end > t && (!mine || this.keyColors.has(n.midi));
+      if (live && on && !mine) sounding.set(n.midi, n.hand);
       ctx.globalAlpha = on ? 1 : 0.22;
       const r = Math.min(4, bw / 3, height / 2);
       ctx.beginPath();
@@ -314,14 +328,7 @@ export class RollView {
         ctx.stroke();
       }
     }
-    if (this.layers.length) {
-      const geometry = this.geometry();
-      for (const layer of this.layers) {
-        ctx.save();
-        layer.draw(ctx, geometry, this);
-        ctx.restore();
-      }
-    }
+    this._drawLayers("draw");
     ctx.restore();
     ctx.globalAlpha = 1;
 
@@ -354,6 +361,18 @@ export class RollView {
       ctx.fillStyle = this.keyColors.get(m) || (hand ? HAND_DARK[hand] : "#15151a");
       ctx.fillRect(x, laneH + 1, kw, keysH * 0.62);
     }
+    this._drawLayers("drawKeys");
+  }
+
+  _drawLayers(step) {
+    const layers = this.layers.filter((layer) => layer[step]);
+    if (!layers.length) return;
+    const geometry = this.geometry();
+    for (const layer of layers) {
+      this.ctx.save();
+      layer[step](this.ctx, geometry, this);
+      this.ctx.restore();
+    }
   }
 
   // ---- scrubbing and picking ------------------------------------------
@@ -361,20 +380,24 @@ export class RollView {
     const c = this.canvas;
     let dragging = false, moved = false, wasPlaying = false;
     let downX = 0, downY = 0, lastY = 0, downAt = 0;
-    let grip = null;                             // the gesture, when a tool has taken it
-    const pps = () => (c.clientHeight - clamp(c.clientHeight * 0.17, 54, 128)) / this.window;
+    let finger = 0;                              // the one that scrubs
+    const grips = new Map();                     // finger -> its gesture, when a tool has taken it
+    const pps = () => (c.clientHeight - this._keysH(c.clientHeight)) / this.window;
     const pointOf = (e) => {
       const box = c.getBoundingClientRect();
       return { x: e.clientX - box.left, y: e.clientY - box.top };
     };
 
     c.addEventListener("pointerdown", (e) => {
-      if (grip || dragging) return;              // a second finger
+      if (dragging) return;                      // a second finger
       for (const tool of this.tools) {
-        grip = (tool.down && tool.down(pointOf(e), e)) || null;
-        if (grip) { c.setPointerCapture(e.pointerId); return; }
+        if (!tool.down || (grips.size && !tool.severalFingers)) continue;
+        const grip = tool.down(pointOf(e), e);
+        if (grip) { grips.set(e.pointerId, grip); c.setPointerCapture(e.pointerId); return; }
       }
+      if (grips.size) return;
       dragging = true;
+      finger = e.pointerId;
       moved = false;
       downX = e.clientX; downY = lastY = e.clientY;
       downAt = performance.now();
@@ -383,6 +406,7 @@ export class RollView {
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener("pointermove", (e) => {
+      const grip = grips.get(e.pointerId);
       if (grip) { if (grip.move) grip.move(pointOf(e), e); return; }
       if (!dragging) {
         if (e.pointerType === "mouse") {
@@ -394,6 +418,7 @@ export class RollView {
         }
         return;
       }
+      if (e.pointerId !== finger) return;
       // A few pixels of wobble is still a click, not a scrub.
       if (!moved && Math.hypot(e.clientX - downX, e.clientY - downY) < 5) return;
       if (!moved) { moved = true; this.onPick(null, null); this.onHover(null, e); }
@@ -401,13 +426,13 @@ export class RollView {
       lastY = e.clientY;
     });
     const release = (e) => {
+      const grip = grips.get(e.pointerId);
       if (grip) {
-        const taken = grip;
-        grip = null;
-        if (e.type === "pointerup") { if (taken.up) taken.up(pointOf(e), e); } else if (taken.cancel) taken.cancel();
+        grips.delete(e.pointerId);
+        if (e.type === "pointerup") { if (grip.up) grip.up(pointOf(e), e); } else if (grip.cancel) grip.cancel();
         return;
       }
-      if (!dragging) return;
+      if (!dragging || e.pointerId !== finger) return;
       dragging = false;
       if (!moved && e.type === "pointerup" && performance.now() - downAt < 700) {
         const point = pointOf(e);
@@ -435,6 +460,7 @@ export class Overview {
     this.ctx = canvas.getContext("2d");
     this.player = player;
     this.bins = null;
+    this.lane = null;                  // a strip along the bottom for another feature: { height, draw(ctx, { w, y, h, xOf }) }
     new ResizeObserver(() => this.resize()).observe(canvas);
 
     let dragging = false;
@@ -477,9 +503,9 @@ export class Overview {
 
   draw() {
     const ctx = this.ctx;
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    if (!w || !h) return;
-    ctx.clearRect(0, 0, w, h);
+    const w = this.canvas.clientWidth, full = this.canvas.clientHeight, h = full - (this.lane ? this.lane.height : 0);
+    if (!w || !full) return;
+    ctx.clearRect(0, 0, w, full);
     if (!this.player.duration) return;
     if (!this.bins) this.bins = this._count(w);
     const { L, R, n, max } = this.bins;
@@ -510,7 +536,11 @@ export class Overview {
       ctx.fillRect(Math.round(a), 0, Math.max(b - a, 1), 1);
       ctx.fillRect(Math.round(a), h - 1, Math.max(b - a, 1), 1);
     }
+    if (this.lane) {
+      const { start, duration } = this.player;
+      this.lane.draw(ctx, { w, y: h, h: this.lane.height, xOf: (t) => clamp((t - start) / duration, 0, 1) * w });
+    }
     ctx.fillStyle = "#f4f4f8";
-    ctx.fillRect(Math.round(clamp(f, 0, 1) * (w - 2)), 0, 2, h);
+    ctx.fillRect(Math.round(clamp(f, 0, 1) * (w - 2)), 0, 2, full);
   }
 }

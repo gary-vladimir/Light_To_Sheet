@@ -1,0 +1,30 @@
+// Bars and seconds. The score says when every bar line passes; the notes that
+// stand on it are struck when the hand gets there, mostly a few hundredths of a
+// second before. Whoever starts or stops at a bar has to mind the difference:
+// by the bar lines alone, the first notes would belong to the bar before.
+
+/** How many bars the score has. (measure_times also says when the last one ends.) */
+export const countBars = (doc) => Math.max(0, ((doc && doc.music.measure_times) || []).length - 1);
+
+/** When each bar is struck up, in seconds: at its line, or when the first note standing on it was played. */
+export function barStarts(doc) {
+  const { measure_times, noteheads } = doc.music;
+  const starts = [...(measure_times || [])], struck = new Map(doc.notes.map((note) => [note.id, note.start]));
+  for (const [id, bar, , tick, , tied] of noteheads || []) {
+    if (tick === 0 && !tied && struck.get(id) < starts[bar]) starts[bar] = struck.get(id);
+  }
+  return starts;
+}
+
+/** From when to when to play for just the bars from … to (counted from 1); end is when the song is over. */
+export function barSpan(doc, from, to, end) {
+  const starts = barStarts(doc);
+  return [starts[from - 1], to < countBars(doc) ? starts[to] : end];
+}
+
+/** The bar (counted from 0) being played at a time, given what barStarts says. */
+export function barAt(starts, time) {
+  let bar = 0;
+  while (bar + 2 < starts.length && starts[bar + 1] <= time + 0.01) bar++;
+  return bar;
+}
