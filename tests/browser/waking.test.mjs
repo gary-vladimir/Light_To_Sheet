@@ -103,13 +103,29 @@ test("errors of the platform don't reach anybody", async () => {
   gate.fail(503, 3, { of: (path) => path.startsWith("/api/") });
   await page.goto(gate.url);
   await page.waitFor(() => document.querySelector("#library-list li"));
-  // Nor does one in the middle of an upload: the piece is sent again.
-  gate.fail(503, 1, { of: (path) => path.startsWith("/api/uploads/") });
-  await page.click("#try-sample");
-  await page.waitFor(() => document.querySelector("#steps li[data-state=done]"));
-  assert.equal(gate.took("PUT /api/uploads/").length, 2);
-  await page.click("#cancel");
+  // Nor does one in the middle of an upload, whoever says it: the piece is sent again.
+  for (const says of [null, { error_type: "unavailable", error: "Not just now." }]) {
+    gate.forget();
+    gate.fail(503, 1, { of: (path) => path.includes("?offset="), says });
+    await page.click("#try-sample");
+    await page.waitFor(() => document.querySelector("#steps li[data-state=done]"));
+    assert.equal(gate.took("PUT /api/uploads/").length, 2);
+    await page.click("#cancel");
+  }
   assert.equal(await page.eval(() => document.querySelector("#start-error").hidden), true);
+});
+
+test("a server that can't get everything ready is no news for anybody", async () => {
+  gate.fail(503, Infinity, { of: (path) => path === "/api/ready", says: { ready: false, missing: ["connection to the library"] } });
+  await page.goto(gate.url);
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  await gate.took.soon("/api/ready");
+  await page.sleep(2500);                                // long enough to say something, or to ask again
+  assert.equal(gate.took("/api/ready").length, 1);
+  await quiet();
+  assert.equal(await page.eval(() => document.querySelector("#start-error").hidden), true);
+  await page.click(".song-open");
+  await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
 });
 
 test("without a connection there is a kind line, and everything goes on when it is back", async () => {

@@ -3,7 +3,7 @@
 The cloud backend runs against small in-memory stand-ins for Firestore and
 Cloud Storage. They copy the two behaviours that are easy to trip over: a dot
 in an ``update()`` key is a path separator, and reading a blob that does not
-exist raises.
+exist raises. And they insist on being told how long to try whatever is read.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ class _Document:
     def collection(self, name: str) -> "_Collection":
         return _Collection(self._table.setdefault(("sub", self.id, name), {}))
 
-    def get(self):
+    def get(self, *, timeout, retry):
         return _Snapshot(self.id, self._table.get(self.id))
 
     def set(self, data: dict):
@@ -63,7 +63,7 @@ class _Query:
     def limit(self, n: int) -> "_Query":
         return _Query(self._table, self._field, self._descending, n)
 
-    def stream(self):
+    def stream(self, *, timeout, retry):
         docs = [(k, v) for k, v in self._table.items() if isinstance(k, str)]
         docs.sort(key=lambda kv: kv[1][self._field], reverse=self._descending)
         return [_Snapshot(k, v) for k, v in docs[:self._limit]]
@@ -95,10 +95,10 @@ class _Blob:
     def upload_from_string(self, data, content_type=None):
         self._objects[self._path] = (bytes(data), content_type)
 
-    def download_as_bytes(self):
+    def download_as_bytes(self, *, timeout, retry):
         return self._objects[self._path][0]            # KeyError stands in for NotFound
 
-    def exists(self):
+    def exists(self, *, timeout, retry):
         return self._path in self._objects
 
     def delete(self):

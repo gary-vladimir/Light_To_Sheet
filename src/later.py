@@ -78,10 +78,11 @@ class WarmUp:
         with self._starting:
             if not any(thread.is_alive() for thread in self._threads):
                 # Not daemons: a program that ends while it is loading a library may crash.
-                self._threads = [threading.Thread(target=self._run, args=(steps,), name="warm-up")
-                                 for steps in self._to_do if steps]
-                for thread in self._threads:
+                threads = [threading.Thread(target=self._run, args=(steps,), name="warm-up")
+                           for steps in self._to_do if steps]
+                for thread in threads:
                     thread.start()
+                self._threads = threads         # not before: nobody can wait for a thread that isn't running yet
 
     def wait(self, seconds: float) -> list[str]:
         """Wait until it is over, but not longer than this. Returns what is not done by then."""
