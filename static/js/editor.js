@@ -16,13 +16,12 @@ import { $, clamp, isBlack, press, recall, remember } from "./util.js";
 import { correct, freeId, hint, noteOf, now, preview, say } from "./corrections.js";
 import { add, asRead, limitsOf, nameOf, reshape } from "./edits.js";
 import { shortcut } from "./keys.js";
-import { currentView, showView } from "./layout.js";
-import { asSheet, closeMenu, lastKey, letGo, menuOpen, openMenu, pick, picked, sound, veilMenu } from "./notemenu.js";
+import { asSheet, closeMenu, inSight, lastKey, letGo, menuOpen, openMenu, pick, picked, sound, veilMenu } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { SHORTEST, gridOf, guessHand, lengthName, roomAt, snap, usualEnd } from "./snap.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
 import { hideTip, showTip } from "./tip.js";
-import { blockAt, handAt, underneath } from "./underneath.js";
+import { blockAt, handAt, showRoll, underneath } from "./underneath.js";
 import "./scorefix.js";
 
 // How exact a mouse and a finger are, in pixels.
@@ -77,7 +76,7 @@ function light(midi, hand) {
 function label(shape, point, by) {
   const box = roll.canvas.getBoundingClientRect(), [left, width] = roll.geometry().blockX(shape.midi);
   showTip({ ...shape, name: nameOf(now.doc, shape.midi) }, box.left + left + width / 2, box.top + point.y - (by === FINGER ? 30 : 0),
-    { hint: lengthName(grid, shape.start, shape.end), beside: by === FINGER ? "left" : "right", gap: by === FINGER ? 44 : 26 });
+    { hint: lengthName(grid, shape.start, shape.end), beside: by === FINGER ? "left" : "right", gap: by === FINGER ? 44 : 26, within: box });
 }
 
 // At the edge of the lanes the song moves on by itself, as long as the pointer stays there.
@@ -394,7 +393,6 @@ export function setAdding(on) {
   $("add-notes").setAttribute("aria-pressed", String(on));
   over();
   if (on) {
-    if (currentView() === "sheet") showView($("tab-both").hidden ? "roll" : "both");
     letGo();
     player.pause();
     // The video shows where a note is missing, also before the first one and after the last.
@@ -416,8 +414,8 @@ export function setAdding(on) {
 export const isAdding = () => adding;
 
 $("add-notes").addEventListener("click", () => setAdding(!adding));
-shortcut("n", "Add notes that were missed", () => setAdding(!adding));
-shortcut("Enter", "Put one at the playhead, while adding", addHere, { when: () => adding && roll.selected == null });
+shortcut("n", "Add notes that were missed", () => { if (adding && !inSight()) showRoll(); else setAdding(!adding); });
+shortcut("Enter", "Put one at the playhead, while adding", addHere, { when: () => adding && inSight() && roll.selected == null });
 shortcut("Escape", null, () => setAdding(false), { when: () => adding && roll.selected == null, anywhere: true });
 on("open", () => setAdding(false));
 on("leave", () => setAdding(false));
@@ -432,5 +430,5 @@ roll.onPick = (note) => {
   if (!note.removed) sound(note.midi);
 };
 roll.onHover = (note, event) => {
-  if (note && !dragged) showTip(note, event.clientX, event.clientY); else hideTip();
+  if (note && !dragged) showTip(note, event.clientX, event.clientY, { within: roll.canvas.getBoundingClientRect() }); else hideTip();
 };
