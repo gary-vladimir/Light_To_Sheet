@@ -23,7 +23,7 @@ import tempfile
 from src.inspection import inspect_video
 from src.keyboard import Alignment
 from src.pipeline import TIME_SIGNATURES, Settings, TranscriptionError, transcribe
-from src.pitch import midi_of
+from src.pitch import midi_name, midi_of
 from src.video import VideoError, parse_timecode
 
 
@@ -175,6 +175,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"(--time {alt['time_signature']} --bpm {alt['bpm']:.0f})")
         for warning in doc["warnings"]:
             say(f"note: {warning}")
+        doubtful = sorted([n for n in doc["notes"] if n.get("unsure")] + doc["maybe"], key=lambda n: n["start"])
+        if doubtful:
+            places = [f"{midi_name(n['midi'])} at {int(n['start'] // 60)}:{n['start'] % 60:04.1f}" for n in doubtful[:8]]
+            say(f"note: Hard to see in the video, so worth checking: {', '.join(places)}{', …' if len(doubtful) > 8 else ''}")
         say("")
         for name in written:
             print(os.path.join(out, name))
