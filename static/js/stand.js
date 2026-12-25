@@ -14,6 +14,7 @@ import { $, clamp, recall, reducedMotion, remember } from "./util.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, sheet, state } from "./studio.js";
 import { SheetView } from "./sheet.js";
+import { countOnsets, nextStep } from "./notesize.js";
 import { fitPages, foldOf, layoutFor, pageOf, sharpen, SIZES, spreadOf, systemsOf, viewAt } from "./pages.js";
 
 const dialog = $("stand"), surface = $("stand-screen"), sheets = $("stand-sheets"), tools = $("stand-tools");
@@ -33,6 +34,7 @@ let pages = [], leaves = [];                        // see pagesOf; the sheets t
 let panes = [];                                     // one or two piles of sheets
 let shown = [];                                     // what is on the screen: [{ page, over }], see viewAt
 let ready = false;                                  // whether the score of the open song has arrived
+let onsets;                                         // how much happens in its bars
 let engraved = "";                                  // the width and size the pieces were made at
 let anchor = 0;                                     // the bar to stay at when everything is laid out again
 
@@ -52,7 +54,7 @@ let asked = 0, busy = false;
 const dots = () => window.devicePixelRatio || 1;    // of the screen, per pixel of the page
 
 /** How the score is set at one of the sizes. */
-const planAt = (i) => layoutFor(room.width, room.height, SIZES[i], { gutter: room.gutter, dots: dots() });
+const planAt = (i) => layoutFor(room.width, room.height, SIZES[i], { gutter: room.gutter, dots: dots(), onsets });
 
 /** Lay out the pages for the screen as it is now, staying at the same bar. */
 async function layOut() {
@@ -75,6 +77,7 @@ async function layOutOnce() {
   const side = Math.round(clamp(width * 0.03, 8, 36)), top = Math.round(clamp(height * 0.022, 8, 22));
   room = { side, gutter: 2 * side, top, width: width - 2 * side, height: height - top - 6 };
   plan = planAt(size);
+  for (const [id, by] of Object.entries(STEPPERS)) $(id).setAttribute("aria-disabled", String(nextSize(by) === null));
 
   if (!ready || score.xml !== sheet.xml || engraved !== `${plan.width} ${plan.zoom}`) {
     showBlank(width, height);
@@ -528,6 +531,7 @@ document.addEventListener("visibilitychange", stayAwake);         // the system 
 on("song", () => { ready = false; $("stand-open").hidden = !dialog.showModal; });
 on("engraved", () => {
   ready = Boolean(sheet.xml);
+  onsets = countOnsets(currentDoc().music.noteheads);
   $("stand-open").hidden = !dialog.showModal || !ready;
   if (!dialog.open) return;
   if (ready) layOut(); else say("The score couldn't be loaded. Check your connection, then open the song again.", true);
@@ -566,8 +570,6 @@ surface.addEventListener("click", (e) => { if (e.detail) sheets.focus({ preventS
 function dress() {
   dialog.dataset.paper = dark ? "dark" : "light";
   $("stand-dark").setAttribute("aria-pressed", String(dark));
-  $("stand-smaller").disabled = size === 0;
-  $("stand-larger").disabled = size === SIZES.length - 1;
   if (theme) theme.content = getComputedStyle(dialog).backgroundColor;
 }
 
@@ -575,15 +577,16 @@ function setSize(next) {
   if (!SIZES[next] || !room.width || next === size) return;
   size = next;
   remember("stand.size", size);
-  dress();
   layOut();
 }
 
-/** One size up or down. On a coarse screen two can come to the same: go on to one that makes a difference. */
-function stepSize(step) {
-  let next = size + step;
-  while (SIZES[next + step] && planAt(next).zoom === plan.zoom) next += step;
-  setSize(next);
+const STEPPERS = { "stand-smaller": -1, "stand-larger": 1 };
+/** The next size up (1) or down (-1), or null. On a coarse screen two can come to the same, and in a busy song the largest do. */
+const nextSize = (by) => nextStep(size, by, (i) => planAt(i).zoom, { least: 0, most: SIZES.length - 1 });
+
+function stepSize(by) {
+  const next = room.width ? nextSize(by) : null;
+  if (next !== null) setSize(next);
 }
 
 function setDark() {
@@ -593,8 +596,7 @@ function setDark() {
 }
 
 $("stand-close").addEventListener("click", close);
-$("stand-smaller").addEventListener("click", () => stepSize(-1));
-$("stand-larger").addEventListener("click", () => stepSize(1));
+for (const [id, by] of Object.entries(STEPPERS)) $(id).addEventListener("click", () => stepSize(by));
 $("stand-dark").addEventListener("click", setDark);
 $("stand-play").addEventListener("click", togglePlay);
 
@@ -653,14 +655,14 @@ for (const type of ["pointerup", "pointercancel"]) {
     pinch.fingers.delete(e.pointerId);
     if (!pinch.apart) return;
     // The notes have grown or shrunk with the fingers; now they are engraved at the size nearest to that.
-    const wanted = Math.log(SIZES[size] * pinch.factor), off = (i) => Math.abs(Math.log(SIZES[i]) - wanted);
+    const wanted = Math.log(plan.zoom * pinch.factor), off = (i) => Math.abs(Math.log(planAt(i).zoom) - wanted);
     pinch.apart = 0;
     stretch(1);
     setSize([...SIZES.keys()].reduce((best, i) => (off(i) < off(best) ? i : best), size));
   });
 }
 function stretch(factor) {
-  pinch.factor = clamp(factor, SIZES[0] / SIZES[size], SIZES[SIZES.length - 1] / SIZES[size]);
+  pinch.factor = clamp(factor, planAt(0).zoom / plan.zoom, planAt(SIZES.length - 1).zoom / plan.zoom);
   sheets.style.setProperty("--stretch", pinch.factor);
 }
 sheets.addEventListener("click", (e) => {           // the end of a swipe is not a tap

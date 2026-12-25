@@ -7,6 +7,15 @@ import { fitPages, foldOf, layoutFor, pageOf, pagesOf, sharpen, SIZES, spreadOf,
 const lines = (...heights) => heights.map((height, i) => ({ first: i * 4, last: i * 4 + 3, height }));
 const counts = (pages) => pages.map((p) => p.systems.length);
 
+test("a busy bar sets a limit to the size of the notes", () => {
+  const zoom = (size, most, width = 353, height = 790) => layoutFor(width, height, size, { dots: 3, onsets: most && { mean: 5, most } }).zoom;
+  assert.equal(zoom(1.8, 8), zoom(1.8), "eight onsets fit on a phone at any size");
+  assert.ok(353 / zoom(1.8, 16) > 390, "sixteen need more room than the largest notes would leave them");
+  assert.ok(zoom(1.8, 16) > zoom(1, 16) && zoom(1.8, 16) === zoom(1.6, 16));
+  assert.equal(zoom(1, 60), zoom(1), "one bar beyond all measure doesn't make everything small");
+  assert.equal(zoom(1.8, 16, 722, 950), zoom(1.8, 0, 722, 950), "a tablet has room for them all");
+});
+
 test("bars at the same height are one system", () => {
   const bar = (y) => ({ x: 0, y, w: 50, h: 90 });
   assert.deepEqual(systemsOf([bar(10), bar(10.2), null, bar(10), bar(200), bar(200), bar(390)]), [

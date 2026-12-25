@@ -5,6 +5,7 @@
 // line of music: both staves and everything that belongs to them.
 
 import { clamp } from "./util.js";
+import { largestFor } from "./notesize.js";
 
 /** The sizes to choose from, as a factor of what suits the screen. */
 export const SIZES = [0.7, 0.8, 0.9, 1, 1.12, 1.25, 1.4, 1.6, 1.8];
@@ -19,12 +20,19 @@ export const SIZES = [0.7, 0.8, 0.9, 1, 1.12, 1.25, 1.4, 1.6, 1.8];
  * have that and two bars in a line, so it gets smaller notes. And there should
  * always be something to look ahead to: a low screen gets notes that let a
  * second line fit, or else two pages next to each other.
+ *
+ * @param size    one of SIZES
+ * @param gutter  the space between two pages
+ * @param dots    of the screen, per pixel
+ * @param onsets  how much happens in the bars of the song, see countOnsets
  */
-export function layoutFor(width, height, size = 1, { gutter = 0, dots = 1 } = {}) {
+export function layoutFor(width, height, size = 1, { gutter = 0, dots = 1, onsets } = {}) {
   const tall = Math.max(Math.min(height / 540, 0.82), height / 830);
   const suits = (w) => clamp(Math.min(0.48 + w / 1650, tall), 0.6, 1.2);
+  // The busiest bar sets a limit, but not below what suits the screen: one bar shouldn't make the whole song small.
+  const limited = (zoom, w) => Math.min(zoom * size, onsets ? Math.max(zoom, largestFor(w, onsets)) : Infinity);
   // Rounded so that the five lines of a staff are whole dots of the screen apart: all equally sharp.
-  const even = (zoom) => Math.round(zoom * size * 10 * dots) / (10 * dots);
+  const even = (zoom, w) => Math.round(limited(zoom, w) * 10 * dots) / (10 * dots);
   const one = suits(width), half = Math.floor((width - gutter) / 2), two = suits(half);
   // A printed line is some 27 times as long as its staff is high. On much longer ones the way
   // back is hard to find. A system is mostly 200 to 300 high at 1; two of them need some 600.
@@ -32,7 +40,7 @@ export function layoutFor(width, height, size = 1, { gutter = 0, dots = 1 } = {}
   // there are two as long as two bars fit into a line.
   const apart = width / (one * Math.min(size, 1)) > 1180 || height / one < 600;
   return width > height && apart && half / (two * size) > 400
-    ? { columns: 2, width: half, zoom: even(two) } : { columns: 1, width, zoom: even(one) };
+    ? { columns: 2, width: half, zoom: even(two, half) } : { columns: 1, width, zoom: even(one, width) };
 }
 
 /** The systems of an engraved score, from where its bars are: [{ first, last, y, h }], y and h being the staves'. */

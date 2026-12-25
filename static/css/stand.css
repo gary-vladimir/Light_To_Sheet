@@ -98,7 +98,7 @@ html:not(.printing) .benches.covered { display: none; }
 }
 .active .stand-tools button { opacity: 0.8; visibility: visible; transition: opacity 0.12s; }
 .active .stand-tools button:hover { opacity: 1; background: color-mix(in srgb, var(--sheet-ink) 9%, transparent); }
-.active .stand-tools button:disabled { opacity: 0.25; background: none; cursor: default; }
+.active .stand-tools button[aria-disabled="true"] { opacity: 0.25; background: none; cursor: default; }
 #stand-smaller .icon { width: 17px; height: 17px; margin: 5px 0 0 3px; stroke-width: 2.2; }
 #stand-larger .icon { width: 27px; height: 27px; margin: -2px; }
 #stand-play path { stroke: none; }
