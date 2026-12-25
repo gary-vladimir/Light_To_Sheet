@@ -264,6 +264,23 @@ test("what goes wrong with signing in is said in plain words", async () => {
   assert.equal(await page.eval(() => document.querySelector("#app").dataset.scene), "idle");
 });
 
+test("when Google was so slow that Safari has forgotten the press, one more is asked for", async () => {
+  await google({ unsaid: true, popup: "auth/popup-blocked" });
+  await page.goto(gate.url);
+  await page.waitFor(() => window.video2notes);
+  await page.click("#try-sample");
+  await page.sleep(600);
+  await say();
+  await page.waitFor(() => !document.querySelector("#start-error").hidden);
+  assert.match(await messages(), /^Google is ready now\.\s+Press “Try it with a sample” once more to sign in\./);
+  await page.click("#try-sample");
+  await page.waitFor(() => window.google.asked === 2 && /allow pop-ups/.test(document.querySelector("#start-error").innerText));      // so it wasn't that
+  await page.eval(() => { window.google.popup = null; });
+  await page.click("#try-sample");
+  await page.waitFor(() => document.querySelector("#scene-working:not([hidden])"));
+  await page.click("#cancel");
+});
+
 test("on an iPhone's home screen nobody waits for a window that never answers", async () => {
   await google({});
   await page.before(() => Object.defineProperty(navigator, "standalone", { value: true }));

@@ -339,7 +339,7 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
   border-radius: var(--radius);
   background: var(--night-2);
   overflow: hidden;
-  user-select: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .align-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .align-view canvas:active { cursor: grabbing; }
@@ -855,12 +855,17 @@ kbd {
   .loop-range input, .volume input { height: 40px; }
   :is(.studio, .align) .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
   .align-track input { inset: -7px 0; height: 40px; }
+  .align-track { z-index: 1; }             /* the buttons below it reach up, but not over it */
   .align-edge { width: 40px; margin-left: -20px; }
   .align-edge::before { left: 14px; }
   .align-line { height: 40px; margin-top: -20px; }
   .align-line::before { top: 14px; }
   .home { min-width: 40px; justify-content: center; }
   .sheet-dialog .quiet-btn { min-height: 40px; }
+}
+/* For a field with smaller letters than these an iPhone enlarges the whole page, and leaves it like that. */
+@media (pointer: coarse) and (max-width: 500px), (pointer: coarse) and (max-height: 500px) {
+  .field select, .field input[type="number"], .loop-range input { font-size: 16px; }
 }
 /* The bar at the bottom: what isn't needed all the time folds away behind a button. */
 @media (max-width: 1160px) {
@@ -1027,9 +1032,10 @@ html.printing #osmd { width: 794px; }
 /* ============================================================
    Print: just the score, on white
    ============================================================ */
+/* The score is laid out for A4; on other paper the browser scales it to fit.
+   This stands outside of @media print because Safari passes over it in there. */
+@page { size: A4; margin: 12mm; }
 @media print {
-  /* The score is laid out for A4; on other paper the browser scales it to fit. */
-  @page { size: A4; margin: 12mm; }
   html { color-scheme: light; }          /* or else the margins come out black */
   html, body, .app { height: auto !important; overflow: visible !important; background: #fff !important; }
   .topbar, .stage, .waiting, .studio-head, .heads-up, .roll-pane, .divider, .pane-bar, .notation, .transport,
@@ -1043,4 +1049,7 @@ html.printing #osmd { width: 794px; }
   html.printing #osmd { width: auto; }
   #osmd svg { display: block; width: 186mm !important; height: auto !important; break-after: page; break-inside: avoid; }
   #osmd svg:last-child { break-after: auto; }
+  /* Safari, which alone knows this property, makes nothing smaller to fit. So that
+     every drawing has room on a page of US Letter, too, they are a little smaller there. */
+  @supports (-webkit-hyphens: none) { #osmd svg { width: 166mm !important; margin: 0 auto; } }
 }

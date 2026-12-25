@@ -49,6 +49,21 @@ test("a late answer is given back at once", async () => {
   assert.deepEqual(locks.map((l) => l.on), [false]);
 });
 
+test("refused because nobody has clicked yet, as in Safari, it asks again with the next click", async () => {
+  const grant = answer, click = async () => { document.dispatchEvent(new Event("click")); await turn(); };
+  answer = async () => { throw new Error("NotAllowedError"); };
+  const stop = keepAwake(), other = keepAwake();
+  await turn();
+  other();
+  answer = grant;
+  await click();
+  assert.deepEqual(locks.map((l) => l.on), [true], "but not for what is over");
+  await click();
+  assert.equal(locks.length, 1, "one is enough");
+  stop();
+  assert.deepEqual(locks.map((l) => l.on), [false]);
+});
+
 test("a browser that can't or won't is left alone", async () => {
   answer = async () => { throw new Error("NotAllowedError"); };
   keepAwake()();

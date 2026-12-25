@@ -296,6 +296,12 @@ describe("on a phone", () => {
     await engraved();
   });
 
+  test("no field has letters so small that an iPhone would enlarge the page for it", async () => {
+    const small = await page.eval(() => [...document.querySelectorAll('select, textarea, input:not([type="checkbox"], [type="range"], [type="file"]), [contenteditable]')]
+      .map((el) => `${el.id} ${getComputedStyle(el).fontSize}`).filter((line) => parseFloat(line.split(" ")[1]) < 16));
+    assert.deepEqual(small, []);
+  });
+
   test("the menu begins with practising and ends with the help", async () => {
     await page.tap("#song-more");
     const rows = await buttons("#song-panel");
@@ -382,6 +388,16 @@ describe("on every screen", () => {
     const shown = [];
     await everywhere("#tab-sheet", async () => { shown.push((await buttons("#studio-tools")).length); });
     assert.deepEqual(shown, [3, 3, 2, 0, 0]);
+  });
+
+  test("a tool keeps the focus when the window gets another shape, and its menu has it when there is no room", async () => {
+    await page.size({ width: 1180, height: 820 });                    // a tablet, before it is turned
+    await page.eval(() => document.querySelector("#stand-open").focus());
+    for (const [width, height, has] of [[820, 1180, "stand-open"], [1180, 820, "stand-open"], [375, 812, "song-more"]]) {
+      await page.size({ width, height });
+      await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await page.eval(() => document.activeElement.id), has, `${width}×${height}`);
+    }
   });
 
   test("Loop stays where it is when it is pressed, and nothing else moves", async () => {

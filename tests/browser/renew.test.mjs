@@ -129,6 +129,8 @@ test("when a file is missing the page starts over, and says so if that doesn't h
   await running();
   assert.equal(opened(), 2);
   assert.equal(await page.eval(() => document.querySelector("#start-error").hidden), true);
+  const all = gate.took("GET /"), before = all.slice(0, all.lastIndexOf("GET /")).filter((line) => line.endsWith("/js/tip.js"));
+  assert.equal(before.length, 2, "it is asked for once more before that, or Safari wouldn't do it at all any more");
 
   await page.eval(() => sessionStorage.clear());
   await page.goto("about:blank");

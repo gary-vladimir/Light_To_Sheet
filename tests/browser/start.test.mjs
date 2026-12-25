@@ -47,8 +47,9 @@ const tooSmall = (where) => page.eval((where) => {
     if (!thing.getClientRects().length) continue;
     thing.scrollIntoView({ block: "center" });
     const b = thing.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
-    const reach = (dx, dy) => { let n = 0; while (n < 40 && thing.contains(document.elementFromPoint(x + n * dx, y + n * dy))) n++; return n; };
-    const across = reach(-1, 0) + reach(1, 0) - 1, down = reach(0, -1) + reach(0, 1) - 1;
+    const reach = (dx, dy, from = x) => { let n = 0; while (n < 40 && thing.contains(document.elementFromPoint(from + n * dx, y + n * dy))) n++; return n; };
+    const places = el.type === "range" ? [0.1, 0.3, 0.5, 0.7, 0.9].map((part) => b.left + part * b.width) : [x];      // a slider is taken anywhere on its way
+    const across = reach(-1, 0) + reach(1, 0) - 1, down = Math.min(...places.map((from) => reach(0, -1, from) + reach(0, 1, from) - 1));
     if (across < 40 || down < 40) small.push(`${el.id || el.title || el.className}: ${across} × ${down}`);
   }
   scrollTo(0, 0);

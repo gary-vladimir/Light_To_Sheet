@@ -5,6 +5,7 @@
 //   time       where it is, and duration, in seconds
 //   rate       how fast it has been told to run; rates: the speeds it can run at, null for any
 //   exact      its time is right at every moment, not just now and then
+//   stumbles   whenever its speed changes, the picture stands still for a moment
 //   silent     it has no sound
 //   play(), pause(fade), seek(t), setRate(rate), setVolume(0…1), setMuted(on), close()
 //
@@ -59,6 +60,7 @@ export class FileVideo extends Video {
     super();
     this.exact = true;
     this.rates = null;
+    this.stumbles = "GestureEvent" in window;        // that is Safari, and it can take a second (WebKit bug 163433)
     this._next = null;                               // where to go once the jump under way has landed
     const el = this.el = document.createElement("video");
     el.playsInline = true;
