@@ -22,7 +22,7 @@ export function whiteIndex(midi) {
   return octave * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][pc];
 }
 /** The white key with this many white keys below it. */
-const whiteKey = (index) => Math.floor(index / 7) * 12 + [0, 2, 4, 5, 7, 9, 11][((index % 7) + 7) % 7];
+export const whiteKey = (index) => Math.floor(index / 7) * 12 + [0, 2, 4, 5, 7, 9, 11][((index % 7) + 7) % 7];
 
 export class RollView {
   constructor(canvas, player) {

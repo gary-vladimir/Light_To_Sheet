@@ -12,6 +12,8 @@
 // waits for the video whenever that isn't running, and what is off by a little
 // is made up for by running a shade faster or slower, never by a jump back.
 
+import { clamp } from "./util.js";
+
 const FAR = 0.4;            // seconds apart from which on it takes a jump to meet again …
 const VERY_FAR = 1;         // … and where a jump costs more than hurrying: on YouTube
 const CLOSE = 0.05;         // a silent video that is no further off than this is left alone
@@ -22,8 +24,6 @@ const UNHEARD = 0.7;        // seconds without a new time after which a video ha
 const SETTLES = 0.4;        // how long YouTube takes to tell the right time after a change of speed
 const LATEST = 0.2;         // an answer that is further behind isn't late: the video has been held up
 const OWN_DOING = 1;        // for this long a change in the video is put down to what it was told
-
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /**
  * Where a video is, for players that say so only now and then. Between two
