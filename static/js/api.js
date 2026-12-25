@@ -21,7 +21,27 @@ export class ApiError extends Error {
   }
 }
 
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Resolves after a while; rejects as soon as the signal calls it off. */
+const pause = (ms, signal) => new Promise((resolve, reject) => {
+  signal?.throwIfAborted();
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+});
+
+/**
+ * For something that should keep moving: calls fn once it hasn't for so long. A
+ * connection can die without a word, in a tunnel for example. This goes by the
+ * clock, because timers stand still while a phone is locked.
+ */
+function watch(patience, fn) {
+  let last = Date.now();
+  const timer = setInterval(() => {
+    if (Date.now() - last < patience) return;
+    clearInterval(timer);
+    fn();
+  }, Math.min(1000, patience / 4));
+  return { moves() { last = Date.now(); }, over() { clearInterval(timer); } };
+}
 
 async function authHeaders(extra = {}) {
   const headers = { ...extra };
@@ -89,24 +109,16 @@ export async function getFile(jobId, name) {
   return response.blob();
 }
 
-/**
- * Send a piece of a file. Resolves to how much of the file the server has now.
- * A connection can die without a word, in a tunnel for example: when nothing
- * moves for as long as our patience lasts, that counts as an interruption too.
- */
+/** Send a piece of a file. Resolves to how much of the file the server has now. */
 function putChunk(url, blob, headers, onProgress, signal, patience) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();                          // it may have been called off between two pieces
     const xhr = new XMLHttpRequest();
-    let watch;
     const interrupted = () => reject(new ApiError(0, { error: "The upload was interrupted.", error_type: "network" }));
-    const moves = () => {
-      clearTimeout(watch);
-      watch = setTimeout(() => { interrupted(); xhr.abort(); }, patience);
-    };
+    const silence = watch(patience, () => { interrupted(); xhr.abort(); });
     xhr.open("PUT", url);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
-    xhr.upload.onprogress = (e) => { moves(); if (e.lengthComputable) onProgress(e.loaded); };
+    xhr.upload.onprogress = (e) => { silence.moves(); if (e.lengthComputable) onProgress(e.loaded); };
     xhr.onload = () => {
       let body = null;
       try { body = JSON.parse(xhr.responseText); } catch { /* not our server's words */ }
@@ -116,10 +128,9 @@ function putChunk(url, blob, headers, onProgress, signal, patience) {
     };
     xhr.onerror = interrupted;
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
-    xhr.onloadend = () => clearTimeout(watch);
+    xhr.onloadend = silence.over;
     if (signal) signal.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(blob);
-    moves();
   });
 }
 
@@ -164,7 +175,7 @@ export async function uploadFile(file, onProgress, signal, { patience = 30000 } 
         } else if (err.type === "network" && ++failures < 8) {
           broken = true;
           server.disconnected();
-          await pause(500 * (failures - 1));         // from the second time on it isn't the connection, it seems
+          await pause(500 * (failures - 1), signal); // from the second time on it isn't the connection, it seems
         } else {
           throw err;
         }
@@ -245,7 +256,7 @@ async function follow(path, body, onEvent, signal, { again = false, patience = 3
         if (event.event === "done") return event;
       }
     } catch (err) {
-      if (err.wait) { await pause(err.wait * 1000); continue; }
+      if (err.wait) { await pause(err.wait * 1000, signal); continue; }
       if (err.type !== "network" && err.status !== 503) throw err;
       trouble = err;
     }
@@ -253,7 +264,7 @@ async function follow(path, body, onEvent, signal, { again = false, patience = 3
     if (++vain > 8 || begun > 2) throw trouble;
     heard ??= 0;
     server.disconnected();
-    await pause(500 * (vain - 1));
+    await pause(500 * (vain - 1), signal);
   }
 }
 
@@ -265,21 +276,25 @@ async function follow(path, body, onEvent, signal, { again = false, patience = 3
 async function* eventsOf(response, patience) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "", watch;
+  let buffer = "", silence;
+  const dead = new Promise((r) => { silence = watch(patience, () => r({ done: true })); });
   try {
     for (;;) {
-      const silence = new Promise((r) => { watch = setTimeout(() => r({ done: true }), patience); });
-      const { value, done } = await Promise.race([reader.read(), silence]);
-      clearTimeout(watch);
+      const { value, done } = await Promise.race([reader.read(), dead]);
       if (done) return;
+      silence.moves();
       const lines = (buffer + decoder.decode(value, { stream: true })).split("\n");
       buffer = lines.pop();
-      for (const line of lines) if (line.trim()) yield JSON.parse(line);
+      for (const line of lines) {
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }       // not our server's words
+        yield event;
+      }
     }
   } catch (err) {
     if (err.name === "AbortError") throw err;        // called off
   } finally {
-    clearTimeout(watch);
+    silence.over();
     reader.cancel().catch(() => {});
   }
 }

@@ -130,6 +130,24 @@ test("after a connection broke, what comes next waits until the server answers a
   assert.deepEqual(told, ["awake", "unknown", "offline", "awake"]);
 });
 
+test("a server that was there a moment ago isn't called a sleeper", async () => {
+  let there = true;
+  const { server, told } = make(async () => there);
+  server.answered();
+  there = false;
+  server.disconnected();
+  server.ready();
+  await pass(60000);
+  assert.deepEqual(told, ["awake", "unknown", "broken"]);
+  there = true;
+  await pass(5500);
+  there = false;
+  await pass(20 * 60000, 1000);
+  server.ready();
+  await pass(2000);
+  assert.deepEqual(told.slice(3), ["awake", "unknown", "waking"], "but later it may sleep again");
+});
+
 test("as soon as anyone gets through, everyone tries again at once", async () => {
   let there = false;
   const { server } = make(async () => there);

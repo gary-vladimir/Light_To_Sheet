@@ -10,9 +10,10 @@
 //   server.follow((state, held) => …)     to tell people what they are waiting for;
 //                                         held: something is waiting right now
 //
-// The states are "unknown" (asked a moment ago), "waking", "offline", "lost"
-// (no answer for a long while; it keeps asking) and "awake". There is nothing of
-// the page in here, so that it can be tested by itself.
+// The states are "unknown" (asked a moment ago), "waking", "lost" (no answer for
+// a long while; it keeps asking), "broken" (it was there a moment ago),
+// "offline" and "awake". There is nothing of the page in here, so that it can be
+// tested by itself.
 
 const SLOW = 1500;                       // an answer that takes longer than this comes from a sleeper
 const LOST = 45000;                      // and after this long something else must be wrong
@@ -39,6 +40,7 @@ export class Server {
     this.online = online;
     this.state = "unknown";
     this.heard = -Infinity;              // when it last answered
+    this._broken = false;                // the connection was cut off, and it hasn't answered since
     this._followers = [];
     this._held = 0;                      // how many wait for it
     this._pauses = new Set();            // ends every wait there is at the moment
@@ -53,6 +55,7 @@ export class Server {
   /** Something came back from it. */
   answered() {
     this.heard = Date.now();
+    this._broken = false;
     this._tell("awake");
     this.nudge();
   }
@@ -60,6 +63,7 @@ export class Server {
   /** The connection to it broke: what was known doesn't count any more. */
   disconnected() {
     this.heard = -Infinity;
+    this._broken = true;
     this._tell("unknown");
   }
 
@@ -76,7 +80,7 @@ export class Server {
       const offline = failed && !this.online();
       if (offline) since = Date.now();                       // that isn't the server's fault
       const waited = Date.now() - since;
-      this._tell(offline ? "offline" : waited >= LOST ? "lost" : waited >= SLOW ? "waking" : "unknown");
+      this._tell(offline ? "offline" : waited < SLOW ? "unknown" : this._broken ? "broken" : waited < LOST ? "waking" : "lost");
     };
     judge();
     const watch = setInterval(judge, 250);
