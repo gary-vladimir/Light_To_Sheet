@@ -91,7 +91,7 @@ function showCard() {
   if (!doubt || menuOpen()) { card.hide(); return false; }
   const place = placeName(gridOf(now.doc.music), now.doc.music.measure_times, doubt.start);
   const what = [`${nameOf(now.doc, doubt.midi)}, ${doubt.hand === "L" ? "left" : "right"} hand${place ? `, bar ${place.bar}` : ""}.`,
-    /\s/.test(doubt.why) ? doubt.why : ""].join(" ").trim();
+    /\s/.test(doubt.why) ? doubt.why.replace(/\.?$/, ".") : ""].join(" ").trim();
   if ($("check-what").textContent !== what) $("check-what").textContent = what;         // said aloud whenever it changes
   $("check-count").textContent = `${checking.list.indexOf(doubt.key) + 1} of ${checking.list.length}`;
   if (card.open) card.follow(); else card.show(current, rollPane);

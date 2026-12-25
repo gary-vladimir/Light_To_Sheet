@@ -100,6 +100,16 @@ const headSpot = (on = page) => on.eval(() => {
   }
   return null;
 });
+/** A place on the paper that is in sight, in a bar and with no notehead near it. */
+const freePaper = (on = page) => on.eval(() => {
+  const { sheet } = window.video2notes, [paper, wrap] = ["#paper", "#paper-wrap"].map((s) => document.querySelector(s).getBoundingClientRect());
+  for (const bar of sheet.bars.filter(Boolean)) {
+    const y = bar.y + bar.h / 2, down = paper.top + y;
+    if (down < wrap.top + 20 || down > wrap.bottom - 20) continue;
+    for (let x = bar.x + bar.w - 5; x > bar.x; x -= 3) if (!sheet.headsAt(x, y, 19).length) return { x: paper.left + x, y: down };
+  }
+  return null;
+});
 const rings = (on = page) => on.eval(() => document.querySelectorAll(".note-ring.picked").length);
 
 test("a click puts a note where one was missed, and the score gets it too", async () => {
@@ -240,6 +250,33 @@ test("a note picked in the score has the same menu", async () => {
   for (let i = 0; i < 3; i++) { await page.key("Escape"); states.push(await state()); }
   assert.deepEqual(states, [[true, true, true], [false, true, true], [false, false, true], [false, false, false]]);
   assert.equal(await page.eval(() => document.activeElement.id), "fix-mode");
+});
+
+test("where a note is missing in the score, the way leads to the piano roll and back", async () => {
+  await page.click("#tab-sheet");
+  await page.click("#fix-mode");
+  assert.equal(await shown("#fix-offer"), false);
+  await page.click(await freePaper());
+  assert.ok(await shown("#fix-offer"));
+  const there = await time();
+  await page.click("#fix-add");
+  assert.equal(await page.eval(() => document.querySelector("#add-notes").getAttribute("aria-pressed")), "true");
+  assert.ok(Math.abs(await time() - there) < 0.01, "at the same place");
+  await page.click(await emptySpot());
+  assert.equal((await added()).length, 1);
+  for (let i = 0; i < 3 && await shown("#roll"); i++) await page.key("Escape");             // its menu, the note, adding
+  assert.equal(await shown("#roll"), false, "back in the score");
+  assert.ok(await shown("#fix-bar"), "and still correcting");
+  await page.key("z", { meta: true });
+  await saved((doc) => doc.edits.added.length === 0);
+  // Whoever ends correcting while adding isn't correcting afterwards.
+  await page.click(await freePaper());
+  await page.click("#fix-add");
+  await page.click("#fix-done");
+  await page.click("#add-notes");
+  await page.sleep(100);
+  assert.deepEqual([await shown("#roll"), await shown("#fix-bar")], [false, false]);
+  await page.click("#tab-both");
 });
 
 test("the notes of the score can be reached without a pointer", async () => {
@@ -496,9 +533,16 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
     return { left, right: g.w - left - width, above: g.yOf(start), below: document.querySelector("#check-card").getBoundingClientRect().top - roll.canvas.getBoundingClientRect().top - g.yOf(start) };
   });
   assert.ok(seen.left >= 0 && seen.right >= 0 && seen.above > 150 && seen.below > 60, JSON.stringify(seen));
+  // The finger leaves no highlight behind: the next question would look answered.
+  const first = await text("#check-what", phone);
+  await phone.tap("#check-later");
+  await phone.waitFor((first) => document.querySelector("#check-what").textContent !== first, { args: [first] });
+  const [pressed, other] = await phone.eval(() => ["#check-later", "#check-no"].map((s) => getComputedStyle(document.querySelector(s)).backgroundColor));
+  assert.equal(pressed, other);
   await phone.tap("#check-done");
 
   // The same menu for the notes of the score. What it covers can't be reached with the Tab key either.
+  await phone.eval(() => localStorage.clear());          // that the places can wait was said in the other window
   await phone.tap("#tab-sheet");
   await phone.waitFor(() => window.video2notes.sheet.bars.some((b) => b && b.heads.length) && document.querySelector("#paper-status").hidden, { timeout: 60000 });
   await phone.tap("#fix-mode");
@@ -511,6 +555,15 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   assert.equal(await phone.eval(() => document.querySelector("#transport").inert), true);
   await phone.tap("#note-done");
   assert.equal(await phone.eval(() => document.querySelector("#transport").inert), false);
+  // Away to add one, or to check a place, and back to correcting.
+  await phone.tap(await freePaper(phone));
+  for (const [there, back] of [["#fix-add", "#add-notes"], ["#places-check", "#check-done"]]) {
+    await phone.tap(there);
+    await phone.waitFor(() => !document.querySelector("#fix-bar").getClientRects().length);
+    assert.ok(await shown("#roll", phone));
+    await phone.tap(back);
+    await phone.waitFor(() => document.querySelector("#fix-bar").getClientRects().length);
+  }
   assert.deepEqual(phone.problems, []);
   await phone.close();
 });

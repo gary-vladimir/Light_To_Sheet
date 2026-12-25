@@ -23,7 +23,6 @@ import { SHORTEST, gridOf, guessHand, lengthName, roomAt, snap, usualEnd } from 
 import { currentDoc, on, player, roll, state } from "./studio.js";
 import { hideTip, showTip } from "./tip.js";
 import { blockAt, handAt, underneath } from "./underneath.js";
-import "./scorefix.js";
 
 // How exact a mouse and a finger are, in pixels.
 const MOUSE = { reach: 7, aside: 12, body: 14, knob: 7, ends: 17, inside: 6, still: 4 };
