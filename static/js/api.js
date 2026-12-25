@@ -43,15 +43,32 @@ async function json(path, options) {
   return body;
 }
 
+// What concerns one song goes out in turn: a change is worked into what the one
+// before has left, and whoever opens the song in the meantime sees them all.
+const turns = new Map();
+function inTurn(id, ask) {
+  const turn = (turns.get(id) || Promise.resolve()).then(ask);
+  const over = turn.then(() => {}, () => {});
+  turns.set(id, over);
+  over.then(() => { if (turns.get(id) === over) turns.delete(id); });
+  return turn;
+}
+
 export const getConfig = () => json("/api/config");
 export const listJobs = () => json("/api/jobs");
-export const getJob = (id) => json(`/api/jobs/${id}`);
+export const getJob = (id) => inTurn(id, () => json(`/api/jobs/${id}`));
 export const deleteJob = (id) => json(`/api/jobs/${id}`, { method: "DELETE" });
-export const updateJob = (id, body) => json(`/api/jobs/${id}`, {
+const change = (id, body, options) => json(`/api/jobs/${id}`, {
   method: "PATCH",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
+  ...options,
 });
+export const updateJob = (id, body) => inTurn(id, () => change(id, body));
+
+/** A change to get out while the page is being closed: at once, and it may outlive the page if it is small enough. */
+export const updateJobLast = (id, body) =>
+  change(id, body, { keepalive: JSON.stringify(body).length < 60000 }).catch(() => {});
 
 /** A job file as a Blob (the server needs the auth header, so no plain links). */
 export async function getFile(jobId, name) {

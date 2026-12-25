@@ -27,7 +27,9 @@ export class Player extends EventTarget {
     this._ctx = null;
     this._anchorCtx = 0;
     this._anchorSong = 0;
+    this.margin = null;            // [from, to]: how far one may look beyond the song (see seek)
     this._next = 0;
+    this._struck = 0;              // everything before this moment has been struck
     this._nextBeat = 0;
     this._ticks = new Set();       // of the metronome, under way or to come
     this._timer = 0;
@@ -43,6 +45,14 @@ export class Player extends EventTarget {
     this.loop = null;
     this.holdAt = null;
     this._emit("seek");
+  }
+
+  /** The same song with other notes, such as corrected ones: it goes on where it is, playing or not. */
+  setNotes(notes, start, end) {
+    this.notes = [...notes].sort((a, b) => a.start - b.start);
+    this.start = start;
+    this.end = end;
+    this._next = this._firstAt(this._struck);
   }
 
   /** Beat times for the metronome; every beatsPerBar-th one is accented. */
@@ -85,6 +95,7 @@ export class Player extends EventTarget {
     if (!this.playing) { this._time = t; return; }
     this._silence(this._ctx.currentTime);
     this._anchor(t);
+    this._struck = t;
     this._next = this._firstAt(t);
     this._nextBeat = this._firstBeatAt(t - JUST_NOW);
   }
@@ -162,8 +173,10 @@ export class Player extends EventTarget {
 
   toggle() { return this.playing ? this.pause() : this.play(); }
 
+  /** Go to a moment of the song, or as far beyond its ends as margin lets one look. */
   seek(t) {
-    t = Math.min(Math.max(t, this.start), this.end);
+    const [from, to] = this.margin || [this.start, this.end];
+    t = Math.min(Math.max(t, Math.min(from, this.start)), Math.max(to, this.end));
     if (this.holdAt != null && this.holdAt < t) this.holdAt = null;       // that moment has been skipped
     if (this.playing) {
       this._silence();
@@ -212,7 +225,8 @@ export class Player extends EventTarget {
 
   // Point the note and beat cursors at the first events from time t on.
   _rewind(t) {
-    this._next = this._firstAt(t - JUST_NOW);
+    this._struck = t - JUST_NOW;
+    this._next = this._firstAt(this._struck);
     this._nextBeat = this._firstBeatAt(t);
   }
 
@@ -241,6 +255,7 @@ export class Player extends EventTarget {
       const voice = this._piano.play(note.midi, when, length, (note.velocity || 80) / 80);
       if (voice) Object.assign(voice, { song: true, from: when });
     }
+    this._struck = Math.max(this._struck, horizon);
     while (this._nextBeat < this.beats.length && this.beats[this._nextBeat] < horizon) {
       const index = this._nextBeat++;
       const beat = this.beats[index];

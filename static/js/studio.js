@@ -23,7 +23,6 @@ import { SheetView } from "./sheet.js";
 export const state = {
   job: null,         // the open job, as the server sent it
   dirty: true,       // something moved: draw the next frame even when not playing
-  history: [],       // corrections as they were before each change, for Undo
 };
 
 export const player = new Player();
@@ -66,7 +65,6 @@ export async function openJobById(id) {
 
 export function openJob(job) {
   state.job = job;
-  state.history = [];
   const doc = job.transcription;
   history.replaceState(null, "", `#${job.job_id}`);
   titleEl.textContent = job.title || "Untitled";
@@ -125,7 +123,6 @@ export function closeJob() {
 export async function showSong(doc, { keepPosition }) {
   const job = state.job;
   const music = doc.music, summary = doc.summary, kb = doc.keyboard || {};
-  const position = player.time;
 
   const length = (summary.last_note ?? 0) - (summary.first_note ?? 0);
   const keys = music.keys || [];
@@ -135,16 +132,19 @@ export async function showSong(doc, { keepPosition }) {
       : `read from a keyboard of ${kb.n_keys || 88} keys`);
   showWarnings(doc.warnings || []);
 
-  const firstBar = music.measure_times && music.measure_times.length ? music.measure_times[0] : summary.first_note;
-  const start = Math.max(0, Math.min(firstBar, summary.first_note) - 0.4);
-  player.load(doc.notes, start, summary.last_note + 0.8);
+  if (keepPosition) player.setNotes(doc.notes, ...spanOf(doc.notes, music));
+  else player.load(doc.notes, ...spanOf(doc.notes, music));
   player.setBeats(music.beats || [], music.beats_per_bar);
-  if (keepPosition) player.seek(position);
   roll.setSong(doc);
   overview.setSong();
   emit("song", doc);
   state.dirty = true;
 
+  // A newer version of the song may come while the score waits for its turn.
+  while (keepPosition && holds.some((hold) => hold())) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (state.job !== job) return;
+  }
   try {
     const xml = await (await api.getFile(job.job_id, "sheet.musicxml")).text();
     if (state.job === job) await sheet.show(xml, music, { keepPlace: keepPosition });
@@ -154,6 +154,19 @@ export async function showSong(doc, { keepPosition }) {
   emit("engraved");
   state.dirty = true;
 }
+
+/** When a song with these notes begins and ends, in seconds of the video: [start, end]. */
+export function spanOf(notes, music) {
+  let first = Infinity, last = 0;
+  for (const n of notes) { first = Math.min(first, n.start); last = Math.max(last, n.end); }
+  const firstBar = (music.measure_times || [])[0] ?? first;
+  return [Math.max(0, Math.min(firstBar, first) - 0.4), last + 0.8];
+}
+
+// While one of these says so, a changed song's score is not engraved yet: the
+// page stands still for a moment then, which nobody wants in mid-gesture.
+const holds = [];
+export function holdScore(hold) { holds.push(hold); }
 
 /**
  * Change the open song on the server — { settings }, { edits } or { title } —
