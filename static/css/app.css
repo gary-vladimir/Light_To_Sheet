@@ -518,7 +518,8 @@ button { cursor: pointer; }
 .heads-up-count { flex: none; color: var(--ink-faint); }
 .heads-up[open] .heads-up-line { white-space: normal; max-width: 110ch; }
 .heads-up[open] .heads-up-count { display: none; }
-.heads-up .fold-sign { margin-left: auto; color: var(--ink-faint); }
+.heads-up .icon { margin-left: auto; color: var(--ink-faint); }
+.heads-up:not(.whole) .close-sign, .heads-up.whole .fold-sign { display: none; }
 .heads-up ul { list-style: none; display: grid; gap: 6px; margin: 0; padding: 4px var(--edge-r) 0 var(--edge-l); max-width: 118ch; }
 .heads-up > .link-btn { margin: 8px var(--edge-l) 12px; font-size: 13.5px; }
 

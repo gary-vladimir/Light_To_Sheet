@@ -23,6 +23,7 @@
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
   <symbol id="i-fold" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="3"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 8h8.5M18.5 8H20M4 16h1.5M11.5 16H20"/><circle cx="15.5" cy="8" r="2.6"/><circle cx="8.5" cy="16" r="2.6"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m5 19 .9-4L15.6 5.3a1.8 1.8 0 0 1 2.55 0l.55.55a1.8 1.8 0 0 1 0 2.55L9 18.1z"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
@@ -229,7 +230,7 @@
     <!-- What the engine wants to have said: one line, the rest unfolds. -->
     <details class="heads-up" id="heads-up" hidden>
       <summary><span class="heads-up-line" id="heads-up-line"></span><span class="heads-up-count" id="heads-up-count"></span>
-        <svg class="icon fold-sign"><use href="#i-fold"/></svg></summary>
+        <svg class="icon fold-sign"><use href="#i-fold"/></svg><svg class="icon close-sign"><use href="#i-close"/></svg></summary>
       <ul id="heads-up-rest"></ul>
       <button type="button" class="link-btn" id="heads-up-done">Got it, hide this</button>
     </details>

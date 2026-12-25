@@ -103,20 +103,41 @@ $("keys-open").addEventListener("click", showShortcuts);
 
 // ---- what the engine wants to have said ---------------------------------
 // One line under the head until it has been read; from then on it is only in the menu.
+const headsUp = $("heads-up"), firstLine = $("heads-up-line"), rest = $("heads-up-rest");
+const isRead = () => recall("read", []).includes(state.job.job_id);
+const setRead = () => { if (!isRead()) remember("read", [...recall("read", []), state.job.job_id].slice(-200)); };
+
 on("song", (doc) => {
-  const warnings = doc.warnings || [], id = state.job.job_id;
+  const warnings = doc.warnings || [];
   const items = (list) => list.map((text) => Object.assign(document.createElement("li"), { textContent: text }));
-  $("heads-up-line").textContent = warnings[0] || "";
+  firstLine.textContent = warnings[0] || "";
   $("heads-up-count").textContent = warnings.length > 1 ? `and ${warnings.length - 1} more` : "";
-  $("heads-up-rest").replaceChildren(...items(warnings.slice(1)));
+  rest.replaceChildren(...items(warnings.slice(1)));
   $("song-notes").replaceChildren(...items(warnings));
-  $("heads-up").hidden = !warnings.length || recall("read", []).includes(id);
+  headsUp.hidden = !warnings.length || (isRead() && !headsUp.open);
+  markWhole();
 });
-on("open", () => { $("heads-up").open = false; });
-$("heads-up-done").addEventListener("click", () => {
-  remember("read", [...recall("read", []), state.job.job_id].slice(-200));
-  $("heads-up").hidden = true;
+on("open", () => { headsUp.open = false; });
+
+// Folding it up again puts it away. If there is no more to it than the line, a click does so at once.
+const isWhole = () => !headsUp.open && !rest.childElementCount && firstLine.scrollWidth <= firstLine.clientWidth;
+const markWhole = () => headsUp.classList.toggle("whole", isWhole());
+new ResizeObserver(markWhole).observe(firstLine);
+function putAway() {
+  if (headsUp.contains(document.activeElement)) $("song-more").focus({ preventScroll: true });
+  setRead();
+  headsUp.hidden = true;
+}
+headsUp.querySelector("summary").addEventListener("click", (e) => {
+  if (!isWhole()) return;
+  e.preventDefault();
+  putAway();
 });
+headsUp.addEventListener("toggle", () => {
+  if (!state.job) return;
+  if (headsUp.open) setRead(); else if (isRead()) putAway();
+});
+$("heads-up-done").addEventListener("click", putAway);
 
 // ---- the score follows --------------------------------------------------
 // Whoever jumps or presses play wants to see the place in the score, too. Two
