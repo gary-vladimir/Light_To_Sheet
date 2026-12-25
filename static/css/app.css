@@ -692,6 +692,20 @@ button { cursor: pointer; }
   border-radius: 3px;
   pointer-events: none;
 }
+/* The bars that are repeated: their paper is a shade darker, and they stand in brackets. There is one piece
+   for each line of the score. The music stand shows them, too. */
+.loop-mark {
+  --mark: var(--sheet-ink, var(--paper-ink));
+  position: absolute; top: 0; left: 0; z-index: 0;
+  background: color-mix(in srgb, var(--mark) 5%, transparent);
+  pointer-events: none;
+}
+.loop-mark.begins::before, .loop-mark.ends::after {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 8px;
+  border: 2px solid color-mix(in srgb, var(--mark) 70%, transparent);
+}
+.loop-mark.begins::before { left: 0; border-left-width: 3px; border-right: 0; }
+.loop-mark.ends::after { right: 0; border-right-width: 3px; border-left: 0; }
 .playhead {
   position: absolute; top: 0; left: 0; z-index: 2; width: 2px;
   background: var(--paper-ink);
@@ -843,20 +857,6 @@ kbd {
     content: ""; position: absolute; right: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%;
     background: var(--ink); box-shadow: 0 0 0 2px var(--night-2);
   }
-  .transport-extras { flex-wrap: wrap; gap: 8px 12px; }
-  .transport-extras:not(.open) { display: none; }
-}
-@media (max-width: 1000px) {
-  /* The room goes to the title. */
-  .menu-word, .menu-btn .fold-sign { display: none; }
-  .menu-sign { display: block; }
-  .menu-btn { width: 40px; height: 40px; padding: 0; justify-content: center; border: 0; color: var(--ink-soft); }
-}
-/* A phone, or a tablet held upright: one pane at a time, the tools in the menu.
-   (layout.js asks the same questions.) */
-@media (max-width: 900px), (max-width: 1000px) and (max-height: 500px) {
-  .studio-head { min-height: 48px; gap: 8px; padding-top: 4px; padding-bottom: 4px; }
-  .home { padding: 0 6px 0 2px; }
 }
 /* On a tablet and in a narrow window that is what one sets once: the metronome and the
    volume. They unfold into a row above, ended by an empty line as wide as the bar. */
@@ -877,14 +877,29 @@ kbd {
 @media (max-width: 700px), (max-width: 1000px) and (max-height: 500px) {
   .transport { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
   .transport-line { flex: none; }
-  .song-title { font-size: 1.2rem; }
-  .head-end { flex: none; gap: 4px; }
+  .transport-extras { flex-wrap: wrap; gap: 8px 12px; }
+  .transport-extras:not(.open) { display: none; }
   .loop { order: 1; margin-left: auto; }
 }
 @media (max-width: 700px), (max-width: 780px) and (max-height: 500px) {
   /* A row of its own, also while there is only the button in it: nothing moves when the bars come in beside it. */
   .loop { flex: 1 0 100%; flex-direction: row; min-height: 40px; }
   .transport-extras .volume, .volume input { flex: 1; }
+}
+@media (max-width: 1000px) {
+  /* The room goes to the title. */
+  .menu-word, .menu-btn .fold-sign { display: none; }
+  .menu-sign { display: block; }
+  .menu-btn { width: 40px; height: 40px; padding: 0; justify-content: center; border: 0; color: var(--ink-soft); }
+}
+/* A phone, or a tablet held upright: one pane at a time, the tools in the menu.
+   (layout.js asks the same questions.) */
+@media (max-width: 900px), (max-width: 1000px) and (max-height: 500px) {
+  .studio-head { min-height: 48px; gap: 8px; padding-top: 4px; padding-bottom: 4px; }
+  .home { padding: 0 6px 0 2px; }
+  .song-title { font-size: 1.2rem; }
+  .head-end { flex: none; gap: 4px; }
+  .studio-head:has(.song-title:focus) .view-switch { display: none; }      /* a new name wants more room than is left there */
   .song-panel { right: 0; width: 360px; }
   .pane-bar { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
 
@@ -930,7 +945,6 @@ kbd {
 
   .sheet-pane { display: grid; grid-template: auto auto minmax(0, 1fr) / auto minmax(0, 1fr); }
   /* It stays while notes are corrected: the paper keeps its width. */
-  .studio-head:has(.song-title:focus) .view-switch { display: none; }      /* a new name wants more room than is left there */
   .sheet-pane:has(> .fix-bar:not([hidden])) > .sheet-bar { display: flex; }
   .sheet-bar {
     grid-area: 1 / 1 / -1 / 2; flex-direction: column; gap: 4px;
@@ -989,7 +1003,7 @@ html.printing #osmd { width: 794px; }
   html { color-scheme: light; }          /* or else the margins come out black */
   html, body, .app { height: auto !important; overflow: visible !important; background: #fff !important; }
   .topbar, .stage, .waiting, .studio-head, .heads-up, .roll-pane, .divider, .pane-bar, .notation, .transport,
-  .bar-cursor, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
+  .bar-cursor, .loop-mark, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
   .studio, .benches, .sheet-pane, .paper-wrap, .paper {
     display: block !important; overflow: visible !important; height: auto !important; container-type: normal !important;
     background: #fff !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; border: 0 !important;

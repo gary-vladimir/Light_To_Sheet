@@ -28,3 +28,20 @@ export function barAt(starts, time) {
   while (bar + 2 < starts.length && starts[bar + 1] <= time + 0.01) bar++;
   return bar;
 }
+
+/**
+ * Where bars that are repeated lie on the paper: one piece for each line of the
+ * score, { line, x, y, w, h, begins, ends }. first and last are counted from 0;
+ * bars are those of a SheetView, and the pieces are in the same units.
+ */
+export function loopPieces(bars, [first, last]) {
+  const pieces = [];
+  for (const bar of bars.slice(first, last + 1)) {
+    if (!bar) continue;
+    const { line, x, y, w, h } = bar, piece = pieces.at(-1);
+    if (piece && piece.line === line) piece.w = x + w - piece.x;
+    else pieces.push({ line, x, y, w, h, begins: !piece, ends: false });
+  }
+  if (pieces.length) pieces.at(-1).ends = true;
+  return pieces;
+}

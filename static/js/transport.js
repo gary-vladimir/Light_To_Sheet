@@ -2,9 +2,9 @@
 // speed, volume and which hands are heard.
 
 import { $, clamp, clock } from "./util.js";
-import { barAt, barSpan, barStarts, countBars } from "./bars.js";
+import { barAt, barSpan, barStarts, countBars, loopPieces } from "./bars.js";
 import { shortcut } from "./keys.js";
-import { currentDoc, on, player } from "./studio.js";
+import { currentDoc, on, player, sheet } from "./studio.js";
 
 // ---- play and the clock ---------------------------------------------
 function syncPlayButton() {
@@ -70,6 +70,9 @@ export function endLoop() {
   applyLoop();
 }
 
+/** The bars that are being repeated: [first, last], counted from 0, or null. */
+export const loopedBars = () => (player.loop ? [loop.from - 1, loop.to - 1] : null);
+
 export function toggleLoop() {
   if (loop.on) return endLoop();
   // Four bars, starting with the one being played.
@@ -91,6 +94,22 @@ $("loop-to").addEventListener("change", () => {
   applyLoop();
 });
 shortcut("l", "Loop", toggleLoop);
+
+// They are marked in the score, a little beyond its staves above and below.
+const BEYOND = 8;
+function markLoop() {
+  const range = loopedBars();
+  $("loop-marks").replaceChildren(...(range ? loopPieces(sheet.bars, range) : []).map(({ x, y, w, h, begins, ends }) => {
+    const mark = document.createElement("div");
+    mark.className = `loop-mark${begins ? " begins" : ""}${ends ? " ends" : ""}`;
+    mark.style.transform = `translate(${x}px, ${y - BEYOND}px)`;
+    mark.style.width = `${w}px`;
+    mark.style.height = `${h + 2 * BEYOND}px`;
+    return mark;
+  }));
+}
+player.addEventListener("loop", markLoop);
+on("drawn", markLoop);
 
 // ---- metronome ------------------------------------------------------
 function toggleMetronome() {
