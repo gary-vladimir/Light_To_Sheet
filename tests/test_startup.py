@@ -429,7 +429,9 @@ def test_the_container_starts_and_stops(tmp_path):
         (tmp_path / "start.sh").write_text(f.read().replace("0.0.0.0", "127.0.0.1"))     # not for the whole network
     gunicorn = tmp_path / "bin" / "gunicorn"                    # the one of this Python, wherever it is
     gunicorn.parent.mkdir()
-    gunicorn.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m gunicorn "$@"\n')
+    # Its worker begins by looking up the user's name, and doesn't need it. A busy Mac may never answer that after a fork.
+    gunicorn.write_text(f'#!/bin/sh\nexec "{sys.executable}" -c "import gunicorn.util; gunicorn.util.get_username = str; '
+                        """from gunicorn.app.wsgiapp import run; run('gunicorn')" "$@"\n""")
     gunicorn.chmod(0o755)
 
     with socket.socket() as probe:
