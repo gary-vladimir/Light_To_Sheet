@@ -11,7 +11,9 @@ both lines together. In real videos the edge of a block changes the light by
 
 So the light is followed column by column. It counts from the step it came
 with to the step it leaves with, less what was there before it came: the smoke
-the block falls through. Light that never came down the lane is no block.
+the block falls through. A block whose front or outline is brighter than the
+rest of it leaves in two steps, and counts until the second. Light that never
+came down the lane is no block.
 """
 
 from __future__ import annotations
