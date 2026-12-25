@@ -14,12 +14,26 @@ function loadOsmd() {
     osmdLoading = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = OSMD_URL;
-      script.onload = resolve;
+      script.onload = () => { straightenRests(window.opensheetmusicdisplay); resolve(); };
       script.onerror = () => { osmdLoading = null; reject(new Error("notation renderer unavailable")); };
       document.head.appendChild(script);
     });
   }
   return osmdLoading;
+}
+
+// In the bass clef, OSMD 1.9.0 draws a rest that has a place of its own (display-step) one line too high.
+function straightenRests({ VexFlowConverter, ClefEnum }) {
+  const pitch = VexFlowConverter.pitch, steps = "cdefgab";
+  VexFlowConverter.pitch = (at, isRest, clef, head, octaves) => {
+    const found = pitch.call(VexFlowConverter, at, isRest, clef, head, octaves);
+    if (isRest && octaves === undefined && clef.ClefType === ClefEnum.F) {
+      const [, step, octave] = /^([a-g])n\/(-?\d+)/.exec(found[0]);
+      const line = steps.indexOf(step) + 7 * Number(octave) - 2;
+      found[0] = `${steps[line % 7]}n/${Math.floor(line / 7)}`;
+    }
+    return found;
+  };
 }
 
 // On paper the hands keep their colours, darkened to read on cream.
