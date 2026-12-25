@@ -231,7 +231,7 @@ def static_file(name: str):
 @app.route("/api/config")
 def api_config():
     """What the page was told from the start. It asks this to hear whether the server is awake."""
-    return jsonify(page.settings)
+    return jsonify(page_settings(auth=AUTH_ENABLED))
 
 
 # ---------------------------------------------------------------------------
