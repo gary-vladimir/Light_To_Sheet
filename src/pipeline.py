@@ -29,7 +29,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import FORMAT_VERSION, MAX_DURATION_SECONDS, one_line
+from . import FORMAT_VERSION, MAX_DURATION_SECONDS, one_line, score_version
 from .corrections import FIRST_ADDED, Edits
 from .edges import measure_look_offset
 from .errors import TranscriptionError, VideoError
@@ -578,6 +578,7 @@ def transcribe(
         gap = decoded.roll.confirm_shift * decoded.survey.speed / decoded.roll.rows_per_second
         keyboard_jpeg = encode_jpeg(keyboard_image(decoded.survey, gap))
 
+    musicxml = score_to_musicxml(music.score)
     document = {
         "version": FORMAT_VERSION,
         "title": title,
@@ -613,13 +614,14 @@ def transcribe(
         "maybe": _doubts(decoded, music, settings.transpose),
         "music": music.music_dict(),
         "summary": _summary(music.notes),
+        "score_version": score_version(musicxml.encode("utf-8")),
     }
     document["warnings"] = _warnings(document)
     progress("render", 1.0, "Done")
     return Transcription(
         title=title,
         document=document,
-        musicxml=score_to_musicxml(music.score),
+        musicxml=musicxml,
         midi=notes_to_midi(music.notes, music.meter, music.key, title, music.keys),
         roll_jpeg=roll_jpeg,
         keyboard_jpeg=keyboard_jpeg,
@@ -659,6 +661,7 @@ def reinterpret(document: dict, settings: Settings | None = None, title: str | N
         edits = Edits.from_dict(document.get("edits"), document)
     title = one_line(title or document.get("title") or "") or "Untitled"
     music = interpret(raw, settings, title, edits)
+    musicxml = score_to_musicxml(music.score)
 
     updated = dict(document)
     updated["version"] = FORMAT_VERSION
@@ -669,10 +672,11 @@ def reinterpret(document: dict, settings: Settings | None = None, title: str | N
     updated["notes"] = music.notes_list()
     updated["music"] = music.music_dict()
     updated["summary"] = _summary(music.notes)
+    updated["score_version"] = score_version(musicxml.encode("utf-8"))
     updated["warnings"] = _warnings(updated)
     return Transcription(
         title=title,
         document=updated,
-        musicxml=score_to_musicxml(music.score),
+        musicxml=musicxml,
         midi=notes_to_midi(music.notes, music.meter, music.key, title, music.keys),
     )

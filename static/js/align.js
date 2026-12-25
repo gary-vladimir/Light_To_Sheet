@@ -13,6 +13,8 @@ const KEY_LENGTH = 2.9;              // black keys, in white-key widths
 const LEAN = { 1: -0.08, 2: 0.08, 4: -0.14, 5: 0, 6: 0.14 };
 const PRESETS = { 88: [21, 108], 76: [28, 103], 61: [36, 96], 49: [36, 84] };
 const LOWEST = 12, HIGHEST = 120;
+// The server lets a video go when nobody has needed it for an hour, or sooner when others need the room.
+const GONE = "This video isn't on the server any more. “Transcribe” brings it back, and everything you have set stays.";
 
 const stepWhite = (midi, by) => {
   let m = midi;
@@ -117,7 +119,11 @@ export class AlignView {
     try {
       const image = still ? this.plate : await this._picture(`t=${wanted}`);
       if (image && this.shown === wanted) { this.image = image; this.draw(); }
-    } catch { /* the last picture stays */ }
+    } catch (err) {
+      if (this.shown !== wanted) return;
+      this.shown = "";                   // the last picture stays, and this one is asked for again
+      if (err.type === "upload_gone") { this.problem = GONE; this.update(); }
+    }
   }
 
   // ---------------------------------------------------------------- the fit
@@ -534,7 +540,7 @@ export class AlignView {
         this.update();
       }
     } catch (err) {
-      this.problem = err.message;
+      this.problem = err.type === "upload_gone" ? GONE : err.message;
       this.update();
     } finally {
       button.disabled = false;

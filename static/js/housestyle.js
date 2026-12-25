@@ -88,10 +88,14 @@ function breakTitle(title, room, widthOf) {
 }
 
 function mendRests({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
-  // Rests stand where the score says. The library would push them on, taking the first voice for the upper one.
   const staveNote = VexFlowConverter.StaveNote;
   VexFlowConverter.StaveNote = (entry) => {
+    // For a rest the library looks at what is beside it, and breaks off at a column that has nothing but a chord name.
+    const { parentMeasure: bar } = entry.parentStaffEntry, { staffEntries: columns } = bar;
+    bar.staffEntries = columns.filter((column) => column.graphicalVoiceEntries.length);
     const note = staveNote.call(VexFlowConverter, entry);
+    bar.staffEntries = columns;
+    // Rests stand where the score says. The library would push them on, taking the first voice for the upper one.
     note.shiftRestVerticalDisabled = true;
     return note;
   };

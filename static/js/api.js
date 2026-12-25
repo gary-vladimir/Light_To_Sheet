@@ -110,12 +110,20 @@ export function updateJob(id, body, { atOnce = false } = {}) {
   return atOnce ? ask() : inTurn(id, ask);
 }
 
-/** A job file as a Blob (the server needs the auth header, so no plain links). */
-export async function getFile(jobId, name) {
+async function file(jobId, name) {
   const response = await request(`/api/jobs/${jobId}/files/${encodeURIComponent(name)}`,
     { cache: name.endsWith(".jpg") ? "default" : "no-store" });
   if (!response.ok) throw new ApiError(response.status, null);
-  return response.blob();
+  return response;
+}
+
+/** A job file as a Blob (the server needs the auth header, so no plain links). */
+export const getFile = async (jobId, name) => (await file(jobId, name)).blob();
+
+/** The score as it is now: { xml, version }. A song says which version is its own (score_version). */
+export async function getScore(jobId) {
+  const response = await file(jobId, "sheet.musicxml");
+  return { xml: await response.text(), version: response.headers.get("Score-Version") };
 }
 
 /** Send a piece of a file. Resolves to how much of the file the server has now. */
@@ -217,7 +225,7 @@ export const dropUpload = (id) => json(`/api/uploads/${id}`, { method: "DELETE",
 /** A picture from an uploaded video: query is "t=<seconds>" or "plate=1". */
 export async function getFrame(uploadId, query) {
   const response = await request(`/api/uploads/${uploadId}/frame?${query}`);
-  if (!response.ok) throw new ApiError(response.status, null);
+  if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
   return response.blob();
 }
 

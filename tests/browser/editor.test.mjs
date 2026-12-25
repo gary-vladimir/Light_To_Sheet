@@ -566,15 +566,24 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
     await phone.waitFor(() => document.querySelector("#fix-bar").getClientRects().length);
   }
   // With every place checked there is room for the count, and what it unfolds stays within the window.
-  await phone.tap("#places-check");
-  for (let i = 0; i < 3; i++) await phone.tap("#check-no");
-  for (const bar of ["#fix-bar", "#roll-bar"]) {
-    if (bar === "#roll-bar") await phone.tap("#tab-roll");
+  const unfolds = async (bar, width) => {
     await phone.waitFor((bar) => document.querySelector(`${bar} #fixes`)?.getClientRects().length, { args: [bar] });
     await phone.tap("#fixes-more");
     const { x, w } = await phone.box("#fixes-panel");
-    assert.ok(x >= 0 && x + w <= 375, `${bar}: from ${x} to ${x + w}`);
+    assert.ok(x >= 0 && x + w <= width, `${bar}: from ${x} to ${x + w} of ${width}`);
     await phone.tap("#fixes-more");
+  };
+  await phone.tap("#places-check");
+  for (let i = 0; i < 3; i++) await phone.tap("#check-no");
+  await unfolds("#fix-bar", 375);
+  await phone.tap("#tab-roll");
+  await unfolds("#roll-bar", 375);
+  // In a wider window there is also room for it beside a place that is still to be checked.
+  await phone.tap("#fixes-undo");
+  for (const width of [527, 580, 620]) {
+    await phone.size({ width, height: 812, mobile: true });
+    assert.ok(await shown("#doubts-open", phone));
+    await unfolds("#roll-bar", width);
   }
   assert.deepEqual(phone.problems, []);
   await phone.close();

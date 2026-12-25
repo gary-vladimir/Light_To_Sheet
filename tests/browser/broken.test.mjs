@@ -164,6 +164,38 @@ test("a transcription survives a server that is busy, one that forgets, a tunnel
   await page.eval((id) => fetch(`/api/jobs/${id}`, { method: "DELETE" }), song);
 });
 
+test("a video that the server didn't keep is missed at the alignment, and brought back by Transcribe", async () => {
+  const slow = { timeout: 120000 }, busy = { error_type: "busy", error: "The server is busy. Please try again in a minute." };
+  const says = (part) => page.waitFor((part) => document.querySelector("#align-status").textContent.includes(part), { args: [part], ...slow });
+  const lost = async () => {
+    const [last] = gate.took("PUT /api/uploads/").slice(-1);
+    await fetch(`${BASE_URL}${last.split(" ")[1].split("?")[0]}`, { method: "DELETE" });
+  };
+  await page.upload("#file-input", [join(import.meta.dirname, "../../static/sample/ode-to-joy.mp4")]);
+  await page.click("#go");
+  await page.waitFor(() => document.querySelector("#app").dataset.scene === "align", slow);
+  await lost();
+  await page.eval(() => {
+    document.querySelector("#align-scrub").value = "8";
+    document.querySelector("#align-scrub").dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await says("isn't on the server any more. “Transcribe” brings it back");
+  await page.click("[data-align-key='low:1']");
+  await says("fits");
+  await page.click("#align-find");
+  await says("isn't on the server any more. “Transcribe” brings it back");
+
+  // It does, and then the picture is the one that was asked for.
+  gate.forget();
+  let asked = 0;
+  gate.fail(400, 1, { of: (path) => path === "/api/process" && ++asked === 2, says: busy });
+  await page.click("#align-go");
+  await says(busy.error);
+  assert.equal(gate.took("POST /api/uploads").length, 1);
+  await gate.took.soon("/frame?t=8.00");
+  await page.click("#align-back");
+});
+
 test("a page that was put away comes back to its work, which may be called off or gone by now", async () => {
   const id = "00000000-0000-4000-8000-000000000001";
   const back = async () => {

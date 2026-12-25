@@ -27,9 +27,10 @@ after(() => browser.close());
  * the middle, the same notes without a name, and a name over a bar's rest. The
  * left hand is pedalled throughout; now and then it has an 8vb line, or rests.
  * With fingers there are some for whole chords, which takes room; and beside the
- * highest of them a name stands where the right hand strikes nothing.
+ * highest of them a name stands where the right hand strikes nothing. With rests
+ * such a name is followed by one.
  */
-function piece(bars, { fingers = false, title = "Made up" } = {}) {
+function piece(bars, { fingers = false, rests = false, title = "Made up" } = {}) {
   const long = ["B", -1, "major-seventh", "maj7", "F"], longToo = ["F", 1, "minor-seventh", "m7", "C"], short = ["G", 0, "diminished", "dim"];
   const name = ([root, alter, kind, text, bass]) => `<harmony><root><root-step>${root}</root-step><root-alter>${alter}</root-alter></root>
     <kind text="${text}">${kind}</kind>${bass ? `<bass><bass-step>${bass}</bass-step></bass>` : ""}<staff>1</staff></harmony>`;
@@ -41,10 +42,11 @@ function piece(bars, { fingers = false, title = "Made up" } = {}) {
   const note = (staff, [step, octave], ticks, more) => sound(staff, `<pitch><step>${step}</step><octave>${octave}</octave></pitch>`, ticks, more);
   const hand = fingers ? `<notations><technical>${[1, 2, 3, 4, 5].map((n) => `<fingering>${n}</fingering>`).join("")}</technical></notations>` : "";
   const quarters = (between) => note(1, "A4", 1) + note(1, "C5", 1) + between + note(1, "E5", 1) + note(1, "G5", 1);
+  const held = `${note(1, "D5", 2)}<backup><duration>1</duration></backup>${name(long)}<forward><duration>1</duration></forward>`;
   const above = [
     name(long) + note(1, "D5", 2, hand) + name(longToo) + note(1, "C5", 2),
     quarters(name(short)),
-    fingers ? `${note(1, "D5", 2)}<backup><duration>1</duration></backup>${name(long)}<forward><duration>1</duration></forward>${note(1, "C5", 1)}${note(1, "A5", 1, hand)}` : quarters(""),
+    fingers ? held + note(1, "C5", 1) + note(1, "A5", 1, hand) : rests ? held + sound(1, "<rest/>", 2) : quarters(""),
     name(long) + mark(1, "<dynamics><mf/></dynamics>") + sound(1, '<rest measure="yes"/>', 4),
   ];
   const middle = "<rest><display-step>D</display-step><display-octave>3</display-octave></rest>";
@@ -163,6 +165,11 @@ test("there is more air between two lines of music than within one", async () =>
   });
   assert.ok(air.length > 10);
   assert.ok(Math.min(...air) > 2, `${Math.min(...air)} spaces between two lines`);
+});
+
+test("a chord name may stand over a note that is held, with a rest after it", async () => {
+  await show(8, { rests: true });
+  assert.deepEqual(await page.eval(() => [document.querySelector("#paper-status").textContent, window.video2notes.sheet.bars.length]), ["", 8]);
 });
 
 /** Print a piece. For every page: its title, the height of a staff in mm, what is between its systems, and how many chord names touch a finger number. */

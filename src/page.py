@@ -31,7 +31,7 @@ VERSION_LENGTH = 10
 
 # What the service worker keeps from the start. Not the sample video: that one
 # is only fetched when somebody asks for it.
-_KEPT_FOLDERS = ("css/", "js/", "icons/", "fonts/")
+_KEPT_FOLDERS = ("css/", "js/", "icons/")
 
 
 def page_settings(auth: bool = True) -> dict:
@@ -136,7 +136,8 @@ class Page:
         with open(_template(self.root), encoding="utf-8") as f:
             html = f.read()
         # A browser finds out about modules one level at a time, with a round trip
-        # for each. Named at the top, they all come at once.
+        # for each. Named at the top, they all come at once, and with them the file of
+        # the piano's worker: when a song is opened, this version may be gone from here.
         ahead = "".join(f'  <link rel="modulepreload" href="/static/{name}">\n'
                         for name in files if name.startswith("js/"))
         html = html.replace("</head>", f"{ahead}</head>", 1)

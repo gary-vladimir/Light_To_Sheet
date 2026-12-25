@@ -1,5 +1,5 @@
 // The same song open twice, in two tabs or on two devices: what is corrected
-// here and there comes together.
+// here and there comes together, and a score is shown with the song it belongs to.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { launch, openSong } from "./chrome.mjs";
@@ -131,4 +131,47 @@ test("what couldn't be sent is kept, and laid over what has been corrected since
   await onServer([a.id, b.id].sort((x, y) => x - y));
   await settled(again);
   assert.deepEqual(problems(again), []);
+});
+
+/**
+ * Open the song while somebody else changes it: each time this page asks for the score, another
+ * one of these metres is chosen just before. Resolves to what the page shows in the end.
+ */
+async function openWhile(metres) {
+  await clear();
+  const page = await browser.page({ width: 1280, height: 800 });
+  await page.before((song, metres) => {
+    const { fetch } = window;
+    window.asked = 0;
+    window.fetch = async (address, options) => {
+      if (/sheet\.musicxml$/.test(address)) {
+        window.asked++;
+        const settings = { time_signature: metres.shift() };
+        if (settings.time_signature) await fetch(song, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings }) });
+      }
+      return fetch(address, options);
+    };
+  }, SONG, metres);
+  await openSong(page, BASE_URL, SONG_ID);
+  const shown = await page.eval(() => {
+    const { sheet, state } = window.video2notes, { music } = state.job.transcription;
+    const drawn = sheet.bars.flatMap((bar) => (bar ? bar.heads : [])).length;
+    return { metre: music.time_signature_name, control: document.querySelector("#set-time").value, known: drawn / music.noteheads.length, asked: window.asked };
+  });
+  shown.said = await said(page);
+  assert.deepEqual(problems(page), []);
+  await page.close();
+  await fetch(SONG, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings: {} }) });
+  return shown;
+}
+
+test("a score that has become another one since the song was fetched is shown with the song as it is now", async () => {
+  assert.deepEqual(await openWhile(["2/4"]), { metre: "2/4", control: "2/4", known: 1, asked: 2, said: "" });
+  assert.deepEqual(await openWhile(["2/4", "6/8"]), { metre: "6/8", control: "6/8", known: 1, asked: 3, said: "" });
+});
+
+test("when it becomes another one again and again, that has an end", async () => {
+  const { asked, known } = await openWhile(["2/4", "6/8", "3/4", "2/4", "6/8"]);
+  assert.equal(asked, 3);
+  assert.ok(known < 1);
 });

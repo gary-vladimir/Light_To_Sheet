@@ -134,7 +134,7 @@ export function closeJob() {
 }
 
 /** (Re)load everything that depends on the transcription document. */
-export function showSong(doc, { keepPosition }) {
+export function showSong(doc, { keepPosition, tries }) {
   const music = doc.music;
 
   if (keepPosition) player.setNotes(doc.notes, ...spanOf(doc.notes, music));
@@ -146,10 +146,15 @@ export function showSong(doc, { keepPosition }) {
   if (!keepPosition) sheet.expect();
   emit("song", doc);
   state.dirty = true;
-  return showScore(keepPosition);
+  return showScore(keepPosition, tries);
 }
 
-async function showScore(keepPlace) {
+/**
+ * Fetch the score and show it. When both have been changed since the song was
+ * fetched, on another device for example, the song is fetched anew as well.
+ * After so many tries the score is shown as it is.
+ */
+async function showScore(keepPlace, tries = 3) {
   const job = state.job;
   // A newer version of the song may come while the score waits for its turn.
   while (keepPlace && !awaited && holds.some((hold) => hold())) {
@@ -157,8 +162,14 @@ async function showScore(keepPlace) {
     if (state.job !== job) return;
   }
   try {
-    const xml = await (await api.getFile(job.job_id, "sheet.musicxml")).text();
-    if (state.job === job) await sheet.show(xml, job.transcription.music, { keepPlace });
+    const { xml, version } = await api.getScore(job.job_id), { score_version: own, music } = job.transcription;
+    if (state.job !== job) return;
+    if (own && version && version !== own && tries > 1) {            // (songs from earlier releases don't say which is theirs)
+      const newer = await api.getJob(job.job_id);
+      if (state.job === job) await showAgain(newer, tries - 1);
+      return;
+    }
+    await sheet.show(xml, music, { keepPlace });
   } catch {
     if (state.job === job) sheet.missing(() => coming(showScore(false)));
   }
@@ -217,7 +228,7 @@ async function settled() {
  * on another device. If another song was opened in the meantime, nothing happens.
  */
 export const renew = (job) => coming(showAgain(job));
-async function showAgain(job) {
+async function showAgain(job, tries) {
   if (!isOpen(job)) return;
   const renamed = job.title !== state.job.title;
   state.job = job;
@@ -225,7 +236,7 @@ async function showAgain(job) {
     if (document.activeElement !== titleEl) showTitle(job);
     emit("renamed");
   }
-  if (job.transcription) await showSong(job.transcription, { keepPosition: true });
+  if (job.transcription) await showSong(job.transcription, { keepPosition: true, tries });
 }
 
 /** Change the open song on the server and show what comes back; a refusal is thrown. Corrections have a way of their own. */

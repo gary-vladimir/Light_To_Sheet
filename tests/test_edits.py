@@ -788,6 +788,22 @@ def test_the_version_of_corrections_differs_when_they_do_and_only_then(client, t
     assert stored and not any("edits_version" in text for text in stored)   # it is worked out when it is sent
 
 
+def test_a_song_says_which_score_is_its_own(client):                        # noqa: F811
+    job_id = _saved_song(version=2)                                         # it is brought up to date when it is opened
+
+    def version() -> str:
+        own = _open(client, job_id)["score_version"]
+        score = client.get(f"/api/jobs/{job_id}/files/sheet.musicxml", headers={"Accept-Encoding": "gzip"})
+        assert score.headers["Score-Version"] == own
+        return own
+
+    seen = [version()]
+    for change in ({"settings": {"time_signature": "3/4"}}, {"title": "Other"}, {"edits": {"deleted": [1]}}):
+        assert _correct(client, job_id, **change)["score_version"] == version()
+        seen.append(version())
+    assert len(set(seen)) == 4
+
+
 @pytest.fixture()
 def busy(client, monkeypatch):                                              # noqa: F811
     """A song on which the server works until it is told to ``finish``; ``started`` says that it has begun."""
