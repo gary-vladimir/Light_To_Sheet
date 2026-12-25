@@ -23,7 +23,7 @@ import "./layout.js";
 import "./editor.js";
 import "./fingering.js";
 import "./stand.js";
-import "./original.js";
+import { keepVideo } from "./original.js";
 import "./practice.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -232,6 +232,7 @@ async function run(url, { sample = false } = {}) {
         }
         state.upload = null;
         align.close();
+        if (file) keepVideo(job.job_id, file);          // to watch it along with the score
         clearFile();
         urlInput.value = "";
         openJob(job);

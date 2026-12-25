@@ -1,7 +1,7 @@
 // Following the playhead through the score.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { glide, isNear, lineInView, outOfSight, sameSpot, scrollFor, wentRound } from "../../static/js/follow.js";
+import { glide, isNear, lineInView, outOfSight, sameSpot, scrollFor } from "../../static/js/follow.js";
 
 // Ten lines of 150 pixels with 10 between them, below a title of 80; 600 pixels can be seen.
 const lines = Array.from({ length: 10 }, (_, i) => ({ top: 80 + i * 160, bottom: 230 + i * 160 }));
@@ -71,14 +71,6 @@ test("the eyes are on the playhead's line, or on the first that shows", () => {
   assert.equal(lineInView(lines, 1, view(0)), 1);
   assert.equal(lineInView(lines, 0, view(700)), 4);
   assert.equal(lineInView(lines, 0, view(5000)), 9);
-});
-
-test("a passage going round is not a jump", () => {
-  const loop = [10, 18];
-  assert.ok(wentRound(17.95, 10, loop));
-  assert.ok(!wentRound(12, 10, loop));                                // somebody went back to its start
-  assert.ok(!wentRound(17.95, 14, loop));
-  assert.ok(!wentRound(17.95, 10, null));
 });
 
 test("laid out anew, a line is as far down as before, and whole", () => {

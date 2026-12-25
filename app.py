@@ -122,6 +122,34 @@ def valid_id(value: str) -> str:
         raise ValueError("Invalid ID")
 
 
+# A few locks for all songs: two songs that share one wait for each other now
+# and then, and nothing has to be tidied up.
+_turns = [threading.Lock() for _ in range(64)]
+PATIENCE_SECONDS = 20
+
+
+def in_turn(handler):
+    """Decorator: whoever wants something of a song waits until the one before is done with it.
+
+    A song is read, worked on for a moment and written back as a whole. If two
+    changes overlapped, such as a correction and a setting made within the
+    same second, each would write back the song without the other. That is
+    a matter of a second or two. Whatever takes much longer is stuck, and must
+    not lock everybody else out: then they go ahead.
+    """
+    def wrapper(user, job_id: str):
+        job_id = valid_id(job_id)
+        turn = _turns[hash((user["uid"], job_id)) % len(_turns)]
+        mine = turn.acquire(timeout=PATIENCE_SECONDS)
+        try:
+            return handler(user, job_id)
+        finally:
+            if mine:
+                turn.release()
+    wrapper.__name__ = handler.__name__
+    return wrapper
+
+
 @app.after_request
 def _security_headers(response):
     response.headers["X-Frame-Options"] = "DENY"
@@ -828,6 +856,7 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
 
 @app.route("/api/jobs/<job_id>", methods=["GET"])
 @api
+@in_turn
 def api_job(user, job_id: str):
     job_id = valid_id(job_id)
     store = storage.get_store()
@@ -839,6 +868,7 @@ def api_job(user, job_id: str):
 
 @app.route("/api/jobs/<job_id>", methods=["PATCH"])
 @api
+@in_turn
 def api_job_update(user, job_id: str):
     """Rename a job, re-notate it with different settings, or correct its notes.
 
@@ -852,7 +882,9 @@ def api_job_update(user, job_id: str):
     if not job:
         return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
 
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
     title = body.get("title")
     if title is not None:
         title = str(title).strip()
@@ -884,6 +916,7 @@ def api_job_update(user, job_id: str):
 
 @app.route("/api/jobs/<job_id>", methods=["DELETE"])
 @api
+@in_turn
 def api_job_delete(user, job_id: str):
     job_id = valid_id(job_id)
     if not storage.get_store().delete(user["uid"], job_id):
