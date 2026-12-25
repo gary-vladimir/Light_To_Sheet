@@ -238,7 +238,11 @@ test("a note picked in the score has the same menu", async () => {
   assert.deepEqual(await page.box("[data-step='pitch:1']"), plus);
   assert.equal(await rings(), 1);
   await page.click("#note-as-read");
-  assert.deepEqual(shape(await noteOf(head.id)), was);
+  // (Where both hands have one colour, the pitch decides about the hand, and the server says which.)
+  await page.waitFor((id, was) => {
+    const note = window.video2notes.roll.notes.find((n) => n.id === id);
+    return Object.keys(was).every((key) => note[key] === was[key]);
+  }, { args: [head.id, was], timeout: 60000 });
 
   // Escape: first the menu, then the note, then correcting.
   const state = () => page.eval(() => [!document.querySelector("#note-menu").hidden, window.video2notes.roll.selected !== null, !document.querySelector("#fix-bar").hidden]);

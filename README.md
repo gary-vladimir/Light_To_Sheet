@@ -51,11 +51,12 @@ built-in piano. On a phone, one of them fills the screen.
   YouTube or from a file that never leaves your device. Outlines over its falling
   notes show what was read, so a missed one stands out.
 - **Correct.** *Add notes* shows the video under the piano roll, and a click puts
-  in what was missed. Drag a note to move it or to make it longer or shorter.
-  Where smoke or other effects hid something, the app asks: "Is this a note?" In
-  the score, *Correct notes* moves a notehead to the other staff or removes it.
-  The score is engraved again around every change (rests, stems, beams, ties and
-  ledger lines included), and every change can be undone.
+  in what was missed. A note that is picked, in the piano roll or in the score, has
+  a menu for its pitch, start, length and hand; in the roll it can be dragged, too.
+  Where smoke or other effects hid something, the app asks: "Is this a note?" The
+  score is engraved again around every change (rests, stems, beams, ties and ledger
+  lines included). Every change can be undone, and corrections made on two devices
+  come together.
 - **Re-notate.** Tempo, time signature, key, bar-line position, octave and hand
   split can be changed. Where two readings of the bars fit almost equally well (a
   freely played piece), the other one is offered as a single click. The score,
