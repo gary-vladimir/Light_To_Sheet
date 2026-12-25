@@ -218,11 +218,13 @@ def grab_burst(
     fps: float,
     run_up: float = 0.0,
     straighten: str = "",
+    threads: int = 1,
 ) -> np.ndarray:
     """Return up to ``count`` consecutive frames starting at ``start`` seconds.
 
     Shape ``(n, H, W, 3)``; ``n`` may be smaller than ``count`` (or zero) near
-    the end of the file.
+    the end of the file. Every one of the ``threads`` keeps some pictures of its
+    own, which are 25 MB each in a phone's 4K recording.
     """
     width, height = size
     cmd = _base_cmd(path, start, None, run_up) + [
@@ -230,9 +232,7 @@ def grab_burst(
         "-vf", f"fps={fps:.6f},{straighten}scale={width}:{height}:flags=area",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
-    # One thread: every other one keeps some pictures of its own, which are 25 MB each in a phone's 4K
-    # recording, and several bursts are read at the same time anyway.
-    cmd[1:1] = ["-threads", "1"]
+    cmd[1:1] = ["-threads", str(threads)]
     # Straight into the array: pictures are big, and collecting them first would take twice the memory.
     frames = np.empty((count, height, width, 3), dtype=np.uint8)
     try:

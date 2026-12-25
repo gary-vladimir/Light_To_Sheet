@@ -38,10 +38,12 @@ BURST_COUNT = 16
 SEEK_RUN_UP = 6.0          # seconds of decode run-up for files that seek badly
 _NOISE_FLOOR = 36.0        # summed |BGR| difference below this is treated as background
 
+PIXELS_AT_ONCE = 2 * 1920 * 1088    # two decoders for full HD, one for anything larger
+
 _WORKERS = min(4, os.cpu_count() or 4)
 
-# Two decoders of a phone's 4K recording take 600 MB while a video is looked at,
-# so videos that come at the same time are looked at one after the other.
+# Decoders need the most memory of all while a video is looked at, so videos
+# that come at the same time are looked at one after the other.
 _turn = threading.RLock()
 
 
@@ -158,6 +160,17 @@ class Burst:
         return frames
 
 
+def decoders(info: VideoInfo) -> tuple[int, int]:
+    """How many bursts of a video are decoded at the same time, and with how many threads each.
+
+    Every decoder keeps a dozen pictures as they were recorded, and those of a
+    phone in 4K take 350 MB. So such a video has only one, which is as quick as
+    two when it has two threads.
+    """
+    at_once = max(1, min(_WORKERS, PIXELS_AT_ONCE // (info.width * info.height)))
+    return at_once, 1 if at_once > 1 else 2
+
+
 @dataclass
 class Samples:
     """Frames from all over the video, and the still picture behind them."""
@@ -193,13 +206,14 @@ def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = N
     usable = max(span - BURST_SECONDS, 0.0)
     count = BURST_COUNT if usable > 4.0 else max(3, int(usable) + 2)
     times = [start + usable * (i + 0.5) / count for i in range(count)]
+    at_once, threads = decoders(info)
 
     def grab(time: float, run_up: float) -> Burst | None:
-        frames = grab_burst(info.path, time, burst_frames, size, survey_fps, run_up, info.straighten)
+        frames = grab_burst(info.path, time, burst_frames, size, survey_fps, run_up, info.straighten, threads)
         return Burst(frames, still) if len(frames) >= 2 else None
 
     def grab_all(run_up: float) -> list[Burst]:
-        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=at_once) as pool:
             return [burst for burst in pool.map(lambda time: grab(time, run_up), times) if burst]
 
     def build_plate(found: list[Burst]) -> np.ndarray:

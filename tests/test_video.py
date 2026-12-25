@@ -33,6 +33,15 @@ def test_a_video_is_looked_at_in_as_many_pixels_whichever_way_it_is_held(size, l
 # Frames from all over a video
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("size, at_once, threads", [
+    ((640, 360), 4, 1), ((1280, 720), 4, 1), ((1920, 1080), 2, 1), ((1080, 1920), 2, 1), ((1180, 2556), 1, 2), ((3840, 2160), 1, 2),
+])
+def test_the_larger_the_picture_the_fewer_decoders(monkeypatch, size, at_once, threads):
+    """However many processors there seem to be: in a container that is often the number of the whole machine."""
+    monkeypatch.setattr(survey, "_WORKERS", 4)
+    assert survey.decoders(VideoInfo("", *size, fps=30, duration=10)) == (at_once, threads)
+
+
 @pytest.mark.parametrize("still", [False, True])
 def test_a_burst_gives_its_frames_back_as_they_were(still):
     frames = np.random.default_rng(1).integers(0, 256, (13, 36, 64, 3), dtype=np.uint8)
