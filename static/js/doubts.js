@@ -33,7 +33,7 @@ function start(first = null) {
   go(first || now.doubts.find((d) => d.end > player.time) || now.doubts[0]);
 }
 
-function stop() {
+function stopChecking() {
   if (!checking) return;
   const { putBack } = checking;
   checking = null;
@@ -44,6 +44,13 @@ function stop() {
   hint(null);
   putBack();
   state.dirty = true;
+}
+
+/** Correcting the roll is over for now, for something that needs the room: no adding, no checking, no note picked. */
+export function doneCorrecting() {
+  setAdding(false);
+  stopChecking();
+  letGo();
 }
 
 function go(doubt) {
@@ -61,7 +68,7 @@ function next() {
     const doubt = now.doubts.find((d) => d.key === list[(from + i) % list.length]);
     if (doubt) { go(doubt); return; }
   }
-  stop();
+  stopChecking();
   say("All places are checked.", 4000);
 }
 
@@ -83,14 +90,14 @@ function reply(isNote) {
   next();
 }
 
-$("doubts-open").addEventListener("click", () => (checking ? stop() : start()));
+$("doubts-open").addEventListener("click", () => (checking ? stopChecking() : start()));
 $("check-yes").addEventListener("click", () => reply(true));
 $("check-no").addEventListener("click", () => reply(false));
 $("check-later").addEventListener("click", next);
-$("check-done").addEventListener("click", stop);
+$("check-done").addEventListener("click", stopChecking);
 shortcut("y", "It's a note, while checking places", () => reply(true), { when: () => Boolean(current()) });
 shortcut("n", "Not a note, while checking places", () => reply(false), { when: () => Boolean(current()) });
-shortcut("Escape", null, stop, { when: () => Boolean(checking) && roll.selected == null, anywhere: true });
+shortcut("Escape", null, stopChecking, { when: () => Boolean(checking) && roll.selected == null, anywhere: true });
 
 function showButton() {
   const count = now.doubts.length;
@@ -107,8 +114,8 @@ onCorrected((stepped) => {
   if (again) go(again); else if (checking) showCard();
 });
 on("frame", () => { if (checking) showCard(); });
-on("open", stop);
-on("leave", stop);
+on("open", stopChecking);
+on("leave", stopChecking);
 
 // ---- on the roll -------------------------------------------------------------------
 roll.addLayer({
