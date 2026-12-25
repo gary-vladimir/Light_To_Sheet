@@ -35,7 +35,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from src.pitch import midi_of
+from src.pitch import midi_name, midi_of
 
 STEP = 0.02             # seconds between the moments a position of the sheet can fall on
 NEAR = 0.25             # seconds from a moment at which a note still speaks for it
@@ -67,6 +67,8 @@ def read_sheet(path: str) -> Sheet:
     """Read a truth file. Raises ValueError with the entry that is wrong."""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
+    if not isinstance(data, dict) or not data.get("notes"):
+        raise ValueError("no notes in it")
     notes = []
     for entry in data["notes"]:
         try:
@@ -78,8 +80,6 @@ def read_sheet(path: str) -> Sheet:
             notes.append(PrintedNote(int(bar), float(place), midi, hand, None if length is None else float(length)))
         except (TypeError, ValueError, KeyError, IndexError):
             raise ValueError(f"not a note: {json.dumps(entry)}") from None
-    if not notes:
-        raise ValueError("no notes in it")
     return Sheet(notes, float(data.get("quarters_per_bar", 4)))
 
 
@@ -99,7 +99,7 @@ def compare(sheet: Sheet, document: dict, musicxml: str) -> dict:
     bars_apart = Counter()
     for i, j in pairs.items():
         bar, place = written.get(played[j]["id"], (None, None))
-        if bar is not None and abs(place - sheet.notes[i].place) < 1e-6:
+        if bar is not None and abs(place - sheet.notes[i].place) < 0.02:        # 1.333 will do for a triplet
             bars_apart[bar - sheet.notes[i].bar] += 1
 
     lengths = _written_lengths(musicxml, heads)
@@ -121,8 +121,8 @@ def compare(sheet: Sheet, document: dict, musicxml: str) -> dict:
         # "2": [notes written long enough, notes of that length found]
         "long_enough": {f"{length:g}": count for length, count in sorted(long_enough.items())},
         "octave": octave,
-        "not_found": [[n.bar, n.place, n.midi] for i, n in enumerate(sheet.notes) if i not in pairs],
-        "extras": [[n["start"], n["midi"]] for j, n in enumerate(played) if j not in taken],
+        "not_found": [[n.bar, midi_name(n.midi), n.place] for i, n in enumerate(sheet.notes) if i not in pairs],
+        "extras": [[round(n["start"], 2), midi_name(n["midi"])] for j, n in enumerate(played) if j not in taken],
     }
 
 

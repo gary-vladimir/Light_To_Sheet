@@ -243,7 +243,7 @@ def test_a_score_unlike_the_sheet(sheet):
     document["music"]["noteheads"][2][3] += 6                   # an eighth late
     out = truth.compare(sheet, document, _xml(BARS))
     assert (out["found"], out["extra"], out["exact"], out["wrong_staff"]) == (4, 1, 3, 1)
-    assert out["not_found"] == [[1, 2.0, 62]]
+    assert out["not_found"] == [[1, "D4", 2.0]] and out["extras"] == [[2.0, "C#4"]]
 
 
 def test_a_sheet_an_octave_away_and_a_tempo_that_changes(sheet):
@@ -272,6 +272,11 @@ def _result(missed=(), invented=(), **more) -> dict:
             "asked": 0, "bars": 20, "tempo": 90, "steady": 0.5, "warnings": [], "seconds": 10.0, **more}
 
 
+def _sheet(**numbers) -> dict:
+    return {"notes": 100, "found": 90, "extra": 5, "exact": 80, "wrong_staff": 3, "long_enough": {"2": [7, 9]},
+            "octave": 0, "not_found": [], "extras": [], **numbers}
+
+
 A, B, C = [1.0, "C4", 0.5], [2.0, "D4", 0.5], [3.0, "E4", 0.5]
 
 
@@ -284,7 +289,7 @@ A, B, C = [1.0, "C4", 0.5], [2.0, "D4", 0.5], [3.0, "E4", 0.5]
     (_result(), _result(notes=50, bars=40, seconds=99.0), "THE SAME", False),    # just told, not judged
     (_result(), {"error": "No keyboard"}, "WORSE. Song: can't be read any more", True),
     ({"error": "No keyboard"}, _result(), "BETTER. Song: can be read now", False),
-    (_result(sheet={"found": 90}), _result(sheet={"found": 80}), "WORSE. Song: found 90 -> 80", True),
+    (_result(sheet=_sheet(found=90)), _result(sheet=_sheet(found=80)), "WORSE. Song: found 90 -> 80", True),
 ])
 def test_the_verdict(before, now, words, worse):
     said, got_worse = benchmark.verdict({"Song": now}, {"Song": before})
@@ -306,6 +311,13 @@ def test_only_new_places_are_listed_when_there_are_older_ones():
     assert "C4" not in text
 
 
+def test_the_sheet_is_told_too():
+    text = benchmark.report({"Song": _result(sheet=_sheet(found=92, not_found=[[5, "A3", 1.0]], octave=12))},
+                            {"Song": _result(sheet=_sheet())})
+    assert "90->92/100 +" in text and "7/9 =" in text
+    assert "now printed but not found: A3 bar 5" in text and "printed +12 semitones away" in text
+
+
 def test_saving_and_comparing(tmp_path, monkeypatch, capsys):
     for name in ("one.mp4", "two.mp4", "notes.txt"):
         (tmp_path / name).write_text("")
@@ -325,6 +337,12 @@ def test_saving_and_comparing(tmp_path, monkeypatch, capsys):
     assert set(benchmark.load(str(tmp_path / benchmark.SAVED))) == {"one", "two"}
 
 
-def test_no_videos_to_read(tmp_path):
+def test_what_cannot_be_read_is_said_at_once(tmp_path, capsys):
     with pytest.raises(SystemExit):
         benchmark.main([str(tmp_path)])
+    assert "no video to read" in capsys.readouterr().err
+    (tmp_path / "one.mp4").write_text("")
+    (tmp_path / "one.truth.json").write_text('{"notes": [[1, 0, "X9", "R"]]}')
+    with pytest.raises(SystemExit):
+        benchmark.main([str(tmp_path)])
+    assert 'one.truth.json: not a note: [1, 0, "X9", "R"]' in capsys.readouterr().err

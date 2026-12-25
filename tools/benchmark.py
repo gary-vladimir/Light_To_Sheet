@@ -29,6 +29,7 @@ people's and never belongs in the repository.
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import multiprocessing
 import os
@@ -98,10 +99,13 @@ def measure(path: str, pictures: str | None = None) -> dict:
         "warnings": document["warnings"],
         "seconds": round(seconds, 1),
     }
-    truth_file = os.path.splitext(path)[0] + ".truth.json"
-    if os.path.exists(truth_file):
-        out["sheet"] = truth.compare(truth.read_sheet(truth_file), document, result.musicxml)
+    if os.path.exists(_truth_file(path)):
+        out["sheet"] = truth.compare(truth.read_sheet(_truth_file(path)), document, result.musicxml)
     return out
+
+
+def _truth_file(video: str) -> str:
+    return os.path.splitext(video)[0] + ".truth.json"
 
 
 def _transcribe(path: str):
@@ -155,6 +159,8 @@ def draw(picture: blocks.Picture, notes: list[Block], found: blocks.Findings, na
     what it made of a block that is off.
     """
     os.makedirs(os.path.dirname(os.path.abspath(name)), exist_ok=True)
+    for old in glob.glob(glob.escape(name) + "-*-[0-9].png"):       # an earlier run may have found more
+        os.remove(old)
     kinds = {
         "missed": [(b, None) for b in found.missed],
         "invented": [(n, None) for n in found.invented],
@@ -220,7 +226,7 @@ class Number:
     title: str
     of: Callable[[dict], float | None]
     good: int = 0               # 1: the more the better, -1: the fewer the better, 0: just told
-    slack: float = 0            # so much worse is put up with
+    slack: float = 0            # so much worse is tolerated
     form: str = "{:g}"
     out_of: Callable[[dict], float | None] = lambda result: None
 
@@ -299,7 +305,7 @@ def _news(places: list[list], than: list[list]) -> list[list]:
 # On the terminal
 # ---------------------------------------------------------------------------
 
-LEGEND = "+ better   ! worse   ~ a little worse, put up with   = the same"
+LEGEND = "+ better   ! worse   ~ a little worse, tolerated   = the same"
 AT_MOST = 12                    # places listed per song and kind; the pictures show them all
 
 
@@ -330,8 +336,9 @@ def report(results: dict[str, dict], saved: dict[str, dict]) -> str:
         lines = _details(now, saved.get(name))
         if lines:
             parts.append(name + "\n" + "\n".join("  " + line for line in lines))
-    if any(name in saved for name in results):
-        parts.append(LEGEND)
+    stamps = sorted({f"{saved[name].get('saved')} at {saved[name].get('commit')}" for name in results if name in saved})
+    if stamps:
+        parts.append(f"{LEGEND}\nCompared with what was saved on {', '.join(stamps)}")
     return "\n\n".join(parts)
 
 
@@ -339,21 +346,29 @@ def _details(now: dict, before: dict | None) -> list[str]:
     """The suspicious places of a song: those that are new when there is something to compare with, else all."""
     if "error" in now:
         return [now["error"]]
+    if before is None or "error" in before:
+        before = None
     lines = []
-    compared = before is not None and "error" not in before
-    for kind in ("missed", "invented", "off"):
-        places = _news(now[kind], before[kind]) if compared else now[kind]
-        if places:
-            listed = ", ".join(f"{key} {seconds:.2f}" for seconds, key, _ in places[:AT_MOST])
-            more = f" and {len(places) - AT_MOST} more" if len(places) > AT_MOST else ""
-            lines.append(f"{'now ' if compared else ''}{kind}: {listed}{more}")
-        if compared and (gone := len(_news(before[kind], now[kind]))):
+
+    def tell(kind: str, places: list[list], were: list[list] | None, say=lambda p: f"{p[1]} {p[0]:.2f}") -> None:
+        new = places if were is None else _news(places, were)
+        if new:
+            more = f" and {len(new) - AT_MOST} more" if len(new) > AT_MOST else ""
+            lines.append(f"{kind if were is None else 'now ' + kind}: {', '.join(map(say, new[:AT_MOST]))}{more}")
+        if were and (gone := len(_news(were, places))):
             lines.append(f"no longer {kind}: {gone}")
+
+    for kind in ("missed", "invented", "off"):
+        tell(kind, now[kind], before and before[kind])
     if now["doubts"]:
         lines.append(f"{now['asked']} of its {now['doubts']} doubts are about these places")
-    if (now.get("sheet") or {}).get("octave"):
-        lines.append(f"printed {now['sheet']['octave']:+d} semitones away")
-    if compared:
+    if sheet := now.get("sheet"):
+        was = (before or {}).get("sheet")
+        tell("printed but not found", sheet["not_found"], was and was["not_found"], lambda p: f"{p[1]} bar {p[0]}")
+        tell("not printed", sheet["extras"], was and was["extras"])
+        if sheet["octave"]:
+            lines.append(f"printed {sheet['octave']:+d} semitones away")
+    if before:
         lines += [f"new warning: {w}" for w in now["warnings"] if w not in before["warnings"]]
     return lines
 
@@ -445,10 +460,15 @@ def main(arguments: list[str] | None = None) -> int:
         paths = [p for p in paths if any(part.lower() in song_name(p).lower() for part in options.song)]
     if not paths:
         parser.error(f"no video to read in {options.folder}")
+    for file in filter(os.path.exists, map(_truth_file, paths)):
+        try:
+            truth.read_sheet(file)
+        except ValueError as e:                 # better now than after a minute of reading videos
+            parser.error(f"{file}: {e}")
 
     print(f"Reading {len(paths)} {'song' if len(paths) == 1 else 'songs'}, {options.jobs} at once ...", file=sys.stderr)
     began = time.time()
-    results = run(paths, options.jobs, options.pictures)
+    results = run(paths, max(options.jobs, 1), options.pictures)
     print(f"{time.time() - began:.0f} seconds\n", file=sys.stderr)
 
     file = os.path.join(options.folder, SAVED)
