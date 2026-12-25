@@ -33,3 +33,7 @@ Thumbs.db
 # Written while the container is built (src/page.py, src/headstart.py)
 page.json
 files.txt
+
+# Put together for the edge (edge/build.py), and what Cloudflare's tool leaves behind
+edge/dist/
+edge/.wrangler/

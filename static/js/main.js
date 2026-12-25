@@ -15,6 +15,7 @@ import * as library from "./library.js";
 import { server } from "./server.js";
 import { settings, takeShared } from "./shell.js";
 import { closeJob, openJob, openJobById, state as studio } from "./studio.js";
+import { loadEngraver } from "./engraver.js";
 import "./transport.js";
 import "./notation.js";
 import "./corrections.js";
@@ -214,6 +215,7 @@ async function run(url, { sample = false } = {}) {
       }
       startSteps("Reading your video");
       setStep("survey", 0);
+      loadEngraver().catch(() => {});              // there is time for it now
       const transcribe = () => api.transcribe({ upload_id: video.upload_id, ...plan }, onStep, signal);
       try {
         let job;

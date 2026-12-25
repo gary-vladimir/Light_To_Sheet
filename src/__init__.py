@@ -13,6 +13,11 @@ __version__ = "2.0.0"
 
 MAX_DURATION_SECONDS = 30 * 60
 
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+# Uploads arrive in pieces: Cloud Run rejects request bodies over 32 MB, and
+# pieces give the browser honest progress and a way to resume.
+CHUNK_BYTES = 8 * 1024 * 1024
+
 # Written into every saved transcription.
 FORMAT_VERSION = 7
 

@@ -64,8 +64,8 @@ test("a visitor who isn't signed in wakes nobody up before doing something", asy
   await page.sleep(300);
   assert.deepEqual(gate.took("/api/"), []);
   await page.move("#url-input");
-  await page.waitFor(() => performance.getEntriesByName(`${location.origin}/api/config`).length);
-  assert.deepEqual(gate.took("/api/"), ["GET /api/config"]);
+  await gate.took.soon("/api/ready");
+  assert.deepEqual(gate.took("/api/"), ["GET /api/config", "GET /api/ready"]);
 });
 
 test("a press before that is carried out, after signing in", async () => {

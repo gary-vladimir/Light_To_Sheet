@@ -32,6 +32,7 @@ test("the page works at once, and says what the server is doing without moving",
   await page.waitFor(() => document.querySelector("#library-list li"));
   assert.equal(await said("start-waiting"), "");
   assert.equal(await place("#try-sample"), before);
+  assert.equal((await gate.took.soon("/api/ready")).length, 1, "it is asked to get everything else ready");
   assert.deepEqual(page.problems, []);
 });
 

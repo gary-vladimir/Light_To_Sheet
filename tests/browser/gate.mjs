@@ -11,6 +11,7 @@
 //   gate.awake();                      // back to normal
 //   gate.deploy("aaaaaaaaaa");         // from now on the page is served as this version
 //   gate.took("/api/");                // the requests that got here, "GET /api/config"
+//   await gate.took.soon("/api/");     // the same, once there is one
 //
 // Every module says which version it came with: in the page, `editions` lists
 // "aaaaaaaaaa js/main.js" and so on.
@@ -86,6 +87,12 @@ export async function openGate(target) {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
 
+  const took = (part = "") => log.filter((line) => line.includes(part));
+  took.soon = async (part) => {
+    for (let i = 0; i < 100 && !took(part).length; i++) await new Promise((r) => setTimeout(r, 50));
+    return took(part);
+  };
+
   const calm = () => { wake(); asleep = 0; failures = 0; gone = false; only = () => true; };
   return {
     url: `http://127.0.0.1:${server.address().port}`,
@@ -96,7 +103,7 @@ export async function openGate(target) {
     awake: calm,
     deploy(next) { version = next; },
     get version() { return version; },
-    took: (part = "") => log.filter((line) => line.includes(part)),
+    took,
     forget() { log.length = 0; },
     async close() { server.closeAllConnections(); await new Promise((r) => server.close(r)); },
   };

@@ -28,10 +28,10 @@ from urllib.parse import quote
 from flask import Flask, Response, abort, jsonify, request, send_from_directory, stream_with_context
 from werkzeug.security import safe_join
 
-from src import MAX_DURATION_SECONDS, is_outdated, storage
+from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, storage
 from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
 from src.later import Later, WarmUp
-from src.page import VERSION_LENGTH, Page
+from src.page import VERSION_LENGTH, Page, page_settings
 
 # The slow parts. Naming them here loads nothing: each is imported when it is
 # first used, or by the warm-up below. See ``src.later``.
@@ -51,10 +51,6 @@ app = Flask(__name__, static_folder=None)        # "Pages" below serves the file
 
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
-MAX_UPLOAD_BYTES = 500 * 1024 * 1024
-# Uploads arrive in pieces: Cloud Run rejects request bodies over 32 MB, and
-# pieces give the browser honest progress and a way to resume.
-CHUNK_BYTES = 8 * 1024 * 1024
 app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
@@ -136,6 +132,18 @@ def _security_headers(response):
     return response
 
 
+@app.after_request
+def _compress(response):
+    """Songs travel compressed: a score is about thirty times smaller that way. Cloud Run doesn't do it by itself."""
+    if (response.mimetype in ("application/json", "application/vnd.recordare.musicxml+xml")
+            and not response.is_streamed and "Content-Encoding" not in response.headers
+            and len(response.get_data()) > 2000 and request.accept_encodings.quality("gzip") > 0):
+        response.set_data(gzip.compress(response.get_data(), 6))
+        response.content_encoding = "gzip"
+        response.vary.add("Accept-Encoding")
+    return response
+
+
 @app.errorhandler(413)
 def _too_large(_):
     return jsonify({"error_type": "validation", "error": "That request is too large."}), 413
@@ -152,19 +160,7 @@ def _broken(_):
 # Pages
 # ---------------------------------------------------------------------------
 
-# Whether browsers keep the page (static/sw.js). SERVICE_WORKER=off is the emergency
-# exit. While developing, a kept page would only confuse: there it takes /?sw=1.
-_WORKER = "off" if os.environ.get("SERVICE_WORKER", "").lower() == "off" else "ask" if DEBUG else "on"
-
-# What the page knows from its first moment, without having to ask: a server that
-# is still waking up would keep it waiting.
-page = Page({
-    "auth": AUTH_ENABLED,
-    "max_upload_bytes": MAX_UPLOAD_BYTES,
-    "chunk_bytes": CHUNK_BYTES,
-    "max_minutes": MAX_DURATION_SECONDS // 60,
-    "worker": _WORKER,
-}, watch=DEBUG)
+page = Page(page_settings(auth=AUTH_ENABLED), watch=DEBUG)
 
 _VERSIONED = re.compile(rf"([0-9a-f]{{{VERSION_LENGTH}}})/(.+)")
 _TEXT = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
@@ -234,13 +230,8 @@ def static_file(name: str):
 
 @app.route("/api/config")
 def api_config():
-    """What the frontend needs to know before it does anything."""
-    return jsonify({
-        "auth": AUTH_ENABLED,
-        "max_upload_bytes": MAX_UPLOAD_BYTES,
-        "chunk_bytes": CHUNK_BYTES,
-        "max_minutes": MAX_DURATION_SECONDS // 60,
-    })
+    """What the page was told from the start. It asks this to hear whether the server is awake."""
+    return jsonify(page.settings)
 
 
 # ---------------------------------------------------------------------------
