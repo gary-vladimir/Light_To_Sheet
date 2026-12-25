@@ -31,6 +31,7 @@ from .later import Later
 
 firestore = Later("firebase_admin.firestore")
 buckets = Later("firebase_admin.storage")
+retries = Later("google.api_core.retry")
 
 log = logging.getLogger(__name__)
 
@@ -207,17 +208,25 @@ class LocalStore:
 # Firestore + Cloud Storage
 # ---------------------------------------------------------------------------
 
+# How long somebody waits for Google when it doesn't answer. Its libraries would
+# try for up to five minutes, and each such request takes one of the few threads
+# that the page needs too.
+PATIENCE_SECONDS = 20
+
+
 class CloudStore:
     persistent = True
 
     def __init__(self, db: Any, bucket: Any) -> None:
         self._db = db
         self._bucket = bucket
+        # For whatever is read. Writing comes after that, and may take its time.
+        self._soon = {"timeout": PATIENCE_SECONDS, "retry": retries.Retry(initial=0.1, timeout=PATIENCE_SECONDS)}
 
     def connect(self) -> None:
         """Open the connections, by asking for a song that does not exist. Raises if we are not let in."""
         self.get("nobody", "nothing")
-        self._bucket.blob(self._path("nobody", "nothing", "song.mid")).exists()
+        self._bucket.blob(self._path("nobody", "nothing", "song.mid")).exists(**self._soon)
 
     def _doc(self, uid: str, job_id: str):
         return self._db.collection("users").document(uid).collection("jobs").document(job_id)
@@ -256,10 +265,10 @@ class CloudStore:
             self._db.collection("users").document(uid).collection("jobs")
             .order_by("created_at", direction="DESCENDING").limit(limit)
         )
-        return [self._plain(snap.to_dict() or {}, snap.id) for snap in query.stream()]
+        return [self._plain(snap.to_dict() or {}, snap.id) for snap in query.stream(**self._soon)]
 
     def get(self, uid: str, job_id: str) -> dict | None:
-        snap = self._doc(uid, job_id).get()
+        snap = self._doc(uid, job_id).get(**self._soon)
         if not snap.exists:
             return None
         return self._plain(snap.to_dict() or {}, snap.id)
@@ -269,13 +278,13 @@ class CloudStore:
             return None
         blob = self._bucket.blob(self._path(uid, job_id, filename))
         try:
-            return blob.download_as_bytes()
+            return blob.download_as_bytes(**self._soon)
         except Exception:            # NotFound, or a transient storage error
             return None
 
     def write(self, uid: str, job_id: str, files: dict[str, bytes]) -> bool:
         ref = self._doc(uid, job_id)
-        snap = ref.get()
+        snap = ref.get(**self._soon)
         if not snap.exists:
             return False
         sizes = self._upload(uid, job_id, files)
@@ -287,14 +296,14 @@ class CloudStore:
 
     def update(self, uid: str, job_id: str, fields: dict) -> bool:
         ref = self._doc(uid, job_id)
-        if not ref.get().exists:
+        if not ref.get(**self._soon).exists:
             return False
         ref.update(fields)
         return True
 
     def delete(self, uid: str, job_id: str) -> bool:
         ref = self._doc(uid, job_id)
-        if not ref.get().exists:
+        if not ref.get(**self._soon).exists:
             return False
         for name in ALL_FILES:
             try:
