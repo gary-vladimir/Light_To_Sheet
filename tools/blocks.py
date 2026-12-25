@@ -221,16 +221,16 @@ class Picture:
                 self._lanes[midi] = _Lane(nothing, nothing, np.zeros((len(self.light), len(self.dips), 2), np.int16),
                                           np.zeros(len(self.light), bool))
                 return self._lanes[midi]
-            # Lit from side to side. A stroke of a printed letter may leave one column dark.
-            across = self.light[:, columns]
-            level = across.max(axis=1) // 2
-            across = np.maximum(across[:, 1:], across[:, :-1]).min(axis=1)
+            # Lit from side to side: both sides and at least half of it. A printed name may be dark.
+            light = np.sort(self.light[:, columns], axis=1)
+            across = np.minimum.reduce([self.light[:, columns[:2]].max(axis=1), self.light[:, columns[-2:]].max(axis=1),
+                                        light[:, len(columns) // 2]])
             nearby = _over(across[:, None], True, -NEARBY, NEARBY)[:, 0]
             self._lanes[midi] = _Lane(
                 start=self._edge(columns, self.rise, self.lit_after, self.dark_before),
                 end=self._edge(columns, self.fall, self.lit_before, self.dark_after),
                 seam=np.stack([dip[:, self.sides(midi)] for dip in self.dips], axis=1).astype(np.int16),
-                on=across >= np.maximum(np.maximum(level, nearby // 2), 30))
+                on=across >= np.maximum(np.maximum(light[:, -1], nearby) // 2, 30))
         return self._lanes[midi]
 
     # -- blocks -------------------------------------------------------------
@@ -293,7 +293,11 @@ class Picture:
             seen = lane.seam[near].max(axis=0)[:, free].min(axis=1)     # by each scan line
             # Sparks may cover the seam for one of them. With one end hidden, both have to see the other.
             return "yes" if (seen.max() if len(free) == 2 else seen.min()) >= FAINT_SEAM else "no"
-        return "unclear" if start < 0 and hidden_by else "no"
+        if hidden_by:
+            return "unclear" if start < 0 else "no"
+        # A block that lies beside its key lights most of the key's columns, and no other block explains that.
+        lit = self.rise[near][:, self.columns(note.midi)].max(axis=0) >= CLEAR
+        return "unclear" if lit.mean() >= 0.5 else "no"
 
 
 @dataclass

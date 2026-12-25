@@ -3,9 +3,14 @@
 import json
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
 
+from src.keyboard import Key
+from src.pitch import is_black
 from tests.conftest import needs_ffmpeg
 from tools import benchmark, blocks, truth
 from tools.blocks import Block
@@ -96,6 +101,98 @@ def test_measuring_a_song(song, monkeypatch, tmp_path):
     assert out["notes"] == len(result.document["notes"]) and out["bars"] > 0
     assert os.listdir(tmp_path / "pictures") == ["A-song-missed-1.png"]
     json.dumps(out)                                             # it can be saved
+
+
+# ---------------------------------------------------------------------------
+# What real videos do, drawn straight onto a roll: 100 rows a second, 8 columns a white key
+# ---------------------------------------------------------------------------
+
+C4, CS4, D4, E4, G4 = 60, 61, 62, 64, 67
+
+
+def _keys() -> list[Key]:
+    keys, index = [], 0
+    for midi in range(48, 85):
+        keys.append(Key(midi, is_black(midi), float(index) if is_black(midi) else index + 0.5, index))
+        index += not is_black(midi)
+    return keys
+
+
+def _drawn(*boxes, smoke=False, extra=None) -> blocks.Picture:
+    """A roll with blocks as (key, start, end, brightness), seen alike by both scan lines."""
+    keys = {k.midi: k for k in _keys()}
+    look = np.zeros((1000, 22 * 8), np.uint8)
+    if smoke:                                       # drifts in and out, as bright as a dim block
+        y, x = np.mgrid[:1000, :22 * 8]
+        look[:] = 60 + 50 * np.sin(y / 45 + x / 30)
+    # From the sixth second on, every key once and far from the last: that shows how wide blocks are.
+    alone = [(48 + i * 7 % len(keys), 6 + 0.1 * i, 6.08 + 0.1 * i, 220) for i in range(len(keys))]
+    for midi, start, end, light in [*boxes, *([] if smoke else alone)]:
+        half = 2.5 if is_black(midi) else 3.6
+        left, right = (int(round(keys[midi].center * 8 + d)) for d in (-half, half))
+        patch = np.zeros_like(look)
+        cv2.rectangle(patch, (left + 1, round(start * 100)), (right - 2, round(end * 100) - 1), light, -1)
+        cv2.rectangle(patch, (left, round(start * 100) + 2), (right - 1, round(end * 100) - 3), light, -1)
+        look = np.maximum(look, patch)
+    look = cv2.GaussianBlur(look, (1, 3), 0)
+    looks = [look, look.copy()]
+    if extra:
+        extra(*looks)
+    roll = SimpleNamespace(activity=looks[0], confirm=looks[1], rows_per_second=100.0, time_origin=0.0,
+                           cols_per_white=8, row_time=lambda row: row / 100)
+    return blocks.Picture(roll, SimpleNamespace(keys=_keys()))
+
+
+def _found(picture, *notes):
+    """Keys that are missed, invented and off, looking only at the first six seconds."""
+    known = [b for b in picture.blocks() if b.start > 5.9]
+    found = blocks.compare(picture, [Block(*note) for note in notes] + known)
+    return [b.midi for b in found.missed], [n.midi for n in found.invented], [b.midi for b, _ in found.off]
+
+
+def test_a_dim_block_in_smoke_is_seen_and_smoke_is_not():
+    picture = _drawn((C4, 1, 1.3, 200), (G4, 3, 3.1, 235), smoke=True)
+    assert _found(picture) == ([C4, G4], [], [])
+    smoke = [(E4, 1.2, 1.5), (D4, 3.0, 4.0), (C4, 5.0, 5.2)]
+    assert _found(picture, (C4, 1, 1.3), (G4, 3, 3.1), *smoke) == ([], [E4, D4, C4], [])
+
+
+def test_a_name_printed_on_a_block_does_not_cut_it():
+    def name(*looks):
+        for look in looks:
+            look[106:112, 7 * 8 + 3:7 * 8 + 6] = 40         # C4 is the eighth white key
+
+    picture = _drawn((C4, 1, 2, 220), extra=name)
+    assert _found(picture, (C4, 1, 2)) == ([], [], [])
+    assert _found(picture, (C4, 1, 1.12), (C4, 1.12, 2)) == ([], [C4], [])
+
+
+def test_blocks_that_touch_are_two():
+    picture = _drawn((C4, 1, 1.5, 220), (C4, 1.5, 2, 220))
+    assert _found(picture, (C4, 1, 1.5), (C4, 1.5, 2)) == ([], [], [])
+    assert _found(picture, (C4, 1, 2)) == ([C4], [], [])
+
+
+def test_sparks_over_a_seam_for_one_scan_line():
+    def sparks(_, second):
+        second[140:160, 7 * 8:7 * 8 + 4] = 255
+
+    picture = _drawn((C4, 1, 1.5, 220), (C4, 1.5, 2, 220), extra=sparks)
+    assert _found(picture, (C4, 1, 1.5), (C4, 1.5, 2)) == ([], [], [])
+
+
+def test_what_nobody_can_tell_is_not_reported():
+    picture = _drawn((C4, 1, 1.5, 220), (D4, 1, 1.5, 220))          # a black key between them would be hidden
+    assert _found(picture, (C4, 1, 1.5), (D4, 1, 1.5)) == ([], [], [])
+    assert _found(picture, (C4, 1, 1.5), (D4, 1, 1.5), (CS4, 1, 1.5)) == ([], [], [])
+
+
+def test_a_flash_that_does_not_travel_is_no_block():
+    def flash(first, second):
+        first[300:330, 7 * 8:8 * 8] = 230
+        second[340:370, 7 * 8:8 * 8] = 230
+
+    assert _found(_drawn(extra=flash)) == ([], [], [])
 
 
 # ---------------------------------------------------------------------------
