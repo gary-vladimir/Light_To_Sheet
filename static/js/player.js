@@ -29,6 +29,7 @@ export class Player extends EventTarget {
     this._ctx = null;
     this._anchorCtx = 0;
     this._anchorSong = 0;
+    this._late = 0;                // see _lag
     this._next = 0;
     this._nextBeat = 0;
     this._ticks = new Set();       // of the metronome, under way or to come
@@ -98,7 +99,7 @@ export class Player extends EventTarget {
   /** Follow another clock, such as a video playing alongside: now is t. What sounds is left alone. */
   sync(t) {
     t = Math.min(Math.max(t, this.start), this.end);
-    if (this.playing && !this.stalled) this._anchor(t); else this._time = t;
+    if (this.playing && !this.stalled) this._anchor(t, -this._lag()); else this._time = t;
   }
 
   /**
@@ -109,7 +110,7 @@ export class Player extends EventTarget {
   setStalled(on) {
     if (!this.playing || on === this.stalled) return;
     if (on) {
-      this._time = Math.max(this.time, this._anchorSong);      // not before the start it was about to make
+      this._time = this.time;
       this._silence();
     } else {
       this._anchor(this._time);
@@ -122,7 +123,7 @@ export class Player extends EventTarget {
   setMuted(on) {
     if (on === this.muted) return;
     this.muted = on;
-    if (on) this._silence(); else this._next = this._firstAt(this.time);
+    if (on) this._silence(); else this._next = this._firstAt(this._clock());
   }
 
   /** Sound a key right now, whatever the song is doing. Returns a function that lets it go. */
@@ -133,13 +134,28 @@ export class Player extends EventTarget {
     return () => voice && voice.stop();
   }
 
+  /** Where the song is: as far as one hears it, which is a little behind what is being struck. */
   get time() {
     if (!this.playing || this.stalled) return this._time;
-    const t = this._running();
-    return this.holdAt != null ? Math.min(t, this.holdAt) : t;
+    const heard = Math.max(this._running() - this._lag() * this.rate, this._anchorSong);
+    return this.holdAt != null ? Math.min(heard, this.holdAt) : heard;
   }
 
-  // Where the clock has got to, not minding a hold.
+  // How long a sound takes to get out: next to nothing through the computer's
+  // own speakers, up to a third of a second through wireless headphones.
+  _lag() {
+    const lag = Math.min(this._ctx.outputLatency || 0, 0.5);
+    if (Math.abs(lag - this._late) > 0.02) this._late = lag;       // it wavers a little; the playhead shouldn't
+    return this._late;
+  }
+
+  // Where the striking of the notes has got to …
+  _clock() {
+    if (!this.playing || this.stalled) return this._time;
+    return this.holdAt != null ? Math.min(this._running(), this.holdAt) : this._running();
+  }
+
+  // … and where it would be without a hold.
   _running() { return this._anchorSong + (this._ctx.currentTime - this._anchorCtx) * this.rate; }
 
   // From now on the song goes on from t (after a moment's delay).
@@ -207,10 +223,10 @@ export class Player extends EventTarget {
 
   setRate(rate) {
     if (this.playing) {
-      const now = this.time;
-      this._anchor(now);
+      const heard = this.time, struck = this._clock();
+      this._anchor(heard, -this._lag());
       this._silence();
-      this._rewind(now);
+      this._rewind(struck);
     }
     this.rate = rate;
   }
@@ -248,7 +264,7 @@ export class Player extends EventTarget {
 
   _schedule() {
     if (this.stalled) return;
-    const now = this.time;
+    const now = this._clock();
     if (this.loop && now >= this.loop[1]) {
       this.seek(this.loop[0]);
       return this._schedule();

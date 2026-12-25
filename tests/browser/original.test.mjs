@@ -99,22 +99,22 @@ test("it covers nothing, at any size", async () => {
 test("it plays in step, after a jump and at half speed too", async () => {
   await page.eval(() => document.activeElement.blur());
   await page.key(" ");
-  together(await watch(1.3, FILE), "after a second");
+  together(await watch(1.2, FILE), "after a second");
   await page.key("ArrowRight");
-  together(await watch(1, FILE), "after a jump");
+  together(await watch(0.9, FILE), "after a jump");
   await play("player.setRate(0.5)");
-  const slow = await watch(1.2, FILE);
+  const slow = await watch(1, FILE);
   together(slow, "at half speed");
-  assert.ok(slow.ran > 0.45 && slow.ran < 0.75 && slow.back === 0, `it ran for ${slow.ran} s and went back ${slow.back} s`);
+  assert.ok(slow.ran > 0.35 && slow.ran < 0.65 && slow.back === 0, `it ran for ${slow.ran} s and went back ${slow.back} s`);
   await play("player.setRate(1)");
 });
 
 test("a loop takes the video along", async () => {
   await play("player.setLoop([5, 6]); player.seek(5)");
-  const seen = await watch(2.6, FILE);
+  const seen = await watch(2.2, FILE);
   assert.ok(seen.back > 0.8 && seen.song >= 4.95 && seen.song < 6.1, `at ${seen.song}`);
   await play("player.setLoop(null)");
-  together(await watch(0.8, FILE), "after the loop");
+  together(await watch(0.6, FILE), "after the loop");
 });
 
 test("a click on the picture stops both, dragging it moves the notes along", async () => {
@@ -194,16 +194,37 @@ test("a song from YouTube plays there, in step whoever leads", async () => {
   assert.deepEqual(await page.eval(() => window.youtubeCalls), [["dQw4w9WgXcQ", "https://www.youtube-nocookie.com"]]);
   await play("player.seek(4)");
   await page.click("#play");
-  const seen = await watch(1.6, TUBE);
+  const seen = await watch(1.4, TUBE);
   together(seen, "the original is heard");
   assert.equal(seen.back, 0);
   assert.deepEqual(await page.eval(() => [window.youtube.muted, window.video2notes.player.muted]), [false, true]);
   await page.click('[data-sound="piano"]');
   assert.deepEqual(await page.eval(() => [window.youtube.muted, window.video2notes.player.muted]), [true, false]);
   await play("player.seek(12)");
-  together(await watch(1.6, TUBE), "the piano is heard, after a jump");
+  together(await watch(1.4, TUBE), "the piano is heard, after a jump");
   await play("player.setRate(0.5)");
-  together(await watch(1.4, TUBE), "at half speed");
+  together(await watch(1.2, TUBE), "at half speed");
+});
+
+test("through wireless headphones the piano is struck earlier, and so heard with the original", async () => {
+  await play("player.setRate(1); player.seek(4)");
+  await page.click('[data-sound="both"]');
+  const off = await page.eval(async () => {
+    const { player } = window.video2notes, piano = player._piano, strike = piano.play, off = [], lag = 0.2;
+    const real = Object.getOwnPropertyDescriptor(AudioContext.prototype, "outputLatency");
+    Object.defineProperty(AudioContext.prototype, "outputLatency", { configurable: true, get: () => lag });
+    await new Promise((r) => setTimeout(r, 600));
+    piano.play = function (midi, when, ...how) {
+      const note = player.notes[player._next - 1];
+      off.push(when + lag - player._ctx.currentTime - (note.start - window.youtube.at));
+      return strike.call(this, midi, when, ...how);
+    };
+    await new Promise((r) => setTimeout(r, 1200));
+    piano.play = strike;
+    Object.defineProperty(AudioContext.prototype, "outputLatency", real);
+    return off;
+  });
+  assert.ok(off.length && off.every((s) => Math.abs(s) < 0.05), `heard ${off.map((s) => s.toFixed(3))} s after the original`);
 });
 
 test("the hands are said to belong to the piano", async () => {
