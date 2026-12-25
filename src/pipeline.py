@@ -27,6 +27,7 @@ from typing import Callable
 
 import numpy as np
 
+from .corrections import FIRST_ADDED, Edits
 from .hands import Track, assign_hands
 from .harmony import Key, detect_key, key_from_fifths, key_regions
 from .keyboard import Alignment, KeyboardNotFound, alignment_of
@@ -124,62 +125,6 @@ class Settings:
 
     def to_dict(self) -> dict:
         return asdict(self)
-
-
-@dataclass
-class Edits:
-    """Corrections made by hand to what the engine detected.
-
-    A detector is never perfect: a logo can pass for a note, and a one-colour
-    video gives no hint which hand plays what. Corrections are keyed by a
-    note's position in the detected list, which never changes for a
-    transcription, so they survive every re-notation.
-    """
-    deleted: frozenset = frozenset()                 # notes that are not notes
-    hands: dict = field(default_factory=dict)        # note -> "L" or "R"
-
-    MAX_EDITS = 20_000
-
-    @classmethod
-    def from_dict(cls, data: dict | None, n_notes: int) -> "Edits":
-        if data in (None, ""):
-            return cls()
-        if not isinstance(data, dict):
-            raise ValueError("Invalid corrections")
-
-        def index(value) -> int:
-            try:
-                i = int(value)
-            except (TypeError, ValueError):
-                raise ValueError("Invalid corrections")
-            if not 0 <= i < n_notes:
-                raise ValueError("A correction points at a note that doesn't exist")
-            return i
-
-        raw_deleted = data.get("deleted") or []
-        raw_hands = data.get("hands") or {}
-        if not isinstance(raw_deleted, (list, tuple)) or not isinstance(raw_hands, dict):
-            raise ValueError("Invalid corrections")
-        if len(raw_deleted) + len(raw_hands) > cls.MAX_EDITS:
-            raise ValueError("Too many corrections")
-        deleted = frozenset(index(v) for v in raw_deleted)
-        hands = {}
-        for key, hand in raw_hands.items():
-            if hand not in ("L", "R"):
-                raise ValueError("A hand must be L or R")
-            i = index(key)
-            if i not in deleted:
-                hands[i] = hand
-        return cls(deleted=deleted, hands=hands)
-
-    def to_dict(self) -> dict:
-        return {
-            "deleted": sorted(self.deleted),
-            "hands": {str(i): hand for i, hand in sorted(self.hands.items())},
-        }
-
-    def __len__(self) -> int:
-        return len(self.deleted) + len(self.hands)
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +318,8 @@ class Interpretation:
     keys: list = field(default_factory=list)        # (first bar, key), one per signature
     #: For notes whose hand was set by hand: the hand the engine had chosen.
     auto_hands: dict = field(default_factory=dict)
+    #: For notes whose pitch or time was set by hand: what the engine had read.
+    was: dict = field(default_factory=dict)
 
     def notes_list(self) -> list[dict]:
         """The notes as the document stores them, each with its written name."""
@@ -385,6 +332,10 @@ class Interpretation:
             entry = {**n.to_dict(), "name": f"{step}{accidental[alter]}{octave}"}
             if n.id in self.auto_hands:
                 entry["auto_hand"] = self.auto_hands[n.id]
+            if n.id in self.was:
+                entry.update(changed=True, was=self.was[n.id])
+            if n.id >= FIRST_ADDED:
+                entry["added"] = True
             out.append(entry)
         return out
 
@@ -422,22 +373,27 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
     """Turn detected notes into music. Cheap; safe to call again and again."""
     settings = settings or Settings()
     edits = edits or Edits()
-    # Removed notes go first, so they can't mislead the hand split or the beat.
-    notes = [replace(n, id=i) for i, n in enumerate(raw_notes) if i not in edits.deleted]
-    if not notes:
-        raise ValueError("Every note has been removed. Put at least one back.")
-
+    # Corrections come first, so that what isn't a note can't mislead the hand
+    # split or the beat, and everything follows the notes that were put right.
+    notes = edits.correct(raw_notes)
     tracks, method = assign_hands(notes, split_point=settings.split_point)
     auto_hands = {}
     for n in notes:
         if n.id in edits.hands:
             auto_hands[n.id] = n.hand
             n.hand = edits.hands[n.id]
+    notes = edits.write_in(notes, tracks)
+    if not notes:
+        raise ValueError("Every note has been removed. Put at least one back.")
+    was = {i: {name: value for name, value in raw_notes[i].to_dict().items() if name in ("midi", "start", "end")}
+           for i in edits.changed}
 
     if settings.transpose:
         for n in notes:
             n.midi += settings.transpose
         notes = [n for n in notes if 0 <= n.midi <= 127]
+        if not notes:
+            raise ValueError("That far up or down there is no note left. Choose an octave in between.")
 
     beats_per_bar = compound = None
     if settings.time_signature:
@@ -461,7 +417,7 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
 
     score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names)
     return Interpretation(notes=notes, tracks=tracks, hands_method=method,
-                          meter=meter, key=key, score=score, keys=keys, auto_hands=auto_hands)
+                          meter=meter, key=key, score=score, keys=keys, auto_hands=auto_hands, was=was)
 
 
 # ---------------------------------------------------------------------------
@@ -642,7 +598,7 @@ def notes_from_document(document: dict) -> list[Note]:
 
     return [
         Note(midi=int(d["midi"]), start=float(d["start"]), end=float(d["end"]), color=rgb(d.get("color")),
-             velocity=int(d.get("velocity", 80)), ring=float(d.get("ring", 0.0)))
+             velocity=int(d.get("velocity", 80)), ring=float(d.get("ring", 0.0)), unsure=bool(d.get("unsure")))
         for d in document.get("detected", [])
     ]
 
@@ -660,7 +616,7 @@ def reinterpret(document: dict, settings: Settings | None = None, title: str | N
     if settings is None:
         settings = Settings.from_dict(document.get("settings"))
     if edits is None:
-        edits = Edits.from_dict(document.get("edits"), len(raw))
+        edits = Edits.from_dict(document.get("edits"), document)
     title = title or document.get("title") or "Untitled"
     music = interpret(raw, settings, title, edits)
 

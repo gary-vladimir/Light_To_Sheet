@@ -31,7 +31,7 @@ export const roll = new RollView($("roll"), player);
 export const overview = new Overview($("overview"), player);
 export const sheet = new SheetView({
   host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
-  playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"),
+  playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"), back: $("to-playhead"),
 }, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); } });
 
 const listeners = new Map();
@@ -76,16 +76,12 @@ export function openJob(job) {
   const exportsEl = $("downloads");
   exportsEl.textContent = "";
   const base = safeName(job.title);
-  $("benches").hidden = !doc;
-  document.querySelector(".transport").hidden = !doc;
-  $("studio-bar").hidden = !doc;
-
+  // Made before the engine wrote scores: offer what exists, explain the rest.
+  $("scene-studio").classList.toggle("no-score", !doc);
+  $("old-song").hidden = Boolean(doc);
   if (!doc) {
-    // Made before the engine wrote scores: offer what exists, explain the rest.
-    $("song-facts").textContent = "";
-    showWarnings(["This song was made with the earlier version, which didn't write sheet music. "
-      + "Transcribe the video again to get a score, MIDI and playback. Its original files are still here."]);
-    for (const name of job.files) exportsEl.appendChild(fileButton(`Download ${name}`, () => download(name, `${base} - ${name}`)));
+    $("old-files").replaceChildren(...job.files.map((name) =>
+      fileButton(`Download ${name}`, () => download(name, `${base} - ${name}`))));
     player.load([], 0, 0);
     sheet.clear();
     setScene("studio");
@@ -93,9 +89,9 @@ export function openJob(job) {
   }
 
   exportsEl.append(
-    fileButton("Download MIDI", () => download("song.mid", `${base}.mid`)),
-    fileButton("Download MusicXML", () => download("sheet.musicxml", `${base}.musicxml`)),
     fileButton("Print or save PDF", () => sheet.print()),
+    fileButton("Download MusicXML", () => download("sheet.musicxml", `${base}.musicxml`), "for MuseScore and other notation apps"),
+    fileButton("Download MIDI", () => download("song.mid", `${base}.mid`), "for music software and keyboards"),
   );
 
   showSong(doc, { keepPosition: false });
@@ -133,7 +129,6 @@ export async function showSong(doc, { keepPosition }) {
     `${summary.notes} notes, ${duration(length)}, `
     + (keys.length > 1 ? keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then ")
       : `read from a keyboard of ${kb.n_keys || 88} keys`);
-  showWarnings(doc.warnings || []);
 
   const firstBar = music.measure_times && music.measure_times.length ? music.measure_times[0] : summary.first_note;
   const start = Math.max(0, Math.min(firstBar, summary.first_note) - 0.4);
@@ -171,25 +166,15 @@ export async function update(patch, accepted = () => {}) {
   return true;
 }
 
-function showWarnings(warnings) {
-  const list = $("heads-up");
-  list.textContent = "";
-  for (const warning of warnings) {
-    const li = document.createElement("li");
-    li.textContent = warning;
-    list.appendChild(li);
-  }
-  list.hidden = !warnings.length;
-}
-
 // ============================================================
 // Files
 // ============================================================
-function fileButton(label, handler) {
+function fileButton(label, handler, hint = "") {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "quiet-btn";
   button.textContent = label;
+  if (hint) button.append(Object.assign(document.createElement("small"), { textContent: hint }));
   button.addEventListener("click", handler);
   return button;
 }
@@ -246,7 +231,7 @@ titleEl.addEventListener("blur", async () => {
     // The title is printed on the score too.
     if (updated.transcription) {
       const xml = await (await api.getFile(updated.job_id, "sheet.musicxml")).text();
-      if (state.job === updated) sheet.show(xml, updated.transcription.music);
+      if (state.job === updated) sheet.show(xml, updated.transcription.music, { keepPlace: true });
     }
     emit("renamed");
   } catch (err) {

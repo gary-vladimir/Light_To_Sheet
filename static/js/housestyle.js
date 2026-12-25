@@ -1,4 +1,4 @@
-// How the library that draws the score (OSMD 1.9.0) should engrave.
+// The house style: how the engraver (OSMD 1.9.0) sets our scores.
 //
 // Its habits are changed here where a publisher's differ, on screen and on
 // paper. Printed pages get what the pages of a book have: staves of the usual
@@ -33,6 +33,7 @@ export function mend({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
 
 // Distances are in staff spaces, the unit of an engraver and of the library.
 const ON_SCREEN = {
+  TitleTopDistance: 2,                       // on a screen the room is for the music
   VoiceSpacingMultiplierVexflow: 0.65,       // how far apart notes stand
   VoiceSpacingAddendVexflow: 2,
   MinimumStaffLineDistance: 4,               // between the two staves
@@ -40,6 +41,7 @@ const ON_SCREEN = {
   PageBottomMargin: 0,
 };
 const ON_PAPER = {
+  TitleTopDistance: 5,
   VoiceSpacingMultiplierVexflow: 0.85,
   VoiceSpacingAddendVexflow: 3,
   MinimumStaffLineDistance: 6,
@@ -60,7 +62,7 @@ export function settle(osmd) {
   rules.resetChordAccidentalTexts(rules.ChordAccidentalTexts, true);  // F♯m, not F#m
 }
 
-/** Lay the score out on A4 pages. */
+/** The next drawing is for A4 pages. */
 export function toPaper(osmd) {
   Object.assign(osmd.EngravingRules, ON_PAPER);
   osmd.setPageFormat("A4_P");
@@ -69,13 +71,13 @@ export function toPaper(osmd) {
   // places and nothing has been drawn from them yet.
   const { GraphicSheet: sheet } = osmd;
   sheet.GetCalculator.calculateComments = () => fillPages(sheet, osmd.EngravingRules);
-  osmd.render();
 }
 
-/** One endless page again; the caller draws it. */
-export function toScreen(osmd) {
+/** The next drawing is for the screen: one endless page, written this large. */
+export function toScreen(osmd, zoom) {
   Object.assign(osmd.EngravingRules, ON_SCREEN);
   osmd.setPageFormat("Endless");
+  osmd.zoom = zoom;
   delete osmd.GraphicSheet.GetCalculator.calculateComments;
 }
 
