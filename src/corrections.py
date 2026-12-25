@@ -102,6 +102,13 @@ class Edits:
             "kept": sorted(self.kept),
         }
 
+    def moments(self, detected: list[Note]) -> tuple[np.ndarray, np.ndarray]:
+        """When each note begins, before and after it was put right, and whether it was."""
+        touched = {*self.deleted, *self.changed, *self.hands}
+        starts = [n.start for n in detected]
+        new = [n.start for n in self.added] + [change["start"] for change in self.changed.values() if "start" in change]
+        return np.array(starts + new), np.array([i in touched for i in range(len(starts))] + [True] * len(new))
+
     def correct(self, detected: list[Note]) -> list[Note]:
         """The detected notes, numbered: without those that were removed, and the others put right.
 

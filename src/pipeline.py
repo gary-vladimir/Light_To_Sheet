@@ -23,6 +23,7 @@ import json
 import os
 import time
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from typing import Callable
 
 import numpy as np
@@ -37,9 +38,10 @@ from .musicxml import score_to_musicxml
 from .notes import Note, detect_notes
 from .pitch import midi_name
 from .render import encode_jpeg, keyboard_image, roll_image
-from .rhythm import Meter, analyse_meter
+from .rhythm import Meter, analyse_meter, chord_onsets
 from .roll import Roll, build_roll, measure_look_offset, realign_second_look
 from .score import Score, build_score
+from .steady import keep_bars
 from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoError, VideoInfo, probe
 
@@ -398,8 +400,16 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
     beats_per_bar = compound = None
     if settings.time_signature:
         beats_per_bar, compound = TIME_SIGNATURES[settings.time_signature]
-    meter = analyse_meter(notes, bpm=settings.bpm, beats_per_bar=beats_per_bar,
-                          compound=compound, downbeat_shift=settings.downbeat_shift)
+    count = partial(analyse_meter, bpm=settings.bpm, beats_per_bar=beats_per_bar,
+                    compound=compound, downbeat_shift=settings.downbeat_shift)
+    meter = count(notes)
+    starts, corrected = edits.moments(raw_notes)
+    if corrected.any():
+        # A note put right here must not move the bars over there (see steady.py).
+        as_detected = [replace(n) for n in raw_notes]
+        assign_hands(as_detected, split_point=settings.split_point)
+        meter = keep_bars(count(as_detected), meter, starts, corrected,
+                          first=float(chord_onsets(notes).min()), end=max(n.end for n in notes))
 
     bars = _bars_of(notes, meter)
     keys = key_regions(notes, bars, int(bars.max()) + 1)

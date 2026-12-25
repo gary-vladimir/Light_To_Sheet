@@ -24,7 +24,7 @@ than hidden.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -75,6 +75,14 @@ class Meter:
         beats = self.beats
         idx = np.clip(np.floor(position).astype(int), 0, len(beats) - 2)
         return beats[idx] + (position - idx) * (beats[idx + 1] - beats[idx])
+
+    def covering(self, first: float, end: float) -> Meter:
+        """The same beats for other notes: from the bar that ``first`` falls in to well after ``end``."""
+        beats = _extend(self.beats, first, end)
+        ahead = int(np.searchsorted(beats, self.beats[0]))
+        beats, downbeat, holds = _from_first_note(
+            beats, self.downbeat + ahead, [h + ahead for h in self.holds], self.beats_per_bar, first)
+        return replace(self, beats=beats, downbeat=downbeat, holds=holds)
 
 
 ROLL_GAP = 0.09                 # the longest step within a rolled chord, in seconds
@@ -682,21 +690,7 @@ def analyse_meter(
     inside = (beats >= pulses[0]) & (beats <= pulses[-1])
     beats, downbeat, holds = _straighten_holds(
         beats, bars, downbeat, evidence.weight[ticks] * inside, evidence.bass[ticks] * inside, onset_times)
-    # First bar line: the last one at or before the first note. A pickup may
-    # begin well inside a bar that starts before anything is heard.
-    ahead = bars + 1
-    lead = float(np.median(np.diff(beats[:8])))
-    beats = np.concatenate([beats[0] - lead * np.arange(ahead, 0, -1), beats])
-    downbeat = (downbeat + ahead) % bars
-    holds = [h + ahead for h in holds]
-    first_beat = int(np.clip(np.searchsorted(beats, first + 1e-6, side="right") - 1, 0, len(beats) - 1))
-    while downbeat + bars <= first_beat:
-        downbeat += bars
-    downbeat = (downbeat + downbeat_shift) % bars + (downbeat // bars) * bars if downbeat_shift else downbeat
-    while downbeat > first_beat:
-        downbeat -= bars
-    while downbeat < 0:
-        downbeat += bars
+    beats, downbeat, holds = _from_first_note(beats, downbeat, holds, bars, first, downbeat_shift)
 
     measured = float(np.median(np.diff(beats)))
     return Meter(
@@ -704,11 +698,36 @@ def analyse_meter(
         bpm=round(60.0 / measured, 1),
         beats_per_bar=bars,
         compound=triple,
-        downbeat=int(downbeat),
+        downbeat=downbeat,
         confidence=round(float(confidence), 3),
         alternatives=alternatives,
         holds=holds,
     )
+
+
+def _from_first_note(
+    beats: np.ndarray, downbeat: int, holds: list[int], bars: int, first: float, shift: int = 0,
+) -> tuple[np.ndarray, int, list[int]]:
+    """Let the first bar line be the last one at or before the first note.
+
+    A pickup may begin well inside a bar that starts before anything is heard,
+    so there is a bar's worth of beats put in front. ``shift`` moves all bar
+    lines by that many beats. Returns the beats, the index of the first bar
+    line, and the held beats.
+    """
+    ahead = bars + 1
+    lead = float(np.median(np.diff(beats[:8])))
+    beats = np.concatenate([beats[0] - lead * np.arange(ahead, 0, -1), beats])
+    downbeat = (downbeat + ahead) % bars
+    first_beat = int(np.clip(np.searchsorted(beats, first + 1e-6, side="right") - 1, 0, len(beats) - 1))
+    while downbeat + bars <= first_beat:
+        downbeat += bars
+    downbeat = (downbeat + shift) % bars + (downbeat // bars) * bars
+    while downbeat > first_beat:
+        downbeat -= bars
+    while downbeat < 0:
+        downbeat += bars
+    return beats, int(downbeat), [h + ahead for h in holds]
 
 
 def _straighten_holds(

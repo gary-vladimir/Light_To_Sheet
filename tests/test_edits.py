@@ -10,12 +10,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from src.corrections import FIRST_ADDED, OVERTIME, Edits
 from src.notes import Note
 from src.pipeline import Settings, reinterpret
-from tests.synth import alberti, as_notes, demo_song, six_eight, waltz
+from src.rhythm import Meter
+from src.steady import keep_bars
+from tests.synth import alberti, as_notes, demo_song, six_eight, stride, waltz
 from tests.test_api import _saved_song, client  # noqa: F401  (a fixture)
 from tests.test_music import bars_that_add_up
 
@@ -221,6 +224,96 @@ def test_of_two_notes_struck_together_the_corrected_one_stays():
     # What the engine detected is left as it is where nobody corrected anything.
     song.append(Note(midi=64, start=3.01, end=3.5))
     assert len(_corrected(song, added=[_note(A, 90, 1.0, 1.5)])["notes"]) == 14
+
+
+# ---------------------------------------------------------------------------
+# The bars stay where they are
+# ---------------------------------------------------------------------------
+
+STARTS = np.arange(0, 60, 0.25)                                 # a minute of music, a note on every eighth
+
+
+def _counted(*lines, bars=4, holds=()) -> Meter:
+    """A way to count it: a bar line at each of these moments, and even beats in between."""
+    beats = np.concatenate([np.linspace(a, b, bars, endpoint=False) for a, b in zip(lines, lines[1:])] + [lines[-1:]])
+    return Meter(beats=beats, bpm=round(60 / float(np.median(np.diff(beats))), 1), beats_per_bar=bars, compound=False,
+                 downbeat=0, confidence=1.0, holds=[int(np.argmin(np.abs(beats - t))) for t in holds])
+
+
+def _kept(before, after, corrected, first=0.0, end=60.0) -> list:
+    """The bar lines to go by when the notes that begin at these moments have been corrected."""
+    meter = keep_bars(before, after, STARTS, np.isin(STARTS, corrected), first, end)
+    assert (np.diff(meter.beats) > 0).all() and meter.beats[-1] >= end
+    return [round(float(t), 3) for t in meter.beats[meter.downbeat::meter.beats_per_bar] if t <= end]
+
+
+def test_bars_move_only_where_a_good_part_of_the_notes_was_corrected():
+    even = list(range(0, 61, 2))
+    before = _counted(*even)
+    # From 18 on every bar begins a beat later, to the very end.
+    later = [*range(0, 19, 2), *np.arange(20.5, 60, 2)]
+    late = _counted(*later, 60.5)
+    assert _kept(before, late, [40.0]) == even
+    assert _kept(before, late, STARTS[STARTS < 17]) == even                 # however many there are elsewhere
+    assert _kept(before, late, STARTS[(STARTS >= 18) & (STARTS < 20)]) == even
+    assert _kept(before, late, STARTS[(STARTS >= 18) & (STARTS < 24)]) == later
+    # From 18 to 30 there are five bars in the place of six; what comes after is as it was.
+    slower = [*range(0, 18, 2), 18, 20.4, 22.8, 25.2, 27.6, *range(30, 61, 2)]
+    assert _kept(before, _counted(*slower), [20.0, 25.0]) == even
+    assert _kept(before, _counted(*slower), STARTS[(STARTS >= 20) & (STARTS < 22)]) == slower
+
+
+def test_another_metre_is_all_or_nothing():
+    before, waltz_time = _counted(*range(0, 61, 2)), _counted(*np.arange(0, 60.1, 1.5), bars=3)
+    assert _kept(before, waltz_time, STARTS[:9]) == list(range(0, 61, 2))
+    assert _kept(before, waltz_time, STARTS[:36]) == list(np.arange(0, 60.1, 1.5))
+    twice_as_fast = _counted(*range(0, 61))
+    assert _kept(before, twice_as_fast, STARTS[:9]) == list(range(0, 61, 2))
+
+
+def test_the_old_bars_go_on_for_notes_outside_them():
+    before = _counted(*range(10, 51, 2), holds=(20.5, 40.0))
+    after = _counted(*range(0, 61, 2))
+    assert _kept(before, after, [0.0, 59.0], first=0.3, end=60.0) == list(range(0, 61, 2))
+    assert _kept(before, before, [10.0], first=14.1, end=50.0) == list(range(14, 51, 2))    # the first bars are empty now
+    meter = keep_bars(before, after, STARTS, STARTS == 0.0, 0.3, 60.0)
+    assert [round(float(meter.beats[h]), 3) for h in meter.holds] == [20.5, 40.0]
+
+
+def _freely(truth, seed) -> list[Note]:
+    """These notes from somebody who takes their time: the tempo wanders, and now and then it stands still."""
+    rng = random.Random(seed)
+    pace, times = 1.0, [0.0]
+    while len(times) < 200:
+        pace = min(max(pace * rng.gauss(1, 0.12), 0.7), 1.5)
+        times.append(times[-1] + 0.5 * pace + (rng.uniform(0.4, 1.2) if rng.random() < 0.08 else 0.0))
+    notes = as_notes(truth)
+    for n in notes:
+        n.start, n.end = np.interp([n.start, n.end], np.arange(200) * 0.5, times).tolist()
+    return sorted(notes, key=lambda n: (n.start, n.midi))
+
+
+def test_one_note_does_not_move_the_bars_far_away(monkeypatch):
+    song = _freely(stride(100, bars=14), seed=8)
+    before = _corrected(song)["music"]["measure_times"]
+
+    def lost(i) -> list[float]:
+        """The bar lines more than ten seconds away that are gone when note i is removed."""
+        after = _corrected(song, deleted=[i])["music"]["measure_times"]
+        return [t for t in before if abs(t - song[i].start) > 10 and t not in after]
+
+    assert not any(lost(i) for i in range(5, len(song), 12))
+    monkeypatch.setattr("src.pipeline.keep_bars", lambda before, after, *where, **sounding: after)
+    assert lost(53) and lost(65), "this song no longer shows what the rule is for: take another one"
+
+
+def test_the_order_of_corrections_makes_no_difference():
+    song, rng = _song(), random.Random(5)
+    edits = _random_edits(rng, song)
+    shuffled = {part: dict(rng.sample(list(given.items()), len(given))) if isinstance(given, dict) else
+                rng.sample(given, len(given)) for part, given in edits.items()}
+    assert shuffled["added"] != edits["added"]
+    assert _corrected(song, **shuffled) == _corrected(song, **edits)
 
 
 # ---------------------------------------------------------------------------
