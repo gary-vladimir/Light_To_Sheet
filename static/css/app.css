@@ -293,11 +293,12 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
 
 /* ---------- waiting for the server, or a connection (shell.js) ---------- */
 .waiting { margin: 0; color: var(--ink-soft); }
+.waiting:not(:empty) { padding-left: 22px; text-indent: -22px; }       /* a second line keeps clear of the dot */
 .waiting:not(:empty)::before {
   content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 11px 0 4px; border-radius: 50%;
   background: currentColor; animation: pulse 1.6s ease-in-out infinite;
 }
-.start > .waiting:not(:empty) { width: fit-content; padding: 26px 6px 6px; }
+.start > .waiting:not(:empty) { width: fit-content; padding: 26px 6px 6px 28px; }
 /* Once the songs are there, it is said beside their title. */
 .library:not([hidden]) ~ .waiting { display: none; }
 .library-note.waiting:not(:empty) + .library-note { display: none; }
@@ -889,13 +890,14 @@ kbd {
 @media (max-width: 1000px) and (max-height: 500px) {
   .stage { display: none; }                                /* it would play behind the words */
   .start, .working { padding-bottom: 28px; }
-  /* Whoever has songs finds them beside the rest: there is no room below. */
-  .start.returning {
+  /* Whoever has songs finds them beside the rest, and so do the steps stand while one waits: there is no room below. */
+  .start.returning, #scene-working {
     display: grid; grid-template: repeat(4, auto) 1fr / repeat(2, minmax(0, 1fr)); column-gap: 28px;
     max-width: 1000px; padding-top: 8px;
   }
-  .returning > .library, .returning > .waiting { grid-area: 1 / 2 / span 5; padding-top: 0; }
-  .returning > .headline { font-size: 2.1rem; }
+  .returning > .library, .returning > .waiting, .steps { grid-area: 1 / 2 / span 5; margin: 0; padding: 0; }
+  .returning > .headline, #scene-working > .headline { font-size: 2.1rem; }
+  #cancel { justify-self: start; }
   .returning .source { flex-wrap: wrap; }
   .returning .url { flex-basis: 100%; }
   .returning .or { display: none; }
