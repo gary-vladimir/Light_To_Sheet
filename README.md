@@ -418,8 +418,8 @@ tools/make_icons.py     Draws the app's icons
   only way.
 - Smoke that is nearly opaque hides notes, and so does a very strong glow
   around the blocks. The app asks about the places it isn't sure of. If names
-  are printed on the blocks, one of two neighbouring keys struck together may
-  be missed.
+  are printed on the blocks, or these are mere outlines, two neighbouring keys
+  struck together may be misread.
 - Videos compressed to mush (far below YouTube's 360p) lose notes. 720p is
   the sweet spot; more than that only costs time.
 - At most 30 minutes are read at once; of a longer video, choose a part. In the
