@@ -196,11 +196,13 @@ export async function uploadFile(file, onProgress, signal, { patience = 30000 } 
 }
 
 /**
- * Forget a video on the server, and stop what is being done with it. Best effort:
- * the server tidies up by itself in the end. It gets through even if the page is
- * closed right away.
+ * Forget a video on the server, and stop what is being done with it. Resolves to
+ * the id of its song if that was finished a moment before: then it is in the
+ * library. Best effort: the server tidies up by itself in the end. It gets through
+ * even if the page is closed right away.
  */
-export const dropUpload = (id) => request(`/api/uploads/${id}`, { method: "DELETE", keepalive: true }).catch(() => {});
+export const dropUpload = (id) => json(`/api/uploads/${id}`, { method: "DELETE", keepalive: true })
+  .then((answer) => answer?.job_id, () => {});
 
 /** A picture from an uploaded video: query is "t=<seconds>" or "plate=1". */
 export async function getFrame(uploadId, query) {
