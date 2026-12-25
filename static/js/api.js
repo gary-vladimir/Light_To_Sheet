@@ -134,6 +134,9 @@ function putChunk(url, blob, headers, onProgress, signal, patience) {
   });
 }
 
+/** Whether a file is still where it was when somebody chose it, and unchanged. */
+const readable = (file) => file.slice(0, 1).arrayBuffer().then(() => true, () => false);
+
 /**
  * Upload a file in pieces. Calls onProgress(fraction). Returns the upload id.
  * When the connection breaks it waits for the next one, however long that
@@ -172,6 +175,9 @@ export async function uploadFile(file, onProgress, signal, { patience = 30000 } 
       } catch (err) {
         if (err.type === "upload_gone" && ++losses < 3) {
           upload = null;
+        } else if (err.type === "network" && !await readable(file)) {
+          throw new ApiError(0, { error: "This file can't be read any more.",
+            detail: "It may have been moved or changed since you chose it. Choose it once more." });
         } else if (err.type === "network" && ++failures < 8) {
           broken = true;
           server.disconnected();

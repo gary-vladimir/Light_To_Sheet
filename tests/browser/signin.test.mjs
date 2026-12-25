@@ -19,10 +19,10 @@ afterEach(async () => { await page.close(); });
 
 const APP = "export const initializeApp = (config) => config;";
 const AUTH = `
-  const google = window.google;          // { user, after, popup, token }: who is signed in, how long it takes to say so, what the window does
+  const google = window.google;          // { user, after, popup, token, slow }: who is signed in, how long it takes to say so, what the window does
   const auth = { get currentUser() { return google.known ? google.user && person(google.user) : null; } };
   const person = (name) => ({ uid: name, displayName: name, email: name + "@example.com", photoURL: "",
-    getIdToken: async () => { if (google.token) throw Object.assign(new Error(google.token), { code: google.token }); return "token of " + name; } });
+    getIdToken: async () => { google.wanted = true; await google.slow; if (google.token) throw Object.assign(new Error(google.token), { code: google.token }); return "token of " + name; } });
   let tell;
   export const getAuth = () => auth;
   export class GoogleAuthProvider {}
@@ -100,6 +100,26 @@ test("pressed twice before it is known who is signed in, it is still one video",
   await page.sleep(300);
   await page.click("#cancel");
   assert.equal(gate.took("POST /api/uploads").length, 1);
+});
+
+test("a video that was called off doesn't get in the way of the next one", async () => {
+  await google({ user: "ada" });
+  await page.goto(gate.url);
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  await page.eval(() => {                                // Google takes its time with the next token
+    window.google.slow = new Promise((r) => { window.google.answers = r; });
+    window.google.wanted = false;
+  });
+  await page.click("#try-sample");
+  await page.waitFor(() => window.google.wanted);
+  await page.click("#cancel");
+  await page.click("#try-sample");
+  await page.eval(() => window.google.answers());
+  await page.waitFor(() => document.querySelector("#steps li[data-step=survey][data-state=active]"));
+  assert.equal(await page.eval(() => document.querySelector("#app").dataset.scene), "working");
+  assert.deepEqual(gate.took("DELETE"), []);
+  await page.click("#cancel");
+  await gate.took.soon("DELETE /api/uploads/");
 });
 
 test("when Google doesn't answer at all, the press doesn't hang", async () => {

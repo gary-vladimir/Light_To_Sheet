@@ -34,7 +34,7 @@ const state = {
   auth: null,        // when sign-in is required: a promise of { signIn, signOut, getToken }
   user: null,
   file: null,        // File chosen on the start screen
-  abort: null,       // AbortController of the running transcription
+  abort: null,       // AbortController of what is being done with a video
   upload: null,      // id of the video on the server, until it is a song
 };
 
@@ -71,7 +71,10 @@ function clearFile() {
   $("chosen").hidden = true;
 }
 
-$("pick-file").addEventListener("click", () => fileInput.click());
+$("pick-file").addEventListener("click", () => {
+  fileInput.value = "";                            // so that the same file counts when it is chosen once more
+  fileInput.click();
+});
 fileInput.addEventListener("change", () => chooseFile(fileInput.files[0]));
 $("clear-file").addEventListener("click", clearFile);
 
@@ -210,8 +213,7 @@ const TRY_AGAIN = ["no_keyboard", "no_notes", "too_long", "validation", "process
  */
 async function run(url, { sample = false } = {}) {
   let file = sample ? null : state.file;
-  state.abort = new AbortController();
-  const { signal } = state.abort;
+  const { signal } = state.abort = new AbortController();
 
   /** Have the video on the server, and look at it there. */
   const bring = async (once = true) => {
@@ -269,9 +271,7 @@ async function run(url, { sample = false } = {}) {
       }
     }
   } catch (err) {
-    giveUp(err);
-  } finally {
-    state.abort = null;
+    if (!signal.aborted) giveUp(err);              // else somebody has left it, and may be busy with the next one
   }
 }
 
@@ -287,11 +287,12 @@ function finish(job) {
 
 function giveUp(err) {
   leaveVideo();
-  if (err.name !== "AbortError") showMessage(...explain(err));
+  showMessage(...explain(err));
 }
 
-/** Back to the start; the video on the server is not needed any more, and nothing is to be done with it. */
+/** Back to the start. What is being done with the video is called off, here and on the server. */
 function leaveVideo() {
+  state.abort?.abort();
   if (state.upload) api.dropUpload(state.upload);
   state.upload = null;
   rememberWork(null);
@@ -299,10 +300,7 @@ function leaveVideo() {
   setScene("idle");
 }
 
-$("cancel").addEventListener("click", () => {
-  if (state.abort) state.abort.abort();
-  setScene("idle");
-});
+$("cancel").addEventListener("click", leaveVideo);
 
 // A phone that goes dark loses its connection.
 let sleepAgain = null;
@@ -328,20 +326,18 @@ function rememberedWork() {
 }
 
 async function resume({ owner, order }) {
+  const { signal } = state.abort = new AbortController();
+  state.upload = order.upload_id;
   startSteps("Reading your video");
   setStep("survey", 0);
-  state.abort = new AbortController();
-  const { signal } = state.abort;
   const known = await Promise.resolve(state.auth).then(() => true, () => false);
+  if (signal.aborted) return;
   if (!known) { setScene("idle"); return; }                    // boot() says why; it can be resumed another time
-  if (state.user?.uid !== owner) { leaveVideo(); return; }
-  state.upload = order.upload_id;
+  if (state.user?.uid !== owner) { state.upload = null; leaveVideo(); return; }
   try {
     finish(await api.transcribe(order, onStep, signal, { again: true }));
   } catch (err) {
-    giveUp(err);
-  } finally {
-    state.abort = null;
+    if (!signal.aborted) giveUp(err);
   }
 }
 
@@ -399,7 +395,6 @@ function changeUser(user) {
 /** Somebody else may be sitting here now: nothing of the last person stays, on the screen or behind it. */
 function clearAway(user) {
   state.upload = null;                              // what the server is doing for them goes on
-  state.abort?.abort();
   library.belongsTo(user ? user.uid : null);
   closeJob();
   leaveVideo();

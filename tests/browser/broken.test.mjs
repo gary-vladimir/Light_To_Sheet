@@ -67,6 +67,16 @@ test("a server that was started anew in the meantime gets the video again", asyn
   assert.equal(gate.took("POST /api/uploads").length, 2);
 });
 
+test("a file that was moved away since it was chosen isn't taken for a broken connection", async () => {
+  const moved = join(folder, "Moved.mp4");
+  writeFileSync(moved, "\0\0\0\x18ftypmp42");
+  await page.upload("#file-input", [moved]);
+  rmSync(moved);
+  await page.click("#go");
+  assert.match(await shown("#start-error"), /^This file can't be read any more/);
+  await gate.took.soon("DELETE /api/uploads/");
+});
+
 test("an upload that is called off leaves nothing on the server", async () => {
   await page.upload("#file-input", [video]);
   gate.sleep(Infinity, { of: (path) => path.includes(`?offset=${PIECE}`) });
@@ -140,4 +150,23 @@ test("a transcription survives a server that is busy, one that forgets, a tunnel
     return sessionStorage.getItem("video2notes.work");
   });
   assert.equal(again, null, "it is over, and doesn't come back a second time");
+});
+
+test("a page that was put away comes back to its work, which may be called off or gone by now", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const back = async () => {
+    await page.eval((upload_id) => sessionStorage.setItem("video2notes.work", JSON.stringify({ order: { work_id: upload_id, upload_id } })), id);
+    await page.reload();
+  };
+  gate.sleep(20000, { of: (path) => path === "/api/process" });
+  await back();
+  await shown("#work-title");
+  await page.click("#cancel");
+  await gate.took.soon(`DELETE /api/uploads/${id}`);
+  await page.reload();
+  await page.waitFor(() => window.video2notes);
+  assert.equal(await page.eval(() => document.querySelector("#app").dataset.scene), "idle", "it doesn't come back a second time");
+  gate.awake();
+  await back();
+  assert.match(await shown("#start-error"), /isn't on the server any more|is no longer/);
 });
