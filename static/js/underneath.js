@@ -11,6 +11,10 @@ import { currentDoc, player, roll, state } from "./studio.js";
 const NARROW = 11, WIDE = 16;          // pixels a white key has when it is time to look closer, and what it gets then
 const TALL = 90;                       // pixels a second has at least: at a quick pace half a beat is no more than a fifth of one
 
+let standingIn = false;
+/** Whether the roll is on the page only for as long as this lasts, instead of the score or beside it. */
+export const isStandingIn = () => standingIn;
+
 /**
  * Show it, and the roll if that is away. Returns a function that puts everything
  * back as it was, except what was changed by hand meanwhile. What has to do with
@@ -25,6 +29,7 @@ export function underneath(then = () => {}) {
   if (currentDoc()) player.margin = [0, limitsOf(currentDoc()).to];
   showRoll();
   const now = currentView();
+  standingIn = now !== view;
   // In a moment, when what else is on the page has made room for the roll.
   queueMicrotask(() => {
     if (over) return;
@@ -33,6 +38,7 @@ export function underneath(then = () => {}) {
   });
   return () => {
     over = true;
+    standingIn = false;
     box.removeEventListener("change", onChange);
     if (!touched) show(shown);
     lookAway();

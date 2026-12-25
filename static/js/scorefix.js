@@ -8,12 +8,13 @@
 import { $, press } from "./util.js";
 import { offLine } from "./card.js";
 import { noteOf, now, onCorrected } from "./corrections.js";
-import { isAdding, setAdding } from "./editor.js";
+import { setAdding } from "./editor.js";
 import { copyOf, difference } from "./edits.js";
 import { escapeFrom, shortcut } from "./keys.js";
 import { addPane, closeMenu, followMenu, letGo, menuOpen, openMenu, paneReady, pick, pickNext, picked, sound } from "./notemenu.js";
 import { on, player, sheet } from "./studio.js";
 import { hideTip, showTip } from "./tip.js";
+import { isStandingIn } from "./underneath.js";
 
 const paper = $("paper"), wrap = $("paper-wrap");
 const AWAY = 26;                       // pixels from a notehead to its menu, where that can't be off the line
@@ -117,16 +118,9 @@ sheet.on.pick = (heads, { x, y }) => {
 };
 
 const offerToAdd = (on) => { $("fix-offer").hidden = !on; };
-let away = false;                      // gone to the piano roll to add one, and to go on here afterwards
 $("fix-add").addEventListener("click", () => {
   offerToAdd(false);
-  away = true;
   setAdding(true);
-});
-on("frame", () => {
-  if (!away || isAdding()) return;
-  away = false;
-  if (pane.visible()) setFixing(true);
 });
 
 // The name of the note under the pointer.
@@ -197,10 +191,22 @@ $("fix-done").addEventListener("click", () => setFixing(false));
 for (const [key, direction] of [[",", -1], [".", 1]]) {
   shortcut(key, null, () => { setFixing(true, { byKey: true }); pickNext(direction); }, { when: () => !paneReady() && pane.visible() });
 }
-on("frame", () => { if (fixing && !pane.visible()) setFixing(false); });
-on("open", () => setFixing(false));
-on("leave", () => {
-  away = false;
+// It ends when the score goes out of sight. If the piano roll only stands in for it, to add
+// a note or to check a place, it goes on afterwards.
+let resting = false;
+on("frame", () => {
+  if (fixing && !pane.visible()) {
+    setFixing(false);
+    resting = isStandingIn();
+  } else if (resting && !isStandingIn()) {
+    resting = false;
+    if (pane.visible()) setFixing(true);
+  }
+});
+function stop() {
+  resting = false;
   setFixing(false);
   hideTip();
-});
+}
+on("open", stop);
+on("leave", stop);
