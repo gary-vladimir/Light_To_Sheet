@@ -1,6 +1,7 @@
 // The original video beside its song: a file, and a YouTube player that is made
 // up. Nothing in here needs the network.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { launch, openSong } from "./chrome.mjs";
 
@@ -236,6 +237,12 @@ test("it finds the chosen file again the next time", async () => {
   await again();
   await page.waitFor(() => document.querySelector(".original-ask"));
   assert.match(await text(".original-ask"), /Choose that video/, "it was deleted, so it is asked for again");
+});
+
+test("a file can be dropped there, too", async () => {
+  await page.drop(".original-ask", [join(import.meta.dirname, "../../static/sample/ode-to-joy.mp4")]);
+  await page.waitFor(() => document.querySelector(".original-stage video") && document.querySelector(".original-outline:not([hidden])"));
+  assert.equal(await page.eval(() => document.querySelector("#original").classList.contains("dropping")), false);
 });
 
 // ---- YouTube -------------------------------------------------------------------

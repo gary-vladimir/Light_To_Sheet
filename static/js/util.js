@@ -53,6 +53,9 @@ export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 /** What one does with something on the screen, to begin a sentence with. */
 export const press = () => (window.matchMedia("(pointer: coarse)").matches ? "Tap" : "Click");
 
+/** Whether what is being dragged is a file, and not a link or a word. */
+export const carriesFile = (e) => Boolean(e.dataTransfer) && Array.from(e.dataTransfer.types).includes("Files");
+
 export const reducedMotion = () =>
   window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
