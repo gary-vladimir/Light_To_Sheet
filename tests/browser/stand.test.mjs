@@ -85,10 +85,13 @@ test("the first time it says how to turn, beside the notes; and under a finger t
   const rest = await strip();
   assert.deepEqual(Object.keys(rest), ["stand-close", "stand-number", "stand-play"]);
   assert.ok(rest["stand-close"] <= 0.6 && rest["stand-play"] <= 0.6, "quieter than the notes");
+  const named = () => page.eval(() => ["aria-label", "title"].map((name) => document.querySelector("#stand-play").getAttribute(name)));
   await page.tap("#stand-play");
   await page.waitFor(() => window.video2notes.player.playing);
+  assert.deepEqual(await named(), ["Pause", "Pause (P)"]);
   await page.tap("#stand-play");
   await page.waitFor(() => !window.video2notes.player.playing);
+  assert.deepEqual(await named(), ["Play", "Play (P)"]);
   assert.equal((await number()).from, 2, "neither of them turns the page");
   await page.tap("#stand-close");
   await page.waitFor(() => !document.querySelector("#stand").open && !history.state?.stand);
