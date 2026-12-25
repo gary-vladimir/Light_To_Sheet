@@ -711,15 +711,16 @@ def _from_first_note(
     """Let the first bar line be the last one at or before the first note.
 
     A pickup may begin well inside a bar that starts before anything is heard,
-    so there is a bar's worth of beats put in front. ``shift`` moves all bar
-    lines by that many beats. Returns the beats, the index of the first bar
-    line, and the held beats.
+    so there is a bar's worth of beats put in front. But a note that opens a
+    bar a hair early is no pickup: that bar's worth would stay empty. ``shift``
+    moves all bar lines by that many beats. Returns the beats, the index of
+    the first bar line, and the held beats.
     """
     ahead = bars + 1
     lead = float(np.median(np.diff(beats[:8])))
     beats = np.concatenate([beats[0] - lead * np.arange(ahead, 0, -1), beats])
     downbeat = (downbeat + ahead) % bars
-    first_beat = int(np.clip(np.searchsorted(beats, first + 1e-6, side="right") - 1, 0, len(beats) - 1))
+    first_beat = int(np.clip(np.searchsorted(beats, first + 0.08 * lead, side="right") - 1, 0, len(beats) - 1))
     while downbeat + bars <= first_beat:
         downbeat += bars
     downbeat = (downbeat + shift) % bars + (downbeat // bars) * bars

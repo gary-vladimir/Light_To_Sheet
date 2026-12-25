@@ -93,8 +93,10 @@
 @media (hover: none), (pointer: coarse) {
   .original-hear button, .original-outline { height: 40px; }
   .original-close { width: 40px; height: 40px; }
-  .original-edge { bottom: -10px; height: 21px; }
-  .original-edge::before { inset: 10px 0; }
+  /* It reaches up, over the picture: below it there are buttons. */
+  .original-edge { bottom: -2px; height: 21px; }
+  .original-edge::before { inset: 18px 0 2px; }
+  .original-edge::after { top: 18.5px; }
 }
 
 @media print { .original { display: none !important; } }
