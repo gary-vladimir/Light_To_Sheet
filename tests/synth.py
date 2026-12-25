@@ -387,6 +387,35 @@ def stress_song(low: int = 48, high: int = 84) -> list[TruthNote]:
     return notes
 
 
+def quick_song() -> list[TruthNote]:
+    """Quick notes on a few keys at a time: the same key again and again, a run, a chord.
+
+    In a video with smoke, each of them falls into the smoke of the ones before it.
+    """
+    notes: list[TruthNote] = []
+    t = 0.0
+    for base, hand in ((72, "R"), (48, "L"), (79, "R")):
+        for rest in (0.0, 0.05, 0.1, 0.2):                         # the same key again after a breath
+            notes.append(TruthNote(base + 4, t, t + 0.12, hand))
+            t += 0.12 + rest
+        for step in (0, 2, 1, 5, 7):
+            notes.append(TruthNote(base + step, t, t + 0.1, hand))
+            t += 0.11
+        for step in (0, 4, 7):
+            notes.append(TruthNote(base + step, t, t + 0.35, hand))
+        t += 0.7
+    return notes
+
+
+def smoky_song() -> list[TruthNote]:
+    """A quick figure that raises a lot of smoke, a few notes that fall into it, and quiet company far away."""
+    notes = [TruthNote(midi, 0.2 * i, 0.2 * i + 0.12, "R") for i in range(5) for midi in (72, 76)]
+    notes += [TruthNote(74, 1.2, 1.5, "R"), TruthNote(77, 1.5, 1.8, "R"), TruthNote(72, 1.7, 2.1, "R"),
+              TruthNote(76, 2.2, 2.6, "R")]
+    company = (41, 48, 55, 36, 45, 52, 38, 50, 43, 57, 40, 47, 53, 37, 46, 54, 39, 49)
+    return notes + [TruthNote(midi, 0.5 * i, 0.5 * i + 0.4, "L") for i, midi in enumerate(company)]
+
+
 def _dedupe(notes: list[TruthNote]) -> list[TruthNote]:
     """Drop notes that would overlap another note on the same key."""
     notes = sorted(notes, key=lambda n: (n.midi, n.start))

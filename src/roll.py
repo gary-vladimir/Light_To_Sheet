@@ -17,7 +17,7 @@ white key, so the rest of the engine never deals with frame pixels again.
 from __future__ import annotations
 
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 import cv2
@@ -60,6 +60,12 @@ class Roll:
     def row_time(self, row: float) -> float:
         """Video time at which the content of ``row`` hits the keys."""
         return self.time_origin + row / self.rows_per_second
+
+    def part(self, first: int, last: int) -> "Roll":
+        """The rows from ``first`` up to ``last``, as a roll of their own."""
+        rows = slice(first, last)
+        return replace(self, rgb=self.rgb[rows], activity=self.activity[rows], time_origin=self.row_time(first),
+                       confirm=None if self.confirm is None else self.confirm[rows])
 
 
 class _ColumnResampler:

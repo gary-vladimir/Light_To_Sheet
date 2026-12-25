@@ -1,0 +1,186 @@
+"""Smoke, glow and pictures over the lanes: what is a note, what is none, and what is left for people to decide."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from src import pipeline
+from src.edges import measure_look_offset
+from src.keyboard import Alignment, layout_from_alignment
+from src.notes import detect_notes
+from src.roll import Roll
+from tests.synth import TruthNote, score
+
+# ---------------------------------------------------------------------------
+# Painted rolls: quick, and exactly as smoky as a test wants them
+# ---------------------------------------------------------------------------
+
+RATE = 100              # rows of a painted roll per second
+APART = 40              # rows between its two scan lines
+KEYBOARD = layout_from_alignment(Alignment(x_left=0, x_right=580, y_top=300, low=36, high=84), 580, 360)
+
+#: Plain music on both sides of the keys the tests look at.
+COMPANY = [TruthNote(midi, 0.3 + 0.4 * i, 0.6 + 0.4 * i) for i, midi in enumerate((40, 43, 47, 50, 42, 46, 77, 81, 84, 78) * 2)]
+
+
+def _columns(midi: int) -> slice:
+    key = next(k for k in KEYBOARD.keys if k.midi == midi)
+    first = (KEYBOARD.black_center(key.index) - 0.31 if key.is_black else key.index) * 8
+    return slice(int(round(first)), int(round(first + (5 if key.is_black else 8))))
+
+
+def _paint(notes: list[TruthNote], seconds: float = 9.0, light: int = 230) -> Roll:
+    """A roll with a block for each note, as both scan lines see it on a clear night."""
+    look = np.zeros((int(seconds * RATE), KEYBOARD.n_white * 8), dtype=np.uint8)
+    for n in notes:
+        block = look[int(round(n.start * RATE)):int(round(n.end * RATE)), _columns(n.midi)]
+        block[:] = light
+        block[[0, -1]] = light // 2
+        block[:, [0, -1]] = np.minimum(block[:, [0, -1]], 0.6 * light)
+    return Roll(rgb=np.repeat(look[:, :, None], 3, axis=2), activity=look, confirm=look.copy(), confirm_shift=APART,
+                rows_per_second=float(RATE), time_origin=0.0)
+
+
+def _smoke(look: np.ndarray, midi: float, start: float, end: float, light: int = 240) -> None:
+    """Let smoke gather over a key and the ones beside it from ``start``, and thin out again until ``end``."""
+    rows = np.arange(int(start * RATE), int(end * RATE))
+    thick = np.minimum(1.0, np.minimum(rows - rows[0], rows[-1] - rows) / (0.8 * RATE))
+    around = _columns(int(midi))
+    away = np.abs(np.arange(look.shape[1]) - (around.start + around.stop - 1) / 2 - 8 * (midi % 1))
+    veil = light * thick[:, None] * np.clip(1.6 - away / 10, 0, 1)
+    look[rows] = np.maximum(look[rows], veil.astype(np.uint8))
+
+
+def _read(roll: Roll):
+    notes, maybe, _, _ = detect_notes(roll, KEYBOARD)
+    return notes, maybe
+
+
+def test_company_alone_is_read_as_it_is():
+    notes, maybe = _read(_paint(COMPANY))
+    assert score(COMPANY, notes, 0.02).recall == score(COMPANY, notes, 0.02).precision == 1.0
+    assert not maybe and not any(n.unsure for n in notes)
+
+
+def test_smoke_alone_is_no_note():
+    roll = _paint(COMPANY)
+    for look, later in ((roll.activity, 0.0), (roll.confirm, 0.4)):
+        for midi, start, end in ((60, 1.0, 3.0), (64, 2.2, 5.0), (61, 5.1, 6.4), (67, 6.0, 7.9)):
+            _smoke(look, midi, start + later, end + later)
+    notes, maybe = _read(roll)
+    assert score(COMPANY, notes, 0.02).recall == score(COMPANY, notes, 0.02).precision == 1.0
+    assert not maybe
+
+
+@pytest.mark.parametrize("covered", ["activity", "confirm"])
+def test_a_block_that_smoke_hides_from_one_scan_line_is_a_doubt(covered):
+    hidden = TruthNote(62, 3.0, 3.5)
+    roll = _paint(COMPANY + [hidden])
+    _smoke(getattr(roll, covered), 62, 2.0, 5.0)
+    notes, maybe = _read(roll)
+    assert score(COMPANY, notes, 0.02).recall == score(COMPANY, notes, 0.02).precision == 1.0
+    assert [(n.midi, n.why) for n in maybe] == [(62, "Half hidden by smoke")]
+    assert maybe[0].start == pytest.approx(3.0, abs=0.015) and maybe[0].end == pytest.approx(3.5, abs=0.015)
+
+
+def test_a_block_that_comes_out_of_smoke_is_a_doubt():
+    roll = _paint(COMPANY + [TruthNote(62, 3.0, 3.6)])
+    for look in (roll.activity, roll.confirm):
+        _smoke(look, 60.5, 1.5, 4.0)
+    notes, maybe = _read(roll)
+    assert score(COMPANY, notes, 0.02).recall == 1.0
+    assert [(n.midi, n.why) for n in maybe] == [(62, "Its beginning is hidden by smoke")]
+
+
+def test_blocks_are_told_apart_when_light_fills_the_gap_between_them():
+    pair = [TruthNote(62, 3.0, 3.3), TruthNote(62, 3.35, 3.7)]
+    roll = _paint(COMPANY + pair)
+    for look in (roll.activity, roll.confirm):
+        _smoke(look, 62, 2.0, 5.0, light=150)
+    notes, maybe = _read(roll)
+    assert score(COMPANY + pair, notes, 0.03).recall == score(COMPANY + pair, notes, 0.03).precision == 1.0
+    assert not maybe
+
+
+def test_a_title_that_comes_and_goes_at_once_is_neither_note_nor_doubt():
+    roll = _paint(COMPANY)
+    # Both lines light up at the same moment, which is not the same row of the roll.
+    for look, later in ((roll.activity, 0), (roll.confirm, APART)):
+        for midi in (58, 62, 65, 69):
+            look[300 + later:420 + later, _columns(midi)] = 250
+    notes, maybe = _read(roll)
+    assert score(COMPANY, notes, 0.02).recall == score(COMPANY, notes, 0.02).precision == 1.0
+    assert not maybe
+
+
+def test_smoke_does_not_upset_the_measured_speed():
+    roll = _paint(COMPANY)
+    # It drifts over both lines at once, brighter than all the notes together.
+    for look, later in ((roll.activity, 0.0), (roll.confirm, APART / RATE)):
+        for i in range(12):
+            _smoke(look, 55 + 2 * i, 0.5 * i + later, 0.5 * i + 1.5 + later, light=250)
+    offset, strength = measure_look_offset(roll)
+    assert abs(offset) < 0.5 and strength > 0.5
+
+
+# ---------------------------------------------------------------------------
+# Whole videos
+# ---------------------------------------------------------------------------
+
+def test_quick_notes_are_found_through_smoke(decoded):
+    result, truth = decoded["smoke"]
+    s = score(truth, result.notes)
+    assert not s.missed and not s.extra
+    assert s.onset_error < 0.04 and s.offset_error < 0.06
+    assert not result.maybe
+    assert result.survey.speed == pytest.approx(96.0, rel=0.03)         # px per second, smoke or not
+
+
+def test_what_thick_smoke_hides_is_asked_about_and_nothing_is_invented(decoded):
+    result, truth = decoded["thick_smoke"]
+    s = score(truth, result.notes)
+    assert s.recall >= 0.8 and not s.extra
+    # This one goes down right behind the smoke of a quick figure.
+    assert 76 in [n.midi for n in s.missed]
+    hidden = next(n for n in result.maybe if n.midi == 76)
+    assert hidden.start == pytest.approx(3.2, abs=0.04) and hidden.end == pytest.approx(3.6, abs=0.05)
+    # Whoever looks at a doubt finds a note there.
+    assert not score(s.missed, result.maybe).extra
+
+
+@pytest.fixture
+def document(decoded, monkeypatch):
+    """The document of the video with the thick smoke, as people get it."""
+    monkeypatch.setattr(pipeline, "decode_video", lambda *args, **kwargs: decoded["thick_smoke"][0])
+    return pipeline.transcribe("smoke.mp4", images=False).document
+
+
+def test_the_document_says_where_to_look(decoded, document):
+    doubt = next(d for d in document["maybe"] if d["midi"] == 76)
+    assert set(doubt) == {"midi", "start", "end", "hand", "why"}
+    assert doubt["hand"] == "R" and doubt["why"] == "Half hidden by smoke"
+    assert all(d["hand"] == "L" for d in document["maybe"] if d["midi"] < 60)
+    unsure = [n for n in document["notes"] if n.get("unsure")]
+    assert len(unsure) == sum(n.unsure for n in decoded["thick_smoke"][0].notes) > 0
+    assert all(n["why"] for n in unsure)
+    assert any("uncertain" in w for w in document["warnings"])
+
+
+def test_doubts_stay_as_they_are_when_the_music_is_worked_out_again(document):
+    again = pipeline.reinterpret(document, pipeline.Settings(transpose=2, split_point=80)).document
+    assert again["maybe"] == document["maybe"]
+    assert [n.get("why") for n in again["detected"]] == [n.get("why") for n in document["detected"]]
+    assert sum(bool(n.get("unsure")) for n in again["notes"]) == sum(bool(n.get("unsure")) for n in document["notes"])
+
+
+def test_doubts_follow_the_notes_when_a_part_is_chosen_and_the_octave_heard(decoded, videos, monkeypatch):
+    whole = decoded["thick_smoke"][0]
+    hearing = type("Hearing", (), {"shift": 12, "confidence": 1.0, "notes": 9})
+    monkeypatch.setattr(pipeline, "load_audio", lambda *args: np.zeros(1))
+    monkeypatch.setattr(pipeline, "_hear_octave", lambda *args: hearing)
+    monkeypatch.setattr(pipeline, "follow_notes", lambda *args: {})
+    part = pipeline.decode_video(videos["thick_smoke"][0], trim_start=2.8, trim_end=6.0)
+    assert part.maybe and all(2.7 < n.start < 6.0 for n in part.maybe)
+    assert {n.midi for n in part.maybe} <= {n.midi + 12 for n in whole.maybe}
+    assert 88 in [n.midi for n in part.maybe]

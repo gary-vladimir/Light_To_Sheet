@@ -16,7 +16,7 @@ the block falls through. Light that never came down the lane is no block.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -28,6 +28,7 @@ HAZE = 40               # light below this is just the background: nothing to su
 _SOFT = 3               # rows an edge may take: they are left out of the comparison
 _STEADY = 3             # rows that have to be bright (or dark) on either side of them
 _AGREE = 2              # rows by which the two scan lines may disagree about an edge
+_CHUNK = 8192           # rows looked at in one go, to save memory
 
 
 @dataclass
@@ -62,12 +63,24 @@ def _steps(look: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return up, down
 
 
+def _agreed_steps(roll: Roll) -> tuple[np.ndarray, np.ndarray]:
+    """How much brighter, and how much darker, both scan lines get around every row."""
+    looks = [look for look in (roll.activity, roll.confirm) if look is not None]
+    arrive, leave = np.empty_like(roll.activity), np.empty_like(roll.activity)
+    around = np.ones((2 * _AGREE + 1, 1), np.uint8)
+    reach = _SOFT + _STEADY + _AGREE                    # rows on either side that have a say in it
+    for first in range(0, roll.rows, _CHUNK):
+        start = max(first - reach, 0)
+        steps = [_steps(look[start:first + _CHUNK + reach]) for look in looks]
+        for out, sides in zip((arrive, leave), zip(*steps)):
+            felt = [cv2.dilate(side, around, borderType=cv2.BORDER_REPLICATE) for side in sides]
+            out[first:first + _CHUNK] = np.minimum.reduce(felt)[first - start:][:_CHUNK]
+    return arrive, leave
+
+
 def follow(roll: Roll, evidence: np.ndarray) -> Edges:
     """Keep the part of ``evidence`` (the light both scan lines saw) that came down the lanes."""
-    looks = [_steps(look) for look in (roll.activity, roll.confirm) if look is not None]
-    around = np.ones((2 * _AGREE + 1, 1), np.uint8)
-    arrive, leave = (np.minimum.reduce([cv2.dilate(step, around, borderType=cv2.BORDER_REPLICATE) for step in steps])
-                     for steps in zip(*looks))
+    arrive, leave = _agreed_steps(roll)
 
     # An edge is felt for a few rows. A block is taken to be there from the
     # first row that feels it come until the last one that feels it go.
@@ -116,6 +129,14 @@ def follow(roll: Roll, evidence: np.ndarray) -> Edges:
         light[first:last, column] = part
         falling[first:last, column] = True
     return Edges(light, falling, arrive, leave)
+
+
+def follow_back(roll: Roll, evidence: np.ndarray) -> Edges:
+    """The same backwards in time: the light that leaves with a step, whether it was seen to come or not."""
+    turned = replace(roll, activity=roll.activity[::-1].copy(),
+                     confirm=None if roll.confirm is None else roll.confirm[::-1].copy())
+    back = follow(turned, evidence[::-1])
+    return Edges(back.light[::-1], back.falling[::-1], arrive=back.leave[::-1], leave=back.arrive[::-1])
 
 
 def measure_look_offset(roll: Roll) -> tuple[float, float]:
