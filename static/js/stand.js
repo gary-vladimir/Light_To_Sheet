@@ -176,8 +176,9 @@ function titleOf(width) {
   return { el, height };
 }
 
-/** Empty music paper, to look at while the notes are being engraved. */
+/** Empty music paper in place of the pages, to look at while the notes are being engraved. */
 function showBlank(width, height) {
+  putAway();                                        // the song may play on meanwhile, and they don't fit the plan any more
   const { columns, zoom } = plan, page = width / columns, space = 10 * zoom;
   const rows = Math.max(1, Math.floor(room.height / (27 * space))), pitch = room.height / rows;
   let lines = "";
