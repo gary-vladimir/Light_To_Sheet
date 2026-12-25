@@ -2,7 +2,7 @@
 // speed, volume and which hands are heard.
 
 import { $, clamp, clock } from "./util.js";
-import { barAt, barSpan, countBars } from "./bars.js";
+import { barAt, barSpan, barStarts, countBars } from "./bars.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player } from "./studio.js";
 
@@ -65,7 +65,7 @@ export function toggleLoop() {
     return;
   }
   // Four bars, starting with the one being played.
-  const bar = currentDoc() ? barAt(currentDoc(), player.time) + 1 : 1;
+  const bar = currentDoc() ? barAt(barStarts(currentDoc()), player.time) + 1 : 1;
   loopBars(bar, bar + 3);
 }
 
