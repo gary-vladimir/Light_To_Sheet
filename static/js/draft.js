@@ -43,7 +43,7 @@ export class Draft {
     // and whether something from another device came with it; say(text, ms) passes on
     // what happened.
     this.follower = null;
-    this._busy = false;
+    this._under = null;                  // the request that is under way: a promise
     this._failures = 0;
     this._collisions = 0;
   }
@@ -97,7 +97,7 @@ export class Draft {
    * whether there was anything like that.
    */
   agree(doc) {
-    if (this._busy) return false;        // the answer that is under way will say more
+    if (this._under) return false;       // the answer that is under way will say more
     const theirs = copyOf(doc.edits), version = doc.edits_version;
     const both = this.agreed ? this._layInto(theirs, version) : this._pickUp(theirs, version);
     if (!sameEdits(this.edits, theirs)) {
@@ -155,18 +155,22 @@ export class Draft {
     this._timer = setTimeout(() => this._send(), ms);
   }
 
+  /** Send what the server doesn't have. Resolves when it has answered, or it is clear that it doesn't. */
   async _send() {
     clearTimeout(this._timer);
-    if (this._busy || this.saved) return;
+    if (!this._under && !this.saved) this._under = this._exchange();
+    await this._under;
+  }
+
+  async _exchange() {
     // What went out before without an answer goes first, just as it was: perhaps it did arrive.
     const asked = this.asked || { made: this.made, edits: this.edits, history: this.history.copy() };
     this.asked = asked;
     if (!this.tried.includes(asked.edits)) this.tried.push(asked.edits);
     this._keep();
-    this._busy = true;
     let job = null, err = null;
     try { job = await this.ask(this.id, { edits: asked.edits, edits_version: this.agreed.version }); } catch (e) { err = e; }
-    this._busy = false;
+    this._under = null;
     if (job) this._accepted(asked, job);
     else if (err.type === "changed_elsewhere" && err.job) this._collided(err.job);
     else if (err.status >= 400 && err.status < 500 && ![401, 408, 429].includes(err.status)) this._refused(asked, err);
@@ -234,6 +238,19 @@ export class Draft {
   retry() { if (this._failures) this._plan(0); }
 
   /**
+   * Somebody needs the server to have everything now, to print it or to save a file.
+   * Resolves to whether it has. Without a connection nobody is kept waiting.
+   */
+  async settle() {
+    while (!this.saved && this.follower) {
+      const failed = this._failures;
+      await this._send();
+      if (this._failures > failed) break;
+    }
+    return this.saved;
+  }
+
+  /**
    * The page is put aside or closed: out with what is left. If something older is
    * under way, there is no time to wait for the answer. The server is told what was
    * in that, or it would take it for somebody else's.
@@ -241,7 +258,7 @@ export class Draft {
   hurry() {
     if (this.saved) return;
     const { asked, edits } = this;
-    if (!asked || (asked.made === this.made && !this._busy)) {
+    if (!asked || (asked.made === this.made && !this._under)) {
       this._send();
     } else if (asked.made !== this.made && this._hurried !== this.made) {
       this._hurried = this.made;

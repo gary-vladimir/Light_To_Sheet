@@ -13,7 +13,7 @@ import { Draft } from "./draft.js";
 import { copyOf, corrected, countEdits, describeEdits, openDoubts, removedNotes } from "./edits.js";
 import { fold } from "./fold.js";
 import { shortcut } from "./keys.js";
-import { holdScore, on, overview, player, renew, roll, spanOf, state } from "./studio.js";
+import { holdScore, on, overview, player, renew, roll, saveFirst, spanOf, state } from "./studio.js";
 
 const QUIET_MS = 1400;                                   // nothing was corrected for this long,
 const REST_MS = 2500;                                    // and the roll has been left alone for this long: time for the score
@@ -125,6 +125,7 @@ on("song", (doc) => {
   if (opened) draft.follow(follower);
 });
 
+saveFirst(() => (draft ? draft.settle() : true));        // before the song is printed or a file of it saved
 const hurry = () => { for (const one of drafts.values()) one.hurry(); };
 window.addEventListener("pagehide", hurry);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") hurry(); });

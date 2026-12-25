@@ -351,6 +351,31 @@ test("after a lost answer it goes back to what the server has", async () => {
   assert.equal(one.said.at(-1), "That couldn't be saved, so it is back as it was. Not this one.");
 });
 
+test("whoever needs all of it saved doesn't have to wait for a pause", async () => {
+  const server = new Server(), one = new Device(server), other = new Device(server);
+  const settle = async (device) => {
+    let all;
+    device.draft.settle().then((saved) => { all = saved; });
+    for (let i = 0; i < 40 && all === undefined; i++) await pass(50);
+    return all;
+  };
+  assert.equal(await settle(one), true);
+  assert.equal(one.requests.length, 0);
+  one.correct({ deleted: [1] });
+  assert.equal(await settle(one), true);
+  is(server.edits, { deleted: [1] });
+  // Something older is under way, and another device was faster.
+  other.correct({ deleted: [2] });
+  await pass(950);
+  other.correct({ deleted: [2, 3] });
+  assert.equal(await settle(other), true);
+  is(server.edits, { deleted: [1, 2, 3] });
+  // Without a connection it says so, instead of waiting for one.
+  one.fates.push("lost");
+  one.correct({ deleted: [1, 4] });
+  assert.equal(await settle(one), false);
+});
+
 test("a server that says nothing of versions is told nothing of them", async () => {
   const server = new Server();
   server.song = () => ({ transcription: { edits: copyOf(server.edits) } });

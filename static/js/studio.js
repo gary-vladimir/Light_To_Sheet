@@ -106,7 +106,7 @@ export function openJob(job) {
     fileButton("Download MIDI", () => download("song.mid", `${base}.mid`), "For music software and keyboards"),
   );
 
-  showSong(doc, { keepPosition: false });
+  coming(showSong(doc, { keepPosition: false }));
   setScene("studio");
 
   // The strip stitched from the video, for "show the video underneath".
@@ -155,7 +155,7 @@ export async function showSong(doc, { keepPosition }) {
   state.dirty = true;
 
   // A newer version of the song may come while the score waits for its turn.
-  while (keepPosition && holds.some((hold) => hold())) {
+  while (keepPosition && !awaited && holds.some((hold) => hold())) {
     await new Promise((r) => setTimeout(r, 100));
     if (state.job !== job) return;
   }
@@ -182,11 +182,44 @@ export function spanOf(notes, music) {
 const holds = [];
 export function holdScore(hold) { holds.push(hold); }
 
+// Something that was changed may still be on its way to the server. Whoever has
+// such things says how to send them at once: save() resolves to whether it worked.
+const savers = [];
+export function saveFirst(save) { savers.push(save); }
+
+let showing = Promise.resolve();         // the newest version of the song, on its way into the score
+function coming(promise) {
+  showing = promise.catch(() => {});     // whoever asked for it hears what went wrong
+  return promise;
+}
+
+let awaited = 0;                         // how many are waiting for the score: it doesn't wait for a quiet moment then
+/**
+ * For whoever prints the song or saves a file of it. Resolves when all that was
+ * changed has been saved and the score on the page is the new one, to whether
+ * that is so. Without a connection nobody is kept waiting.
+ */
+export async function settled() {
+  awaited++;
+  try {
+    let all, last;
+    do {
+      last = showing;
+      all = (await Promise.all(savers.map((save) => save()))).every(Boolean);
+      await showing;
+    } while (last !== showing);
+    return all;
+  } finally {
+    awaited--;
+  }
+}
+
 /**
  * Show the open song as the server has it by now, whatever was changed, here or
  * on another device. If another song was opened in the meantime, nothing happens.
  */
-export async function renew(job) {
+export const renew = (job) => coming(showAgain(job));
+async function showAgain(job) {
   if (!isOpen(job)) return;
   const renamed = job.title !== state.job.title;
   state.job = job;
@@ -198,7 +231,7 @@ export async function renew(job) {
 }
 
 /** Change the open song on the server and show what comes back; a refusal is thrown. Corrections have a way of their own. */
-export const update = async (patch) => renew(await api.updateJob(state.job.job_id, patch));
+export const update = (patch) => coming(api.updateJob(state.job.job_id, patch).then(renew));
 
 // ============================================================
 // Files
