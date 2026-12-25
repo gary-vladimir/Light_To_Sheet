@@ -82,8 +82,7 @@ export function openJob(job) {
   state.job = job;
   const doc = job.transcription;
   history.replaceState(null, "", `#${job.job_id}`);
-  titleEl.textContent = job.title || "Untitled";
-  document.title = `${job.title || "Untitled"} — video2notes`;
+  showTitle(job);
   emit("open", job);
 
   const exportsEl = $("downloads");
@@ -121,6 +120,11 @@ export function openJob(job) {
       if (state.job && state.job.job_id === id) roll.setImage(image);
     }).catch(() => { $("xray").disabled = true; });
   }
+}
+
+function showTitle(job) {
+  titleEl.textContent = job.title || "Untitled";
+  document.title = `${titleEl.textContent} — video2notes`;
 }
 
 /** Leave the song (the start screen follows). */
@@ -179,20 +183,22 @@ const holds = [];
 export function holdScore(hold) { holds.push(hold); }
 
 /**
- * Change the open song on the server — { settings }, { edits } or { title } —
- * and show what comes back. accepted() runs when the server has agreed and
- * nothing is redrawn yet. Resolves to false if another song was opened
- * meanwhile; a refusal is thrown.
+ * Show the open song as the server has it by now, whatever was changed, here or
+ * on another device. If another song was opened in the meantime, nothing happens.
  */
-export async function update(patch, accepted = () => {}) {
-  const job = state.job;
-  const updated = await api.updateJob(job.job_id, patch);
-  if (!isOpen(job)) return false;
-  accepted();
-  state.job = updated;
-  await showSong(updated.transcription, { keepPosition: true });
-  return true;
+export async function renew(job) {
+  if (!isOpen(job)) return;
+  const renamed = job.title !== state.job.title;
+  state.job = job;
+  if (renamed) {
+    if (document.activeElement !== titleEl) showTitle(job);
+    emit("renamed");
+  }
+  if (job.transcription) await showSong(job.transcription, { keepPosition: true });
 }
+
+/** Change the open song on the server and show what comes back; a refusal is thrown. Corrections have a way of their own. */
+export const update = async (patch) => renew(await api.updateJob(state.job.job_id, patch));
 
 // ============================================================
 // Files
@@ -252,16 +258,9 @@ titleEl.addEventListener("blur", async () => {
   try {
     const updated = await api.updateJob(job.job_id, { title: next });
     if (!isOpen(job)) return;
-    state.job = updated;
-    document.title = `${next} — video2notes`;
     titleEl.classList.add("saved");
     setTimeout(() => titleEl.classList.remove("saved"), 900);
-    // The title is printed on the score too.
-    if (updated.transcription) {
-      const xml = await (await api.getFile(updated.job_id, "sheet.musicxml")).text();
-      if (state.job === updated) sheet.show(xml, updated.transcription.music, { keepPlace: true });
-    }
-    emit("renamed");
+    await renew(updated);                          // the title is printed on the score too
   } catch (err) {
     titleEl.textContent = titleBefore;
     alert(explain(err)[0]);

@@ -57,6 +57,7 @@ export function takenApart(edits) {
   for (const i of e.dismissed) out.set(`doubt ${i}`, "none");
   return out;
 }
+
 export function putTogether(said) {
   const out = copyOf(null);
   for (const [about, text] of said) {

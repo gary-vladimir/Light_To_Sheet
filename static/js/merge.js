@@ -1,6 +1,6 @@
 // The same song, corrected here and on another device (or in another tab): what
 // was done there is laid into what was done here, note by note. A plain function
-// without the page (tested in tests/js/merge.test.mjs); corrections.js puts it
+// without the page (tested in tests/js/merge.test.mjs); draft.js puts it
 // to work when the server has other corrections than both sides had before.
 
 import { FIRST_ADDED, putTogether, takenApart } from "./edits.js";
