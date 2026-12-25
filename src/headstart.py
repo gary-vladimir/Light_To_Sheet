@@ -29,11 +29,14 @@ def _watch(event: str, args: tuple) -> None:
         opened.setdefault(args[1])
 
 
-def _add_libraries() -> None:
-    """The system libraries that extensions need are opened without Python; Linux knows which there are."""
-    if os.path.exists("/proc/self/maps"):
-        with open("/proc/self/maps", encoding="utf-8") as maps:
-            opened.update(dict.fromkeys(fields[5].strip() for line in maps if len(fields := line.split(None, 5)) == 6))
+def _add_libraries(maps: str = "/proc/self/maps") -> None:
+    """The system libraries that extensions need are opened without Python; Linux lists them in ``maps``."""
+    if os.path.exists(maps):
+        with open(maps, encoding="utf-8") as lines:
+            for line in lines:
+                fields = line.split(None, 5)            # the sixth is the file, if there is one
+                if len(fields) == 6:
+                    opened.setdefault(fields[5].strip())
 
 
 def files() -> list[str]:

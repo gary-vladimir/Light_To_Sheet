@@ -257,6 +257,22 @@ def test_the_first_sign_ins_after_waking_up_work(fresh, tmp_path):
 
 @pytest.mark.skipif(shutil.which("gunicorn") is None, reason="gunicorn is not installed")
 @needs_ffmpeg
+def test_system_libraries_are_read_ahead_too(tmp_path, monkeypatch):
+    """Only Linux, and so the container, has such a list. This is what it looks like."""
+    from src import headstart
+
+    (tmp_path / "maps").write_text(
+        "55d0c8a00000-55d0c8a01000 r--p 00000000 00:4e 1311       /usr/local/bin/python3.11\n"
+        "55d0c9b2e000-55d0c9d4f000 rw-p 00000000 00:00 0          [heap]\n"
+        "7f3a5c000000-7f3a5c021000 rw-p 00000000 00:00 0 \n"
+        "7f3a60c00000-7f3a60c28000 r--p 00000000 00:4e 2207       /usr/lib/x86_64-linux-gnu/libc.so.6\n"
+        "7f3a60c28000-7f3a60dbd000 r-xp 00028000 00:4e 2207       /usr/lib/x86_64-linux-gnu/libc.so.6\n")
+    monkeypatch.setattr(headstart, "opened", {"app.py": None})
+    headstart._add_libraries(str(tmp_path / "maps"))
+    assert list(headstart.opened) == [
+        "app.py", "/usr/local/bin/python3.11", "[heap]", "/usr/lib/x86_64-linux-gnu/libc.so.6"]
+
+
 def test_the_container_starts_and_stops(tmp_path):
     """What the Dockerfile does: load every single part, note the files, and start with them read ahead."""
     env = _environment(tmp_path, **SIGN_IN)
