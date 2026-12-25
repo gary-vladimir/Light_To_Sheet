@@ -518,7 +518,7 @@ def _warnings(document: dict) -> list[str]:
     return out
 
 
-def _doubts(decoded: Decoded, music: Interpretation, transpose: int = 0) -> list[dict]:
+def _doubts(decoded: Decoded, music: Interpretation, transpose: int) -> list[dict]:
     """The blocks that were left out but may be notes, each with the hand that would play it."""
     out = []
     for n in decoded.maybe:
