@@ -1,7 +1,7 @@
 // The keyboard shortcuts of the studio. A feature adds its own:
 //
 //   shortcut("l", "Repeat a few bars", toggleLoop);
-//   shortcut("Mod+z", "Undo a correction", undo);           // Cmd on a Mac, Ctrl elsewhere
+//   shortcut("Mod+z", "Undo", undo);                        // Cmd on a Mac, Ctrl elsewhere
 //   shortcut("Escape", null, close, { when: isOpen, anywhere: true });
 //
 // Keys go by their names in KeyboardEvent.key; the space bar is "Space". The
