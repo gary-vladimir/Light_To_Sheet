@@ -71,7 +71,7 @@ def site(tmp_path_factory):
     result = transcribe(os.path.join(ROOT, "static", "sample", "ode-to-joy.mp4"), title="Ode to Joy")
     store, job_id = storage.LocalStore(str(folder / "library")), str(uuid.uuid4())
     result.save(str(folder / "song"))
-    store.save("local-dev", job_id, {"title": result.title, "summary": result.document["summary"]},
+    store.save("local-dev", job_id, {"title": result.title, "summary": web._summary_for_card(result.document)},
                {name: (folder / "song" / name).read_bytes() for name in os.listdir(folder / "song")})
 
     patch = pytest.MonkeyPatch()

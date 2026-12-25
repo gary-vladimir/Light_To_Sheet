@@ -4,13 +4,15 @@
 //
 //   song    the app's player: playing, waiting, stalled, time, start, end, rate,
 //           and play(), pause(), seek(t), sync(t), setStalled(on)
-//   video   one of the players in videos.js: state, time, duration, rate,
-//           rates, exact, and play(), pause(fade), seek(t), setRate(rate)
+//   video   one of the players in videos.js: state, time, duration, rate, rates,
+//           exact, stumbles, and play(), pause(fade), seek(t), setRate(rate)
 //
 // A video can't do what a score can: it takes a moment to start and to jump, it
 // stops to load, and YouTube says only now and then where it is. So the song
 // waits for the video whenever that isn't running, and what is off by a little
 // is made up for by running a shade faster or slower, never by a jump back.
+// Only a silent file in Safari does jump: there it stands still for up to a
+// second whenever its speed changes.
 
 const FAR = 0.4;            // seconds apart from which on it takes a jump to meet again …
 const VERY_FAR = 1;         // … and where a jump costs more than hurrying: on YouTube
@@ -125,6 +127,7 @@ export class Duet {
     this.now = now;
     this.videoLeads = false;       // the original is heard: the song follows it
     this.reckoning = new Reckoning(video.exact);
+    this.slack = video.stumbles ? 0.07 : video.exact ? 0.02 : 0.2;       // seconds apart that don't call for a jump
     this.asked = false;            // the video has been told to play
     this.toldAt = -Infinity;       // when it was last told anything
     this.aim = null;               // where it was told to go, until it says that it is there: { time, at }
@@ -149,7 +152,7 @@ export class Duet {
     if (song.playing) {
       // They start together: the song stands still until the video runs.
       song.setStalled(true);
-      if (Math.abs(video.time - song.time) > (video.exact ? 0.02 : 0.2)) this._jump(song.time);
+      if (Math.abs(video.time - song.time) > this.slack) this._jump(song.time);
       this._play();
       return;
     }
@@ -163,7 +166,7 @@ export class Duet {
     if (over) return;
     // Both rest on the same picture.
     if (this.videoLeads && time !== null) song.sync(video.exact ? video.time : time);
-    else if (video.exact && Math.abs(video.time - song.time) > 0.02) this._jump(song.time);
+    else if (video.exact && Math.abs(video.time - song.time) > this.slack) this._jump(song.time);
   }
 
   /** The song has jumped. */
@@ -222,6 +225,12 @@ export class Duet {
     // Nobody here asked it to stop: it was stopped in the video itself.
     if (video.state === "paused" && now - this.toldAt > OWN_DOING) { song.pause(); return; }
 
+    // A new speed: with a jump at the same moment it doesn't stumble.
+    if (video.stumbles && video.rate !== song.rate) {
+      this._run(song.rate);
+      this.songJumped();
+    }
+
     if (!this._hears(now)) {
       if (this.lostAt === null) this.lostAt = now;
       if (this.videoLeads || now - this.lostAt > PATIENCE) song.setStalled(true);
@@ -260,6 +269,11 @@ export class Duet {
     if (this.landing) {
       this.landing = false;
       this.ahead = clamp(this.ahead + (late / song.rate) * 0.7, 0, 0.8);
+    }
+    if (video.stumbles) {
+      // It can't be held back or hurried. It jumps again until it lands close enough: every jump learns from the last one.
+      if (Math.abs(late) > this.slack && now - this.jumpedAt > 0.4) this.songJumped();
+      return;
     }
     const speed = steer(late, song.rate, video.rate, video.rates);
     if (speed !== null) this._run(speed);

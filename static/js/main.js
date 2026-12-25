@@ -133,11 +133,12 @@ async function ensureSignedIn(button) {
   if (!state.auth || state.user) return true;
   if (pressed) return false;                        // once is enough
   pressed = true;
-  const label = button.textContent;
+  const label = button.textContent, since = Date.now();
   button.textContent = "One moment";
   button.setAttribute("aria-busy", "true");
   const late = new Promise((r) => setTimeout(() => r({ advice: "Check your connection and try again." }), 10000));
   const google = await Promise.race([state.auth, late]).catch(() => ({ advice: "Check your connection and reload the page." }));
+  const waited = Date.now() - since;
   pressed = false;
   button.textContent = label;
   button.removeAttribute("aria-busy");
@@ -149,7 +150,10 @@ async function ensureSignedIn(button) {
   try {
     return await google.signIn();
   } catch (err) {
-    showMessage("Sign-in didn't work.", err.message);
+    // A window may only open right after a press: Safari forgets one within a second, and Google can take
+    // longer than that to get ready. From now on it is.
+    if (err.code === "auth/popup-blocked" && waited > 500) showMessage("Google is ready now.", `Press “${label}” once more to sign in.`);
+    else showMessage("Sign-in didn't work.", err.message);
     return false;
   }
 }

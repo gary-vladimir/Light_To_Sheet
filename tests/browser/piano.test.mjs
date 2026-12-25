@@ -9,6 +9,7 @@ let browser, page;
 before(async () => {
   browser = await launch();
   page = await browser.page({ width: 1280, height: 800 });
+  await page.before(() => Object.defineProperty(navigator, "audioSession", { value: { type: "auto" } }));      // as Safari has it
   await openSong(page, BASE_URL, SONG_ID, { score: false });
   // window.hear renders strokes [midi, when, length, strength, stopped at] in no time and measures what comes out.
   await page.eval(async (piano, strings, player, rate) => {
@@ -66,6 +67,21 @@ before(async () => {
   }, await page.module("piano.js"), await page.module("strings.js"), await page.module("player.js"), RATE);
 });
 after(() => browser.close());
+
+test("Safari is told what the sound is for once there is some, and also when the page listens", async () => {
+  const types = await page.eval(async (player) => {
+    const { setListening } = await import(player), types = [navigator.audioSession.type];
+    const strike = () => { window.video2notes.player.strike(60, 0.1, 0.1); types.push(navigator.audioSession.type); };
+    strike();
+    setListening(true);
+    types.push(navigator.audioSession.type);
+    strike();
+    setListening(false);
+    strike();
+    return types;
+  }, await page.module("player.js"));
+  assert.deepEqual(types, ["auto", "playback", "play-and-record", "play-and-record", "playback"]);
+});
 
 test("every register is in tune", async () => {
   const keys = [28, 45, 60, 74, 97, 108];
@@ -166,6 +182,24 @@ test("a song plays to its end and leaves no voice behind", async () => {
   await page.waitFor(() => !window.video2notes.player.playing);
   assert.equal(await page.eval(() => window.video2notes.player.time === window.video2notes.player.end), true);
   await page.waitFor(() => window.video2notes.player._piano.voices.size === 0, { timeout: 3000 });
+});
+
+test("when the sound is taken away the song stops, and a press gets both going again", async () => {
+  await page.eval(async () => {
+    const { player } = window.video2notes, ctx = player._ctx, { get } = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, "state");
+    // Chrome has no other way to say it: as Safari does after a call, for example.
+    Object.defineProperty(ctx, "state", { get: () => (get.call(ctx) === "running" ? "running" : "interrupted") });
+    player.seek(player.start);
+    await player.play();
+    await ctx.suspend();
+  });
+  await page.waitFor(() => !window.video2notes.player.playing);
+  assert.equal(await page.eval(() => document.querySelector("#play").getAttribute("aria-label")), "Play");
+  const { time } = await page.eval(() => ({ time: window.video2notes.player.time }));
+  await page.key(" ");
+  await page.waitFor((t) => window.video2notes.player.time > t + 0.2, { args: [time] });
+  assert.equal(await page.eval(() => window.video2notes.player._ctx.state), "running");
+  await page.key(" ");
 });
 
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
