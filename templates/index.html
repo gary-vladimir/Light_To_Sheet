@@ -229,7 +229,8 @@
         <div class="studio-tools" id="studio-tools">
           <button type="button" class="toggle" id="stand-open" hidden>Music stand</button>
           <button type="button" class="toggle" id="original-open" aria-pressed="false" hidden>Original video</button>
-          <button type="button" class="toggle" id="practice-open" aria-pressed="false" hidden>Practice</button>
+          <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
+            <small>The song waits until you have found the notes</small></button>
         </div>
         <div class="song-menu" id="song-menu">
           <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel">
@@ -382,6 +383,28 @@
           <svg class="icon"><use href="#i-up"/></svg>Back to the playhead</button>
       </section>
     </div>
+
+    <!-- To practise with (practice.js). -->
+    <section class="practice-bar" id="practice-bar" aria-label="Practice" hidden>
+      <div class="practice-choices">
+        <span class="practice-lead" id="practice-lead">You play</span>
+        <span class="choice practice-part" role="group" aria-labelledby="practice-lead">
+          <button type="button" id="part-L" class="left" data-part="L" aria-pressed="false">Left</button>
+          <button type="button" id="part-LR" data-part="LR" aria-pressed="false">Both</button>
+          <button type="button" id="part-R" class="right" data-part="R" aria-pressed="false">Right</button>
+        </span>
+        <button type="button" class="toggle" id="practice-wait" aria-pressed="true"
+                title="Off: the song keeps going, and you see afterwards what you hit">Wait for me</button>
+        <label class="check" id="practice-own" hidden><input type="checkbox" id="practice-silent"> My keyboard has its own sound</label>
+      </div>
+      <div class="practice-news">
+        <p id="practice-say" role="status"></p>
+        <button type="button" class="quiet-btn" id="practice-act" hidden></button>
+        <button type="button" class="link-btn" id="practice-whole" hidden>Back to the whole song</button>
+        <button type="button" class="link-btn" id="practice-midi" hidden>Use a MIDI keyboard</button>
+      </div>
+      <button type="button" class="link-btn" id="practice-done">Done</button>
+    </section>
 
     <footer class="transport" id="transport">
       <div class="transport-line">

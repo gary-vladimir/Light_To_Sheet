@@ -961,6 +961,7 @@ html.printing #osmd { width: 794px; }
 @media print {
   /* The score is laid out for A4; on other paper the browser scales it to fit. */
   @page { size: A4; margin: 12mm; }
+  html { color-scheme: light; }          /* or else the margins come out black */
   html, body, .app { height: auto !important; overflow: visible !important; background: #fff !important; }
   .topbar, .stage, .waiting, .studio-head, .heads-up, .roll-pane, .divider, .pane-bar, .notation, .transport,
   .bar-cursor, .playhead, .paper-status, .to-playhead, .note-menu, .note-ring, .note-tip, dialog { display: none !important; }
