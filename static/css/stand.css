@@ -40,9 +40,9 @@
 
 /* ---- the sheets ---- */
 .stand-sheets { position: relative; overflow: hidden; }
-.stand-pane { position: absolute; inset: 0; overflow: hidden; }
-.two .stand-pane { width: 50%; }
-.two .stand-pane + .stand-pane { left: 50%; border-left: 1px solid color-mix(in srgb, var(--sheet-ink) 16%, var(--sheet)); }
+.stand-pane { position: absolute; inset: 0; overflow: hidden; scale: var(--stretch, 1); }        /* by two fingers */
+.two .stand-pane { width: 50%; transform-origin: right; }
+.two .stand-pane + .stand-pane { left: 50%; transform-origin: left; border-left: 1px solid color-mix(in srgb, var(--sheet-ink) 16%, var(--sheet)); }
 .stand-pane { animation: stand-in 0.18s ease-out; }
 @keyframes stand-in { from { opacity: 0; } }
 

@@ -27,7 +27,7 @@ const make = (className, tag = "div") => Object.assign(document.createElement(ta
 const playhead = make("playhead"), barCursor = make("bar-cursor");
 
 let plan = { columns: 1, width: 0, zoom: 1 };       // how the score is set, see layoutFor
-let room = { side: 0, top: 0, width: 0, height: 0 };          // the margins, and how much there is between them
+let room = { side: 0, gutter: 0, top: 0, width: 0, height: 0 };       // the margins, and how much there is between them
 let pieces = [];                                    // the systems, cut out: { first, last, y, height, svg }
 let pages = [], leaves = [];                        // see pagesOf; the sheets they are on
 let panes = [];                                     // one or two piles of sheets
@@ -50,7 +50,7 @@ const score = new SheetView({
 let asked = 0, busy = false;
 
 /** How the score is set at one of the sizes. */
-const planAt = (i) => layoutFor(room.width, room.height, SIZES[i], { gutter: 2 * room.side, dots: window.devicePixelRatio || 1 });
+const planAt = (i) => layoutFor(room.width, room.height, SIZES[i], { gutter: room.gutter, dots: window.devicePixelRatio || 1 });
 
 /** Lay out the pages for the screen as it is now, staying at the same bar. */
 async function layOut() {
@@ -71,7 +71,7 @@ async function layOutOnce() {
   const width = sheets.clientWidth, height = sheets.clientHeight;
   if (!width || !height) return;
   const side = Math.round(clamp(width * 0.03, 8, 36)), top = Math.round(clamp(height * 0.022, 8, 22));
-  room = { side, top, width: width - 2 * side, height: height - top - 6 };
+  room = { side, gutter: 2 * side, top, width: width - 2 * side, height: height - top - 6 };
   plan = planAt(size);
 
   if (!ready || score.xml !== sheet.xml || engraved !== `${plan.width} ${plan.zoom}`) {
@@ -144,6 +144,11 @@ function setPages(width, height) {
   if (title && title.height + pieces[0].height > room.height) title = null;
   pages = fitPages(pieces, { height: room.height, gap: 12 * zoom, spread: 110 * zoom, head: title ? title.height : 0 });
   if (!pages.length) return;                        // it couldn't be engraved, and the paper says so
+  if (pages.length === 1) {                         // nothing to put next to it: then it goes in the middle
+    plan = { ...plan, columns: 1 };
+    room.side = Math.round((width - plan.width) / 2);
+    if (title) title.el.style.width = `${width}px`;
+  }
   panes = Array.from({ length: plan.columns }, () => new Pane(height));
   sheets.prepend(...panes.map((pane) => pane.el));
   sheets.classList.toggle("two", plan.columns > 1);
@@ -533,15 +538,19 @@ function dress() {
   if (theme) theme.content = getComputedStyle(dialog).backgroundColor;
 }
 
-function setSize(step) {
-  let next = size + step;
-  if (!SIZES[next] || !room.width) return;
-  // On a coarse screen two sizes can come to the same: go on to one that makes a difference.
-  while (SIZES[next + step] && planAt(next).zoom === plan.zoom) next += step;
+function setSize(next) {
+  if (!SIZES[next] || !room.width || next === size) return;
   size = next;
   remember("stand.size", size);
   dress();
   layOut();
+}
+
+/** One size up or down. On a coarse screen two can come to the same: go on to one that makes a difference. */
+function stepSize(step) {
+  let next = size + step;
+  while (SIZES[next + step] && planAt(next).zoom === plan.zoom) next += step;
+  setSize(next);
 }
 
 function setDark() {
@@ -551,13 +560,13 @@ function setDark() {
 }
 
 $("stand-close").addEventListener("click", () => dialog.close());
-$("stand-smaller").addEventListener("click", () => setSize(-1));
-$("stand-larger").addEventListener("click", () => setSize(1));
+$("stand-smaller").addEventListener("click", () => stepSize(-1));
+$("stand-larger").addEventListener("click", () => stepSize(1));
 $("stand-dark").addEventListener("click", setDark);
 $("stand-play").addEventListener("click", togglePlay);
 
 // ============================================================
-// Turning: keys and pedals, taps, swipes, the wheel
+// Turning: keys and pedals, taps, swipes, the wheel (and two fingers for the size)
 // ============================================================
 // A page-turning pedal is a small keyboard. Which keys it sends depends on its
 // make and mode: the arrows (up and down for most), Page Up and Down, or Space.
@@ -566,7 +575,7 @@ const KEYS = {
   ArrowLeft: () => turn(-1), ArrowUp: () => turn(-1), PageUp: () => turn(-1), Backspace: () => turn(-1),
   " ": (e) => turn(e.shiftKey ? -1 : 1),
   Home: () => goTo(0), End: () => goTo(pages.length - 1 - ((pages.length - 1) % plan.columns)),
-  p: togglePlay, d: setDark, "+": () => setSize(1), "=": () => setSize(1), "-": () => setSize(-1),
+  p: togglePlay, d: setDark, "+": () => stepSize(1), "=": () => stepSize(1), "-": () => stepSize(-1),
 };
 
 document.addEventListener("keydown", (e) => {
@@ -582,18 +591,45 @@ document.addEventListener("keydown", (e) => {
 $("stand-back").addEventListener("click", () => turn(-1));
 $("stand-on").addEventListener("click", () => turn(1));
 
-let finger = null;                                  // the touch under way: { id, x, y, done }
+let finger = null;                                  // the first one on the page: { id, x, y, done, swiped }
+const pinch = { fingers: new Map(), apart: 0, factor: 1 };
+const distance = () => { const [a, b] = [...pinch.fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+
 sheets.addEventListener("pointerdown", (e) => {
-  if (e.isPrimary) finger = { id: e.pointerId, x: e.clientX, y: e.clientY, done: e.pointerType === "mouse" };
-  else if (finger) finger.done = true;              // a second finger: not a swipe
+  if (e.isPrimary) {
+    finger = { id: e.pointerId, x: e.clientX, y: e.clientY, done: e.pointerType === "mouse" };
+    pinch.fingers.clear();
+  }
+  pinch.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch.fingers.size !== 2) return;
+  finger.done = finger.swiped = true;               // two fingers don't turn, they stretch
+  pinch.apart = distance();
 });
 sheets.addEventListener("pointermove", (e) => {
+  if (!pinch.fingers.has(e.pointerId)) return;
+  pinch.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch.apart) { stretch(distance() / pinch.apart); return; }
   if (!finger || finger.done || e.pointerId !== finger.id) return;
   const dx = e.clientX - finger.x, dy = e.clientY - finger.y, across = Math.abs(dx) > Math.abs(dy);
   if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE) return;
   finger.done = finger.swiped = true;
   turn(-Math.sign(across ? dx : dy));               // to the left or up: on
 });
+for (const type of ["pointerup", "pointercancel"]) {
+  sheets.addEventListener(type, (e) => {
+    pinch.fingers.delete(e.pointerId);
+    if (!pinch.apart) return;
+    // The notes have grown or shrunk with the fingers; now they are engraved at the size nearest to that.
+    const wanted = Math.log(SIZES[size] * pinch.factor), off = (i) => Math.abs(Math.log(SIZES[i]) - wanted);
+    pinch.apart = 0;
+    stretch(1);
+    setSize([...SIZES.keys()].reduce((best, i) => (off(i) < off(best) ? i : best), size));
+  });
+}
+function stretch(factor) {
+  pinch.factor = clamp(factor, SIZES[0] / SIZES[size], SIZES[SIZES.length - 1] / SIZES[size]);
+  sheets.style.setProperty("--stretch", pinch.factor);
+}
 sheets.addEventListener("click", (e) => {           // the end of a swipe is not a tap
   if (e.detail && finger && finger.swiped) e.stopPropagation();
 }, true);
@@ -606,5 +642,5 @@ sheets.addEventListener("wheel", (e) => {
   wheel.way += Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
   if (wheel.used || Math.abs(wheel.way) < 30) return;
   wheel.used = true;                                // one page for one push, however long it rolls on
-  turn(Math.sign(wheel.way));
+  if (e.ctrlKey) stepSize(-Math.sign(wheel.way)); else turn(Math.sign(wheel.way));       // Ctrl: two fingers on a trackpad
 }, { passive: false });
