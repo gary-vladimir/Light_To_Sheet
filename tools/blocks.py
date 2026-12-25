@@ -86,7 +86,7 @@ class _Lane:
     """One key's lane: what happens at every row."""
     start: np.ndarray       # how clearly the block's columns light up; -1 where neighbours cover them
     end: np.ndarray         # ... and go dark
-    seam: np.ndarray        # how much its outermost columns dim for a moment (rows x left, right)
+    seam: np.ndarray        # how much its outermost columns dim for a moment (rows x scan lines x left, right)
     on: np.ndarray          # whether it is lit from side to side
 
 
@@ -108,7 +108,8 @@ class Picture:
         self.dark_after = np.minimum.reduce([_over(e, False, 1, FAR - 1) for e in looks])
         self.rise = agreed(cv2.subtract(_over(e, True, 0, NEAR - 1), _over(e, False, -FAR, -2)) for e in looks)
         self.fall = agreed(cv2.subtract(_over(e, True, -NEAR, -1), _over(e, False, 1, FAR - 1)) for e in looks)
-        self.dip = agreed(cv2.morphologyEx(e, cv2.MORPH_BLACKHAT, np.ones((2 * SEAM + 1, 1), np.uint8)) for e in looks)
+        self.dips = [_over(cv2.morphologyEx(e, cv2.MORPH_BLACKHAT, np.ones((2 * SEAM + 1, 1), np.uint8)), True, -SLACK, SLACK)
+                     for e in looks]
         both = np.minimum.reduce([looks[0]] + [_over(e, True, -1, 1) for e in looks[1:]])
         self.light = cv2.morphologyEx(both, cv2.MORPH_CLOSE, np.ones((SEAM, 1), np.uint8))  # seams, names filled in
 
@@ -217,7 +218,7 @@ class Picture:
             columns = self.columns(midi)
             if len(columns) < 3:                        # outside the picture
                 nothing = np.full(len(self.light), -1, np.int16)
-                self._lanes[midi] = _Lane(nothing, nothing, np.zeros((len(self.light), 2), np.int16),
+                self._lanes[midi] = _Lane(nothing, nothing, np.zeros((len(self.light), len(self.dips), 2), np.int16),
                                           np.zeros(len(self.light), bool))
                 return self._lanes[midi]
             # Lit from side to side. A stroke of a printed letter may leave one column dark.
@@ -228,7 +229,7 @@ class Picture:
             self._lanes[midi] = _Lane(
                 start=self._edge(columns, self.rise, self.lit_after, self.dark_before),
                 end=self._edge(columns, self.fall, self.lit_before, self.dark_after),
-                seam=self.dip[:, self.sides(midi)].astype(np.int16),
+                seam=np.stack([dip[:, self.sides(midi)] for dip in self.dips], axis=1).astype(np.int16),
                 on=across >= np.maximum(np.maximum(level, nearby // 2), 30))
         return self._lanes[midi]
 
@@ -240,7 +241,7 @@ class Picture:
         found = []
         for midi in self.keys:
             lane = self.lane(midi)
-            seam = lane.seam.min(axis=1)
+            seam = lane.seam.min(axis=(1, 2))
             for a, b in _runs(lane.on):
                 if lane.start[max(a - 1, 0):a + 2].max() < CLEAR or lane.end[b - 1:b + 2].max() < CLEAR:
                     continue
@@ -285,9 +286,13 @@ class Picture:
             return "yes"
         if inside or self.outlined(note.midi, row - FAR) == "yes":
             # The key was lit already. Is this a second block, or was one taken for two?
-            seams = [int(lane.seam[near, side].max()) for side, column in enumerate(self.sides(note.midi))
-                     if not any(self.outlines[k][column] >= 0.5 for k in hidden_by)]
-            return "unclear" if not seams else "yes" if min(seams) >= FAINT_SEAM else "no"
+            free = [side for side, column in enumerate(self.sides(note.midi))
+                    if not any(self.outlines[k][column] >= 0.5 for k in hidden_by)]
+            if not free:
+                return "unclear"
+            seen = lane.seam[near].max(axis=0)[:, free].min(axis=1)     # by each scan line
+            # Sparks may cover the seam for one of them. With one end hidden, both have to see the other.
+            return "yes" if (seen.max() if len(free) == 2 else seen.min()) >= FAINT_SEAM else "no"
         return "unclear" if start < 0 and hidden_by else "no"
 
 
