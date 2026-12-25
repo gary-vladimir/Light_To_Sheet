@@ -145,7 +145,9 @@ test("one note goes back to what another set says about it, the others stay", ()
 test("corrections are told in a few words", () => {
   assert.equal(describeEdits({}), "");
   assert.equal(describeEdits({ deleted: [1, 2], hands: { 3: "L", 4: "L" }, changed: { 4: { midi: 60 } }, added: [{ id: FIRST_ADDED }], dismissed: [0], kept: [7] }),
-    "1 added, 1 changed, 1 moved to the other hand, 2 removed, 2 checked");
+    "1 note added, 1 changed, 1 moved to the other hand, 2 removed, 2 places checked");
+  assert.equal(describeEdits({ deleted: [1, 2], kept: [7] }), "2 notes removed, 1 place checked");
+  assert.equal(describeEdits({ dismissed: [0] }), "1 place checked");
 });
 
 test("sets are compared by what they say, not by how they are written", () => {
@@ -194,7 +196,7 @@ test("doubts are open until somebody has settled them", () => {
   [edits, id] = settle(doc, edits, third, false);
   assert.deepEqual([edits.dismissed, id], [[0], null]);
   assert.deepEqual(open(edits), []);
-  assert.equal(countEdits(edits), 3);
+  assert.equal(countEdits(edits), 1, "the note that came in: whoever finds that all is well has corrected nothing");
 
   assert.deepEqual(settle(doc, {}, second, false)[0].deleted, [2], "a note in the song that isn't one is taken out");
   for (const shape of [{ midi: 80 }, { hand: "L" }]) {

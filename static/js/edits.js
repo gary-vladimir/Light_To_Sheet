@@ -88,16 +88,17 @@ export const difference = (a, b) => unlike({ ...a, dismissed: [], kept: [] }, { 
 /** How many notes and doubts somebody has decided about. */
 export function countEdits(edits) {
   const e = copyOf(edits);
-  return e.deleted.length + new Set([...Object.keys(e.hands), ...Object.keys(e.changed)]).size
-    + e.added.length + e.dismissed.length + e.kept.length;
+  return e.deleted.length + new Set([...Object.keys(e.hands), ...Object.keys(e.changed)]).size + e.added.length;
 }
 
-/** The same in words: "1 added, 2 changed, 1 removed". */
+/** The same in words, with the places that were found to be right: "1 note added, 2 changed, 1 removed, 1 place checked". */
 export function describeEdits(edits) {
-  const e = copyOf(edits), changed = Object.keys(e.changed);
+  const e = copyOf(edits), changed = Object.keys(e.changed), checked = e.dismissed.length + e.kept.length;
   const moved = Object.keys(e.hands).filter((id) => !changed.includes(id));
-  return [[e.added, "added"], [changed, "changed"], [moved, "moved to the other hand"], [e.deleted, "removed"],
-    [[...e.dismissed, ...e.kept], "checked"]].filter(([list]) => list.length).map(([list, what]) => `${list.length} ${what}`).join(", ");
+  const said = [[e.added, "added"], [changed, "changed"], [moved, "moved to the other hand"], [e.deleted, "removed"]]
+    .filter(([list]) => list.length).map(([{ length }, what], i) => `${length} ${i ? "" : length === 1 ? "note " : "notes "}${what}`);
+  if (checked) said.push(`${checked} ${checked === 1 ? "place" : "places"} checked`);
+  return said.join(", ");
 }
 
 /** What a note can be at all: the keys of a piano (as shown), and the times (seconds) between which it may sound. */
