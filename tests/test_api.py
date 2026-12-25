@@ -820,7 +820,15 @@ def test_a_link_needs_room_too(client, link):
     _until(lambda: len(os.listdir(link.web.WORK_DIR)) == 1)
 
 
-def test_links_that_do_not_say_how_large_they_are_are_counted_as_they_come(client, link, monkeypatch):
+def test_a_link_that_says_how_large_it_is_takes_no_more_than_that(client, link):
+    link.size = 10 * MEGABYTE
+    link.go.set()
+    assert [_announce(client, other).status_code for other in (400, 190)] == [200, 200]
+    assert _events(client.post("/api/inspect", json=link.ask))[-1]["event"] == "done"
+
+
+@pytest.mark.parametrize("said", [0, 10], ids=["said nothing", "said less"])
+def test_links_that_do_not_say_how_large_they_are_are_counted_as_they_come(client, link, monkeypatch, said):
     """Two of them, 400 MB each. Whoever needs more when there is no room left has to go, and the other one goes on."""
     far, go_on, left = threading.Event(), threading.Event(), []
 
@@ -830,7 +838,7 @@ def test_links_that_do_not_say_how_large_they_are_are_counted_as_they_come(clien
                 far.set()
                 go_on.wait(10)
             try:
-                arriving(got * MEGABYTE, 0)
+                arriving(got * MEGABYTE, said * MEGABYTE)
             except link.web.TranscriptionError:
                 left.append(os.path.exists(folder))
                 raise

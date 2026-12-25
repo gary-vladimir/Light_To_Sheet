@@ -701,7 +701,7 @@ def _fetch(url: str, upload_id: str, uid: str, on_progress) -> None:
             raise VideoError(f"That video is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. "
                              "Download it yourself, cut out the part you need, and upload that.")
         if not counted or got > counted:            # without an announcement, it is counted as it comes
-            counted = max(size, got + ROOM_AHEAD_BYTES)
+            counted = size if size > got else got + ROOM_AHEAD_BYTES
             with _uploads_lock:
                 _make_room(counted, upload_id)
                 _write_upload_meta(upload_id, {**about, "size": counted})
