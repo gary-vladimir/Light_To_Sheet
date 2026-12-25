@@ -535,6 +535,59 @@ def test_a_video_that_waits_for_its_turn_can_be_called_off(client, reading, monk
     assert last["error_type"] == "stopped" and reading.runs == 0
 
 
+TROUBLE = "Your library can't be reached just now. Trying again."
+
+
+def test_a_finished_song_waits_until_the_library_is_back(client, cloud, reading, monkeypatch):
+    from src import storage
+
+    store, tries = storage.get_store(), []
+    save = store.save
+
+    def unsteady(*args):
+        tries.append(args)
+        cloud(*[(), ("_bucket",), ("_db",), ("_db", "_bucket"), ()][len(tries)])
+        return save(*args)
+
+    monkeypatch.setattr(store, "save", unsteady)
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (0,) * 5)
+    reading.finish.set()
+    events = _events(client.post("/api/process", json=reading.ask))
+    assert [e["message"] for e in events if e.get("stage") == "save"] == ["", TROUBLE, TROUBLE, TROUBLE]
+    assert events[-1]["event"] == "done" and reading.runs == 1
+    assert events[-1]["job"] == client.get(f"/api/jobs/{reading.ask['work_id']}").get_json()
+
+
+def test_a_song_that_cannot_be_saved_is_given_up_with_a_word(client, cloud, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (0, 0))
+    cloud("_db")
+    reading.finish.set()
+    last = _events(client.post("/api/process", json=reading.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "unavailable")
+    assert last["error"].startswith("The song is finished, but it couldn't be saved")
+    cloud()
+    assert client.get("/api/jobs").get_json()["jobs"] == [] and cloud.files == {}, "nothing half-saved stays behind"
+    # The video is still there, so it only takes another press of the button.
+    again = _events(client.post("/api/process", json={"upload_id": reading.upload}))
+    assert again[-1]["event"] == "done"
+
+
+def test_a_song_that_waits_to_be_saved_can_be_called_off(client, cloud, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (3600,))
+    cloud("_db")
+    reading.finish.set()
+    heard = 0
+    for part in client.post("/api/process", json=reading.ask, buffered=False).response:
+        heard += len(part.splitlines())
+        if TROUBLE in part.decode():
+            break
+    client.delete(f"/api/uploads/{reading.upload}")
+    last = _events(client.post("/api/process", json={**reading.ask, "after": heard}))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "stopped")
+    cloud()
+    assert client.get("/api/jobs").get_json()["jobs"] == [] and cloud.files == {}
+
+
 def test_the_look_at_a_video_goes_on_too(client, monkeypatch):
     """A link: the server fetches the video itself, which takes a while."""
     import app as web

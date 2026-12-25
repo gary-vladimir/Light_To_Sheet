@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
@@ -622,6 +623,33 @@ def _claim_decoder(work: Work) -> None:
     raise TranscriptionError("The server is busy. Please try again in a minute.", "busy")
 
 
+# Seconds between the tries to save a song. Each may take 20 itself, so it is given up after four to
+# eight minutes. (They are counted rather than timed: without a visitor, the app may stand still.)
+SAVING_AGAIN = (5, 10, 20, 30, 30, 30, 30, 30, 30, 30)
+
+
+def _save(work: Work, on_progress, uid: str, job_id: str, meta: dict, files: dict[str, bytes]) -> dict:
+    """Put a finished song into the library. It took minutes to make, so it isn't lost as soon as that is out of reach."""
+    message = ""
+    try:
+        for pause in (0, *SAVING_AGAIN):
+            on_progress("save", 0.0, message)
+            for _ in range(pause):
+                time.sleep(1)
+                work.check()
+            try:
+                return storage.get_store().save(uid, job_id, meta, files)
+            except LibraryUnavailable:
+                message = "Your library can't be reached just now. Trying again."
+        raise TranscriptionError("The song is finished, but it couldn't be saved, because your library can't be reached. "
+                                 "Please try again in a few minutes.", "unavailable")
+    except Exception:
+        # Given up or called off. Some of its files may have arrived.
+        with suppress(LibraryUnavailable):
+            storage.get_store().delete(uid, job_id)
+        raise
+
+
 # ---------------------------------------------------------------------------
 # A look before transcribing: where is the keyboard?
 # ---------------------------------------------------------------------------
@@ -885,7 +913,6 @@ def api_process(user):
         finally:
             _decoding.release()
 
-        on_progress("save", 0.0, "Saving to your library")
         files = {
             "transcription.json": _as_stored(result.document),
             "sheet.musicxml": result.musicxml.encode("utf-8"),
@@ -899,7 +926,7 @@ def api_process(user):
             "title": result.title, "original_title": result.title, **source,
             "summary": _summary_for_card(result.document),
         }
-        job = storage.get_store().save(uid, job_id, meta, files)
+        job = _save(work, on_progress, uid, job_id, meta, files)
         work.say("done", job=_job_payload(job, result.document))
         log.info("Job %s: %d notes in %.1fs", job_id, result.document["summary"]["notes"],
                  result.document["engine"].get("seconds", 0))
