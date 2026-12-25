@@ -14,6 +14,9 @@ const said = (status, text) => new Response(text, {
 export default {
   async fetch(request, env) {
     const { pathname, search } = new URL(request.url);
+    // Google asks here before it renews its own certificate for the domain. That one
+    // is the way back, so the question goes to where the domain's records point.
+    if (pathname.startsWith("/.well-known/acme-challenge/")) return fetch(request);
     if (!pathname.startsWith("/api/")) return said(404, "There is nothing here.");
 
     const onward = new Request(env.ORIGIN + pathname + search, request);

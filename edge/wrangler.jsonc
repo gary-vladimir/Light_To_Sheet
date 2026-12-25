@@ -5,15 +5,16 @@
   "main": "worker.mjs",
   "compatibility_date": "2026-12-01",
 
-  // The address that Google gave the app, without a slash at the end. Never the
-  // domain itself: that is where this runs, and it would go around in circles.
+  // The address that Google gave the app, without a slash at the end. Not the
+  // domain itself: that is where this runs.
   "vars": { "ORIGIN": "https://YOUR-SERVICE.run.app" },
 
   // Put together by build.py, and given out without running worker.mjs.
   "assets": { "directory": "dist", "run_worker_first": ["/api/*"] },
 
-  // An address for trying it out (https://video2notes.<your account>.workers.dev) …
+  // An address for trying it out: https://video2notes.<your account>.workers.dev
   "workers_dev": true,
-  // … and the real one, once the domain's A records for Google are gone:
-  // "routes": [{ "pattern": "video2notes.app", "custom_domain": true }]
+
+  // The real one. It counts as soon as the domain's A records are set to "Proxied".
+  // "routes": [{ "pattern": "video2notes.app/*", "zone_name": "video2notes.app" }]
 }

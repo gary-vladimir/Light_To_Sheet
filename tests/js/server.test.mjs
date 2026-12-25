@@ -54,6 +54,7 @@ test("a sleeping server is asked once, and what was waiting goes on when it is t
 
 test("errors of the platform are not the server's answer", async () => {
   assert.ok(notOurs(page(503)) && notOurs(page(429)) && notOurs(page(500)));
+  assert.ok(notOurs(page(522)), "Cloudflare has numbers of its own");
   assert.ok(!notOurs(json(500)) && !notOurs(json(429)) && !notOurs(page(404)) && !notOurs(json(200)));
 
   const { server } = make(() => new Promise(() => {}));     // the question itself hangs

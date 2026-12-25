@@ -605,6 +605,92 @@ Plus your **$300 free credit** covers the first 90 days regardless.
 
 ---
 
+## The page from the edge
+
+*Prepared in `edge/`, not switched on.*
+
+Cloudflare, where the domain is registered already, can give out the page itself, from a data centre close to each visitor. Only what is under `/api/` then goes on to Cloud Run.
+
+- The page opens at once for first-time visitors too. With a server that takes 7 seconds to wake up, a test showed it after 0.4 seconds instead of 7.4.
+- Robots that only look at the page don't wake the server any more.
+- People who come back notice no difference: their browser has kept the page anyway (`static/sw.js`).
+
+### To decide first
+
+- **Sign-in tokens, videos and scores then pass through Cloudflare on their way to Google.** The Worker keeps nothing, but Cloudflare takes the encryption off and puts it on again, so it is one more company to trust. Today only the download proxy goes through it.
+- **Every deploy has one more step.** Whoever forgets it leaves people with the page from before.
+
+### What it costs
+
+Nothing, within these limits of the free plan ([Workers](https://developers.cloudflare.com/workers/platform/limits/), [static files](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), looked up on 24 December 2026):
+
+| | Free plan | This app |
+|---|---|---|
+| The page and its files | Free and unlimited, up to 20,000 files of 25 MiB each | About 100 files, the largest 0.25 MB |
+| Requests that run the Worker: `/api/…`, and addresses that don't exist | 100,000 a day | About 5 to open a song, 70 to send in a video of 500 MB |
+| Size of a request | 100 MB | Videos are sent in pieces of 8 MB |
+| How long an answer may take | No limit while the visitor stays connected | A transcription reports its progress for a few minutes |
+| Processor time per request | 10 ms, without waiting | The Worker only hands things on |
+
+After the 100,000th request of a day the page still opens, but nothing that needs the server works until midnight UTC.
+
+### Try it out
+
+1. Deploy the app to Cloud Run as always, from the same commit.
+2. Write the app's own address into `edge/wrangler.jsonc`, as `ORIGIN`. It is printed by
+
+   ```bash
+   gcloud run services describe light-to-sheet --region us-central1 --format 'value(status.url)'
+   ```
+
+3. Put the page together and publish it, signed in to the Cloudflare account that has the domain:
+
+   ```bash
+   python3 edge/build.py
+   cd edge
+   npx wrangler login       # only the first time
+   npx wrangler deploy
+   ```
+
+4. Open the address that it prints, `https://video2notes.<your account>.workers.dev`. To sign in there, add it to the authorized domains in Firebase (Step 8). Open a song, and send in a video.
+
+### Switch it on for video2notes.app
+
+1. In `edge/wrangler.jsonc`, remove the `//` in front of `"routes"`, and run `npx wrangler deploy` again. Nothing changes yet.
+2. In the **Cloudflare dashboard → video2notes.app → DNS**, set the four `A` records of Step 9c from **DNS only** to **Proxied**. Keep the records themselves: they are the way back. Under **SSL/TLS → Edge Certificates**, leave **Always Use HTTPS** off, because Google couldn't renew its certificate otherwise. (Browsers always use HTTPS for `.app` addresses.)
+3. About five minutes later, `curl -sI https://video2notes.app | grep -i '^server'` says `cloudflare` and no longer `Google Frontend`.
+
+Sign-in stays as it is. The page still has the same address, which Firebase knows, and its window still opens at `light-to-sheet.firebaseapp.com`, the `authDomain` in `static/js/auth.js`.
+
+From then on, a deploy is the server first and the page second:
+
+```bash
+gcloud run deploy light-to-sheet --source . --region us-central1 --max-instances 1 --memory 2Gi --cpu 2 --timeout 900 --allow-unauthenticated
+python3 edge/build.py && (cd edge && npx wrangler deploy)
+```
+
+### Go back
+
+Set the four `A` records to **DNS only** again. After about five minutes everything goes straight to Google, as before. `npx wrangler rollback` in `edge/` is for the case that only the last version of the page was a mistake.
+
+The Worker lets Google's checks for its own certificate through. Should that certificate have run out all the same (Step 9d shows it), Google issues a new one, which usually takes 15 minutes, but can take up to a day.
+
+---
+
+## Switching the service worker off
+
+Browsers keep the page and its files (`static/sw.js`), so that it opens at once. Should that ever go wrong, for example because people are stuck with a broken page, this removes it everywhere:
+
+```bash
+gcloud run services update light-to-sheet --region us-central1 --update-env-vars SERVICE_WORKER=off
+```
+
+`/sw.js` is then a worker that deletes what the other one kept, and itself (`static/sw-off.js`). Browsers fetch it when somebody opens the page, so leave it like this for some weeks: whoever comes back later than that still has the old one. With the page at the edge, it takes `SERVICE_WORKER=off python3 edge/build.py` and `npx wrangler deploy` instead.
+
+`--remove-env-vars SERVICE_WORKER` switches it on again.
+
+---
+
 ## Useful Commands Reference
 
 ```bash

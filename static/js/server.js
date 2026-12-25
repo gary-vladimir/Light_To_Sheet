@@ -17,8 +17,8 @@ const SLOW = 1500;                       // an answer that takes longer than thi
 const LOST = 45000;                      // and after this long something else must be wrong
 const NAP = 10 * 60 * 1000;              // Google puts an idle server to sleep after about 15 minutes
 
-/** Was this answered by the platform in front of our server? Its errors are web pages, ours are JSON. */
-export const notOurs = (response) => [429, 500, 502, 503, 504].includes(response.status)
+/** Was this answered by a platform in front of our server? Their errors are web pages, ours are JSON. */
+export const notOurs = (response) => (response.status === 429 || response.status >= 500)
   && !/json/.test(response.headers.get("Content-Type") || "");
 
 /** How long to wait before the next try: soon at first, and hardly ever in a page that was left open for days. */

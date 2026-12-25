@@ -92,6 +92,13 @@ test("without the app there is an answer that the page takes for a reason to try
   assert.ok(notOurs(got));
 });
 
+test("Google can go on renewing its certificate for the domain", async (t) => {
+  const real = t.mock.method(globalThis, "fetch", async () => new Response("the answer"));
+  const request = new Request("http://video2notes.app/.well-known/acme-challenge/token");
+  assert.equal(await (await edge.fetch(request, env)).text(), "the answer");
+  assert.deepEqual(real.mock.calls.map((call) => call.arguments), [[request]], "unchanged, so it goes to where the domain points");
+});
+
 test("everything else doesn't exist, and doesn't wake the app up", async () => {
   for (const path of ["/wp-login.php", "/api", "/apis/x", "/static/0123456789/js/main.js", "//api/jobs", "/x/../api"]) {
     const got = await visit(path);
