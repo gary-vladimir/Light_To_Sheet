@@ -144,7 +144,7 @@ async function openWhile(metres) {
     const { fetch } = window;
     window.asked = 0;
     window.fetch = async (address, options) => {
-      if (/sheet\.musicxml$/.test(address)) {
+      if (/sheet\.musicxml\?version=/.test(address)) {
         window.asked++;
         const settings = { time_signature: metres.shift() };
         if (settings.time_signature) await fetch(song, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings }) });
