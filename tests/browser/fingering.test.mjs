@@ -9,6 +9,7 @@ before(async () => {
   browser = await launch();
   page = await browser.page({ width: 1280, height: 800 });
   await openSong(page, BASE_URL, SONG_ID);
+  if (await page.eval(() => document.querySelector("#set-fingering").checked)) await switchFingering(false);     // the song remembers
 });
 after(() => browser.close());
 
@@ -23,12 +24,17 @@ async function switchFingering(on) {
 /** What is on the page: the numbers in the score, how each stands to its staff, and what the roll writes on its blocks. */
 const look = () => page.eval(() => {
   const { sheet, roll } = window.video2notes;
-  const numbers = [];
+  const numbers = [], chords = [];
   for (const staves of sheet.osmd.GraphicSheet.MeasureList) {
     staves.forEach((measure, staff) => {
       const top = measure.ParentStaffLine.PositionAndShape.AbsolutePosition.y;
       for (const entry of measure.staffEntries) {
-        for (const label of entry.FingeringEntries || []) numbers.push([staff, label.Label.text, label.PositionAndShape.AbsolutePosition.y - top]);
+        const height = (label) => label.PositionAndShape.AbsolutePosition.y - top, labels = entry.FingeringEntries;
+        for (const label of labels) numbers.push([staff, label.Label.text, height(label)]);
+        if (labels.length < 2) continue;
+        const wanted = entry.graphicalVoiceEntries.flatMap((voice) => voice.parentVoiceEntry.TechnicalInstructions)
+          .sort((a, b) => b.sourceNote.halfTone - a.sourceNote.halfTone).map((finger) => finger.value).join("");
+        chords.push([wanted, [...labels].sort((a, b) => height(a) - height(b)).map((label) => label.Label.text).join("")]);
       }
     });
   }
@@ -37,7 +43,7 @@ const look = () => page.eval(() => {
   roll.draw();
   delete ctx.fillText;
   return {
-    numbers, onBlocks: written.filter((t) => /^[1-5]$/.test(t)).length,
+    numbers, chords, onBlocks: written.filter((t) => /^[1-5]$/.test(t)).length,
     drawn: [...document.querySelectorAll("#osmd svg text")].filter((t) => /^[1-5]$/.test(t.textContent)).length,
     heads: sheet.bars.flatMap((bar) => (bar ? bar.heads : [])).length,
     notes: roll.notes.length, fingered: roll.notes.filter((n) => n.finger >= 1 && n.finger <= 5).length,
@@ -62,6 +68,7 @@ test("switched on, they stand above the right hand, below the left, and on the b
     assert.match(text, /^[1-5]$/);
     assert.ok(staff === 0 ? y <= 0.5 : y >= 3.5, `${text} on staff ${staff + 1} stands at ${y}`);
   }
+  for (const [wanted, found] of seen.chords) assert.equal(found, wanted, "in a chord, the upper number is for the upper key");
   assert.ok(seen.fingered > seen.notes * 0.95, "nearly every note has its finger");
   assert.ok(seen.onBlocks > 2, "numbers on the blocks");
   assert.equal(seen.heads, plain.heads, "every head is still tied to its note");
