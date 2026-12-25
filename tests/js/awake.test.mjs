@@ -1,3 +1,5 @@
+// Keeping the screen on: asked for, asked for again, and given back.
+
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { keepAwake } from "../../static/js/awake.js";
