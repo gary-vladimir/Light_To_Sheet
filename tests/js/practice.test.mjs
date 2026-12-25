@@ -1,9 +1,10 @@
 // Practising without a page: what is asked for, what counts, when the song goes on, and what is said afterwards.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { barsOf, momentsOf, nameBars, pack, Steps, summaryOf, unpack } from "../../static/js/practice-steps.js";
+import { barsOf, describeBar, momentsOf, nameBars, pack, Steps, summaryOf, unpack } from "../../static/js/practice-steps.js";
 
 const [C, D, E, F, G, A] = [60, 62, 64, 65, 67, 69], LOW = 48;
+const NOTHING = { hand: null, note: null, wrong: false, done: null, leap: false };        // what a key says that doesn't count
 
 /** A song in bars of two seconds. notes: [start, midi, hand, end]; heads: which are printed where, [note, bar, tick]. */
 function song(notes, heads = []) {
@@ -149,7 +150,7 @@ describe("the song waits", () => {
   test("the keys the app plays are neither asked for nor wrong", () => {
     const doc = song([[1, LOW, "L", 3], [1, C], [2, D]]);
     const steps = new Steps(momentsOf(doc, "R"), { rest: doc.notes.filter((n) => n.hand === "L") }), it = play(steps).run(2);
-    assert.deepEqual(it.press(LOW), { hand: "L", wrong: false, done: null, leap: false });
+    assert.deepEqual(it.press(LOW), { ...NOTHING, hand: "L" });
     assert.equal(it.time, 1);
     assert.equal(it.press(LOW + 1).wrong, true);
   });
@@ -181,7 +182,7 @@ describe("a little early is fine", () => {
     const steps = new Steps(momentsOf(song([[1, C, "R", 4.8], [5, D]]), "R")), it = play(steps).run(1.5);
     it.press(C);
     it.run(1);
-    assert.deepEqual(it.press(D), { hand: null, wrong: false, done: null, leap: false });
+    assert.deepEqual(it.press(D), NOTHING);
     it.run(5);
     assert.equal(it.time, 5, "it is waited for all the same");
     assert.ok(it.press(D).done);
@@ -208,7 +209,8 @@ describe("a little early is fine", () => {
 describe("starting by playing", () => {
   test("the song starts where the first notes are, as soon as they are all pressed", () => {
     const steps = new Steps(momentsOf(song([[6, C], [6, E], [6.5, D]]), "R")), it = play(steps);
-    assert.deepEqual(it.press(E), { hand: "R", wrong: false, done: null, leap: false });
+    const first = it.press(E);
+    assert.deepEqual([first.hand, first.note.midi, first.done, first.leap], ["R", E, null, false]);
     assert.equal(it.press(C).leap, true);
     assert.equal(it.time, 6);
     it.run(2);
@@ -217,7 +219,7 @@ describe("starting by playing", () => {
 
   test("other keys are only for warming up", () => {
     const steps = new Steps(momentsOf(melody([C, D]), "R")), it = play(steps);
-    assert.deepEqual(it.press(D), { hand: null, wrong: false, done: null, leap: false });
+    assert.deepEqual(it.press(D), NOTHING);
     it.press(C);
     assert.equal(steps.results.get(1000).wrong, 0);
   });
@@ -269,7 +271,7 @@ describe("what comes next", () => {
 describe("wrong keys", () => {
   test("are counted for the moment they were meant for, and change nothing else", () => {
     const steps = new Steps(momentsOf(melody([C, D]), "R")), it = play(steps).run(1.5);
-    assert.deepEqual(it.press(C + 1), { hand: null, wrong: true, done: null, leap: false });
+    assert.deepEqual(it.press(C + 1), { ...NOTHING, wrong: true });
     assert.equal(it.press(A).wrong, true);
     assert.equal(it.time, 1);
     it.press(C);
@@ -485,6 +487,13 @@ describe("what is remembered", () => {
 });
 
 describe("how it went", () => {
+  test("a bar in a few words", () => {
+    assert.equal(describeBar({ waited: 0, wrong: 0, missed: 0 }), "no trouble");
+    assert.equal(describeBar({ waited: 2.4, wrong: 1, missed: 0 }), "2.5 seconds of waiting, 1 wrong key");
+    assert.equal(describeBar({ waited: 0.9, wrong: 2, missed: 0 }), "1 second of waiting, 2 wrong keys");
+    assert.equal(describeBar({ waited: 0, wrong: 0, missed: 3 }), "3 notes missed");
+  });
+
   /** Four notes in every bar; what the first of them cost. */
   const moments = momentsOf(song(Array.from({ length: 64 }, (_, i) => [i / 2, C + (i % 5)])), "R");
   const went = (costs, wrong = {}) => new Map(moments.filter((m) => m.bar < costs.length && costs[m.bar] !== null).map((m, i, all) => {

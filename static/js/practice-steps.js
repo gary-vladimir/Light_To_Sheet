@@ -175,13 +175,14 @@ export class Steps {
    * running whether it has been started at all: when it hasn't, playing the
    * next notes starts it. Returns
    *   hand   whose note this is, or null when it wasn't asked for
+   *   note   the note it was, if it is one of the part
    *   wrong  whether it counts as a wrong key
    *   done   the moment that is complete with it, or null
    *   leap   whether the song should go on from that moment at once, because it
    *          was played well ahead of time, or before the song was started
    */
   press(midi, now, { rate = 1, waited = 0, running = true } = {}) {
-    const verdict = { hand: null, wrong: false, done: null, leap: false };
+    const verdict = { hand: null, note: null, wrong: false, done: null, leap: false };
     if (!running) return { ...verdict, ...this._begin(midi) };
     const hit = this.wait ? this._find(midi, now, rate, waited) : this._hit(midi, now, rate);
     if (hit) return { ...verdict, ...hit };
@@ -198,13 +199,13 @@ export class Steps {
     const { moment, found } = next;
     if (next.lap) this.goRound();
     found.add(midi);
-    const hand = moment.keys.get(midi);
-    if (found.size < moment.keys.size) return { hand };
+    const note = noteOf(moment, midi), { hand } = note;
+    if (found.size < moment.keys.size) return { hand, note };
     if (this.wait) {
       this._note(next, 0);
       this._advance();
     }
-    return { hand, done: moment, leap: true };
+    return { hand, note, done: moment, leap: true };
   }
 
   // The song waits: only the next moment counts, its keys in any order.
@@ -214,14 +215,14 @@ export class Steps {
     const { moment } = next, ahead = (next.due - now) / rate;
     if (ahead > this._early(next, rate)) return null;
     next.found.add(midi);
-    const hand = moment.keys.get(midi);
-    if (next.found.size < moment.keys.size) return { hand };
+    const note = noteOf(moment, midi), { hand } = note;
+    if (next.found.size < moment.keys.size) return { hand, note };
     // To get one's hands to the keys after starting the song is no hesitation.
     this._note(next, this.fresh ? 0 : waited);
     this._advance();
     const leap = ahead > FOLLOW;
     if (leap && next.lap) this.goRound();
-    return { hand, done: moment, leap };
+    return { hand, note, done: moment, leap };
   }
 
   // The song runs on: the key belongs to the closest note it can be meant for.
@@ -237,8 +238,8 @@ export class Steps {
     }
     if (!best) return null;
     best.found.add(midi);
-    const { keys } = best.moment;
-    return { hand: keys.get(midi), done: best.found.size === keys.size ? best.moment : null };
+    const note = noteOf(best.moment, midi);
+    return { hand: note.hand, note, done: best.found.size === best.moment.keys.size ? best.moment : null };
   }
 
   // Some other key. It doesn't count when there is nothing to play right now,
@@ -285,6 +286,8 @@ export class Steps {
   }
 }
 
+const noteOf = (moment, midi) => moment.notes.find((note) => note.midi === midi);
+
 function setLap(one, lap) {
   one.lap = Math.abs(lap) < 1e-6 ? 0 : lap;
   one.due = one.moment.t + one.lap;
@@ -312,6 +315,14 @@ export function barsOf(moments, results, before = new Map()) {
     if (then) sum.gain += trouble(then) - trouble(now);
   }
   return bars;
+}
+
+/** What happened in a bar of barsOf, in a few words: "2 seconds of waiting, 1 wrong key". */
+export function describeBar({ waited, wrong, missed }) {
+  const count = (n, one, many = `${one}s`) => (n ? `${n} ${n === 1 ? one : many}` : "");
+  const seconds = Math.round(waited * 2) / 2;
+  return [seconds ? `${count(seconds, "second")} of waiting` : "", count(wrong, "wrong key"), count(missed, "note missed", "notes missed")]
+    .filter(Boolean).join(", ") || "no trouble";
 }
 
 /** The passage of up to four bars that stands out by a measure: [from, to], counted from 0, or null. */

@@ -8,12 +8,12 @@
 // that has been summed up is played once more; then the two are compared.
 
 import { $, clamp, midiName, recall, reducedMotion, remember } from "./util.js";
-import { barStarts } from "./bars.js";
+import { barAt, barStarts } from "./bars.js";
 import { shortcut } from "./keys.js";
 import { keysToShow, slideTo } from "./key-window.js";
 import { currentView, showView } from "./layout.js";
 import { canListen, listen } from "./midi.js";
-import { barsOf, momentsOf, nameBars, pack, Steps, summaryOf, unpack } from "./practice-steps.js";
+import { barsOf, describeBar, momentsOf, nameBars, pack, Steps, summaryOf, unpack } from "./practice-steps.js";
 import { drawBars, drawKeysToPress, drawNext, keyColor } from "./practice-view.js";
 import { currentDoc, on, overview, player, roll, sheet, state } from "./studio.js";
 import { endLoop, loopBars, setSpeed } from "./transport.js";
@@ -27,6 +27,7 @@ const SETTLED = 350;                   // ms after which a pause is one, and not
 const SONGS = 20;                      // so many songs are remembered
 
 let steps = null;                      // somebody on their way through the notes; null while practising is off
+let song = "";                         // the id of the song
 let part = recall("practice.part", "R"), wait = recall("practice.wait", true);
 let moments = [], starts = [];         // what there is to play, and where the bars begin
 let known = new Map();                 // how each moment went when it was last played, on whatever day …
@@ -47,21 +48,27 @@ let undo = [];                         // what has to be put back when practisin
 function open() {
   const doc = currentDoc();
   if (steps || !doc) return;
+  song = state.job.job_id;
   player.wake();                       // for the browser a MIDI key isn't a click: the sound has to be awake by then
   $("scene-studio").classList.add("practising");
   bar.hidden = false;
   opener.setAttribute("aria-pressed", "true");
   for (const button of bar.querySelectorAll("[data-part]")) button.disabled = !momentsOf(doc, button.dataset.part).length;
   if ($(`part-${part}`).disabled) part = $("part-R").disabled ? "L" : "R";
+  marked = "";
+  wanted = null;
   choose(part, wait);
 
   const { window: seconds } = roll, view = currentView();
   if (!small.matches && view === "sheet") showView("both");
   sizes.observe($("roll"));
   overview.lane = lane;
+  overview.canvas.addEventListener("pointermove", tellBar);
   undo = [roll.addLayer(layer), roll.addTool(tool), () => {
     sizes.disconnect();
     overview.lane = null;
+    overview.canvas.removeEventListener("pointermove", tellBar);
+    overview.canvas.title = "";
     if (!small.matches && view === "sheet" && currentView() === "both") showView(view);
     roll.window = seconds;
     roll.keysHeight = 0;
@@ -82,7 +89,7 @@ function close() {
   for (const back of undo) back();
   player.mine = { L: false, R: false };
   player.setHold(null);
-  sheet.setMarks(new Map());
+  if (!isCorrecting()) sheet.setMarks(new Map());
   $("scene-studio").classList.remove("practising");
   bar.hidden = true;
   opener.setAttribute("aria-pressed", "false");
@@ -90,11 +97,13 @@ function close() {
 }
 
 opener.addEventListener("click", () => (steps ? close() : open()));
+// After a click the space bar should play and pause, not press the same button again.
+bar.addEventListener("click", (e) => { if (e.detail) document.activeElement.blur(); });
 $("practice-done").addEventListener("click", () => {
   close();
   (opener.offsetParent ? opener : $("song-more")).focus({ preventScroll: true });
 });
-shortcut("p", "Practise: the song waits for your notes", () => opener.click());
+shortcut("p", "Practise: the song waits for your notes", () => opener.click(), { when: () => !opener.hidden });
 
 on("open", close);
 on("leave", close);
@@ -116,7 +125,7 @@ function choose(newPart, newWait) {
   remember("practice.wait", wait);
   for (const button of bar.querySelectorAll("[data-part]")) button.setAttribute("aria-pressed", String(button.dataset.part === part));
   $("practice-wait").setAttribute("aria-pressed", String(wait));
-  known = unpack(stored()[1][`${part}${wait ? "" : " in time"}`]);
+  known = unpack(stored()[chosen()]);
   today = new Map();
   summary = null;
   intro = "";
@@ -124,7 +133,9 @@ function choose(newPart, newWait) {
   startGo();
   ready = !player.playing;
 }
-for (const button of bar.querySelectorAll("[data-part]")) button.addEventListener("click", () => choose(button.dataset.part, wait));
+for (const button of bar.querySelectorAll("[data-part]")) {
+  button.addEventListener("click", () => { if (button.dataset.part !== part) choose(button.dataset.part, wait); });
+}
 $("practice-wait").addEventListener("click", () => choose(part, !wait));
 
 /** Follow the song's notes from where it is. */
@@ -263,22 +274,20 @@ function backToWhole() {
 }
 $("practice-whole").addEventListener("click", () => {
   summary = null;
-  intro = "Play on from here to begin.";
+  intro = "The whole song again. Play the marked keys to go on from here.";
   backToWhole();
 });
 
 // ---- on this device ----------------------------------------------------
-/** What is remembered of this song: [its id, { part: rows }]. */
-function stored() {
-  const id = state.job.job_id;
-  return recall("practice", []).find((song) => song[0] === id) || [id, {}];
-}
+const chosen = () => (wait ? part : `${part} in time`);
+
+/** What is remembered of this song: { what was chosen: how it went }. */
+const stored = () => (recall("practice", []).find(([id]) => id === song) || [])[1] || {};
 
 function save() {
   if (!today.size) return;
-  const [id, parts] = stored();
-  parts[`${part}${wait ? "" : " in time"}`] = pack(known);
-  remember("practice", [[id, parts], ...recall("practice", []).filter((song) => song[0] !== id)].slice(0, SONGS));
+  const parts = { ...stored(), [chosen()]: pack(known) };
+  remember("practice", [[song, parts], ...recall("practice", []).filter(([id]) => id !== song)].slice(0, SONGS));
 }
 window.addEventListener("pagehide", () => { if (steps) save(); });
 
@@ -289,14 +298,18 @@ const held = new Map();                // who holds it (a pointer, a key of a ke
 const ringing = [];                    // let go while the pedal is down
 let pedal = false;
 
+/** aloud: whether it is up to this page to make it sound. */
 function press(who, midi, strength, aloud = true) {
   letGo(who);
   const running = player.playing;
   if (!running && ready) startGoIfRepeated();
   // While the song is paused somebody may play what they like.
-  const { hand = null, done = null, leap = false } = running || ready
+  const { hand = null, note = null, done = null, leap = false } = running || ready
     ? steps.press(midi, player.time, { rate: player.rate, waited: player.waited, running }) : {};
-  held.set(who, { midi, hand, release: aloud ? player.strike(midi, strength) : () => {} });
+  const stop = aloud ? player.strike(midi, strength) : () => {};
+  // A finger on a screen has no pedal and rarely stays: its notes sound for as long as they are written.
+  const until = who.startsWith("pointer") && note ? performance.now() + 1000 * (note.end - note.start + (note.ring || 0)) / player.rate : 0;
+  held.set(who, { midi, hand, release: until ? () => setTimeout(stop, until - performance.now()) : stop });
   if (leap) player.leap(done.t);
   if (done) refresh();
   if (done && !running) player.play();
@@ -354,9 +367,9 @@ const keyboards = {
 };
 
 async function meetKeyboards() {
-  keyboards.news = "";
+  keyboards.news = "Play the marked keys to begin.";
   if (!canListen()) {
-    keyboards.news = "This browser can't hear a MIDI keyboard, but you can play the keys on the screen.";
+    keyboards.news = "This browser can't hear a MIDI keyboard. Play the marked keys on the screen to begin.";
     return;
   }
   // The browser asks first. On a phone, where the keys on the screen are what
@@ -364,29 +377,30 @@ async function meetKeyboards() {
   const allowed = await navigator.permissions.query({ name: "midi" }).then((p) => p.state === "granted", () => false);
   if (!steps) return;
   keyboards.offered = touch.matches && !allowed;
-  if (!keyboards.offered) connect();
-  refresh();
+  if (keyboards.offered) refresh(); else connect(allowed);
 }
 
-async function connect() {
+async function connect(allowed = false) {
   keyboards.offered = false;
   const asked = ++keyboards.asked;
-  keyboards.news = "If the browser asks, let this page hear your MIDI keyboard.";
+  if (!allowed) keyboards.news = "If the browser asks, let this page hear your MIDI keyboard. Then play the marked keys to begin.";
   refresh();
   try {
     const end = await listen(hear, (names) => { if (asked === keyboards.asked) heardOf(names); });
     if (asked === keyboards.asked) keyboards.end = end; else end();
   } catch {
     if (asked !== keyboards.asked) return;
-    keyboards.news = "The browser doesn't let this page hear a MIDI keyboard. You can allow it in the settings for this page.";
+    keyboards.news = "The browser won't let this page hear a MIDI keyboard; its settings for this page can change that. "
+      + "Play the marked keys on the screen to begin.";
     state.dirty = true;
   }
 }
-$("practice-midi").addEventListener("click", connect);
+$("practice-midi").addEventListener("click", () => connect());
 
 function heardOf(names) {
   keyboards.names = names;
-  keyboards.news = names.length ? `Listening to ${list(names)}.` : "Connect a MIDI keyboard, or play the keys on the screen.";
+  keyboards.news = names.length ? `Listening to ${list(names)}. Play the marked keys to begin.`
+    : "Connect a MIDI keyboard, or play the marked keys on the screen to begin.";
   $("practice-own").hidden = !names.length;
   measure();
 }
@@ -405,9 +419,12 @@ $("practice-silent").addEventListener("change", () => remember("practice.silent"
 // ============================================================
 // What there is to see
 // ============================================================
+let dark = 0;                          // how far the music has stepped back to let the next notes be seen, 0 to 1
+
 const layer = {
   draw(ctx, geometry) {
-    if (player.waiting && steps.next) drawNext(ctx, geometry, steps.next, player.waited);
+    dark = player.waiting ? clamp((player.waited - 0.3) / 0.4, 0, 1) : player.playing ? Math.max(0, dark - 0.12) : 0;
+    if (dark) drawNext(ctx, geometry, player.waiting ? steps.next : null, dark);
   },
   drawKeys(ctx, geometry, roll) {
     const { next } = steps;
@@ -429,6 +446,13 @@ const lane = {
   },
 };
 
+/** A mouse resting on the overview is told how the bar there went. */
+function tellBar(e) {
+  const { left, width } = overview.canvas.getBoundingClientRect();
+  const i = barAt(starts, player.start + ((e.clientX - left) / width) * player.duration);
+  overview.canvas.title = bars && bars[i] ? `Bar ${i + 1}: ${describeBar(bars[i])}` : "";
+}
+
 // ---- the drawn keys: wide enough to be hit, and showing those that are needed ----
 let room = Infinity, wanted = null;
 
@@ -439,7 +463,6 @@ function measure() {
   room = onScreen ? Math.floor(w / (touch.matches ? FINGER : MOUSE)) : Infinity;
   roll.keysHeight = onScreen && touch.matches ? Math.round(clamp(h * 0.52, 84, 176)) : 0;
   roll.window = clamp((h - roll.geometry().keysH) / 52, 1.2, 3.4);
-  wanted = null;
   state.dirty = true;
 }
 const sizes = new ResizeObserver(measure);
@@ -455,11 +478,12 @@ function moveKeys() {
 
 // ---- in the score: the next notes in the colour of their hand ----
 let marked = "";
+const isCorrecting = () => $("fix-mode").getAttribute("aria-pressed") === "true";      // which has marks of its own
 
 function markScore() {
   const next = wait ? steps.next : null;
   const now = next ? `${next.moment.ms} ${next.found.size}` : "";
-  if (now === marked || $("fix-mode").getAttribute("aria-pressed") === "true") return;
+  if (now === marked || isCorrecting()) return;
   marked = now;
   sheet.setMarks(new Map(next ? next.moment.notes.filter((n) => !next.found.has(n.midi)).map((n) => [n.id, n.hand]) : []));
 }
@@ -470,12 +494,12 @@ const list = (words) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} an
 function words() {
   if (summary) return summary.text;
   const { next } = steps;
-  if (!next) return "";
+  if (!next) return player.loop ? "There is nothing for you to play in these bars." : "";
   const comesLater = (next.due - player.time) / player.rate > 4 ? `You come in at bar ${next.moment.bar + 1}.` : "";
   if (player.playing) {
     if (player.waited < LOST) return comesLater;
     return `Waiting for ${list(next.moment.notes.filter((n) => !next.found.has(n.midi)).map((n) => n.name || midiName(n.midi)))}`;
   }
   if (!ready) return "Press play to go on.";
-  return [...(intro ? [intro] : [keyboards.news, "Play the marked keys to begin."]), comesLater].filter(Boolean).join(" ");
+  return [intro || keyboards.news, wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
 }

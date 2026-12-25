@@ -15,21 +15,19 @@ export function keyColor(midi, hand) {
 }
 
 /**
- * In the lanes: the next notes bright, the others step back as the song waits.
- * @param next    what is waited for (see Steps.next)
- * @param waited  for how long the song has been standing still, in seconds
+ * In the lanes, when the song has to wait: everything steps back but the next notes.
+ * @param next  what is waited for (see Steps.next), or null when the song goes on
+ * @param dark  how far the rest has stepped back: 0 to 1
  */
-export function drawNext(ctx, { w, laneH, yOf, blockX }, next, waited) {
-  const dark = clamp((waited - 0.12) / 0.25, 0, 1) * 0.62;
-  if (!dark) return;
-  ctx.fillStyle = `rgba(5,5,8,${dark})`;
+export function drawNext(ctx, { w, laneH, yOf, blockX }, next, dark) {
+  ctx.fillStyle = `rgba(5,5,8,${0.62 * dark})`;
   ctx.fillRect(0, 0, w, laneH);
-  for (const note of next.moment.notes) {
+  for (const note of next ? next.moment.notes : []) {
     if (next.found.has(note.midi)) continue;
     const [x, width] = blockX(note.midi), bottom = yOf(note.start), top = yOf(note.end);
     ctx.fillStyle = (isBlack(note.midi) ? HAND_DARK : HAND_COLOR)[note.hand];
     ctx.shadowColor = HAND_COLOR[note.hand];
-    ctx.shadowBlur = 16;
+    ctx.shadowBlur = 16 * dark;
     ctx.beginPath();
     ctx.roundRect(x, top, width, Math.max(bottom - top - 1, 4), Math.min(4, width / 3));
     ctx.fill();
