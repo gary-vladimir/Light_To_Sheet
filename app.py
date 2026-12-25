@@ -908,7 +908,7 @@ def api_job(user, job_id: str):
 
 
 def _change() -> dict:
-    """What a PATCH says. It has to be far smaller than a piece of a video: 32 MB of JSON can take 800 to read."""
+    """What a PATCH says. It must be far smaller than a piece of a video: 32 MB of JSON could fill 800 MB of memory."""
     text = get_input_stream(request.environ, max_content_length=MAX_CHANGE_BYTES).read()
     try:
         body = json.loads(text)

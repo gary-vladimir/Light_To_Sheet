@@ -82,7 +82,8 @@ class Settings:
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "Settings":
-        data = data or {}
+        if data in (None, ""):
+            data = {}
         if not isinstance(data, dict):
             raise ValueError("The settings couldn't be read. Reload the page and try again.")
 

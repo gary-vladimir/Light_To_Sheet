@@ -26,7 +26,7 @@ from .pitch import PIANO_HIGH, PIANO_LOW
 FIRST_ADDED = 1_000_000         # ids from here up belong to notes written in by hand
 SHORTEST, LONGEST = 0.03, 60.0  # seconds a note set by hand may last
 OVERTIME = 10.0                 # seconds the last chord may be held after the video has ended
-FINGERS = 10                    # as many notes may be added to all of a song at once (they are far less in practice)
+FINGERS = 10                    # notes may be added, or made longer, as if so many fingers never rested
 
 
 @dataclass
