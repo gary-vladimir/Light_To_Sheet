@@ -761,9 +761,11 @@ Sign-in stays as it is. The page still has the same address, which Firebase know
 From then on, a deploy is the server first and the page second:
 
 ```bash
-gcloud run deploy light-to-sheet --source . --region us-central1 --max-instances 1 --memory 2Gi --cpu 2 --timeout 900 --allow-unauthenticated
+gcloud run deploy light-to-sheet --source . --region us-central1 --max-instances 1 --memory 2Gi --cpu 2 --timeout 900 --allow-unauthenticated &&
 python3 edge/build.py && (cd edge && npx wrangler deploy)
 ```
+
+The `&&` matters: if the first deploy fails, the page stays at the version that the server has.
 
 ### Go back
 
@@ -784,6 +786,8 @@ gcloud run services update light-to-sheet --region us-central1 --update-env-vars
 `/sw.js` is then a worker that deletes what the other one kept, and itself (`static/sw-off.js`). Browsers fetch it when somebody opens the page, so leave it like this for some weeks: whoever comes back later than that still has the old one. With the page at the edge, it takes `SERVICE_WORKER=off python3 edge/build.py` and `npx wrangler deploy` instead.
 
 `--remove-env-vars SERVICE_WORKER` switches it on again.
+
+Going back to an earlier revision needs none of this, even to one from before there was a service worker. When `/sw.js` is gone from the server, the service worker takes itself and everything it kept away, the next time somebody opens the page.
 
 ---
 
