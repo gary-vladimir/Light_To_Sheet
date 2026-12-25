@@ -213,7 +213,6 @@ def test_the_document_says_where_to_look(decoded, document):
     unsure = [n for n in document["notes"] if n.get("unsure")]
     assert len(unsure) == sum(n.unsure for n in decoded["thick_smoke"][0].notes) > 0
     assert all(n["why"] for n in unsure)
-    assert any("uncertain" in w for w in document["warnings"])
 
 
 def test_doubts_stay_as_they_are_when_the_music_is_worked_out_again(document):

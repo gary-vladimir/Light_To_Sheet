@@ -73,6 +73,18 @@ def _bars_add_up(result) -> bool:
     return bars_that_add_up(result.musicxml, 48 * beats // unit) == result.document["music"]["measures"]
 
 
+def test_what_is_said_about_a_song_goes_once_it_is_dealt_with():
+    song = _document(_song(), video={"duration": SECONDS, "height": 360}, keyboard={"octave_inferred": True, "n_keys": 37})
+
+    def said(**settings) -> list[bool]:
+        text = " ".join(reinterpret(song, Settings.from_dict(settings)).document["warnings"])
+        return ["octave" in text, "one colour" in text, "360p" in text, "tempo" in text]
+
+    assert said() == [True, True, True, False]
+    assert said(transpose=12) == [False, True, True, False]
+    assert said(split_point=60) == [True, False, True, False]
+
+
 # ---------------------------------------------------------------------------
 # What corrections do to the music
 # ---------------------------------------------------------------------------
