@@ -380,7 +380,7 @@ export class RollView {
       if (y < -2 || y > laneH) continue;
       ctx.fillStyle = "rgba(255,255,255,0.13)";
       ctx.fillRect(0, Math.round(y), w, 1);
-      ctx.fillStyle = "rgba(255,255,255,0.42)";
+      ctx.fillStyle = "rgba(255,255,255,0.5)";
       ctx.fillText(String(i + 1), 6, y - 3);
     }
 
@@ -459,7 +459,7 @@ export class RollView {
       ctx.fillStyle = this.touched.get(m) || this.keyColors.get(m) || (hand ? HAND_COLOR[hand] : "#d9d7d2");
       ctx.fillRect(x + 0.5, laneH + 1, ww - 1, keysH - 2);
       if (m % 12 === 0 && ww >= 13) {
-        ctx.fillStyle = "rgba(0,0,0,0.5)";
+        ctx.fillStyle = "rgba(0,0,0,0.65)";
         ctx.textBaseline = "bottom";
         ctx.textAlign = "center";
         ctx.fillText(midiName(m), x + ww / 2, h - 4);

@@ -13,6 +13,7 @@
   --night-3: #171722;
   --line: rgba(255, 255, 255, 0.09);
   --line-strong: rgba(255, 255, 255, 0.2);
+  --line-field: rgba(255, 255, 255, 0.36);        /* where only the line tells that something can be entered: 3 to 1 */
   --ink: #f4f4f8;
   --ink-soft: #b9b9c8;
   --ink-faint: #8a8a9e;
@@ -631,7 +632,7 @@ button { cursor: pointer; }
 .field select, .field input[type="number"], .stepper button, .stepper output {
   height: 32px;
   background: var(--night-3);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-field);
   border-radius: 6px;
   padding: 0 8px;
   font-size: 14px;
@@ -799,7 +800,7 @@ button { cursor: pointer; }
 .loop-range { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-faint); white-space: nowrap; }
 .loop-range input {
   width: 46px; height: 30px; text-align: center;
-  background: var(--night-3); border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--night-3); border: 1px solid var(--line-field); border-radius: 6px;
   font-size: 14px; color: var(--ink); -moz-appearance: textfield;
 }
 .loop-range input::-webkit-inner-spin-button { display: none; }
@@ -904,9 +905,10 @@ kbd {
   .song-panel { right: 0; width: 360px; }
   .pane-bar { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
 
-  /* The paper reaches from edge to edge. */
+  /* The paper reaches from edge to edge. It would lie on the frame around it, so it has the frame itself. */
   .paper-wrap { padding: 0; }
-  .paper-wrap:focus-visible { outline-color: var(--paper-ink); }
+  .paper-wrap:focus-visible { outline: none; }
+  .paper-wrap:not(.quiet):focus-visible .paper { outline: 2px solid var(--paper-ink); outline-offset: -4px; }
   .paper {
     border-radius: 0; box-shadow: none;
     padding: 4px max(2px, env(safe-area-inset-right)) 24px max(2px, env(safe-area-inset-left));
