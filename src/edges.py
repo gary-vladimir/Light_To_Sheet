@@ -34,8 +34,8 @@ _CHUNK = 8192           # rows looked at in one go, to save memory
 @dataclass
 class Edges:
     """What moves down the lanes; every array is as large as the roll."""
-    light: np.ndarray       # (rows, cols) uint8, the light of falling blocks only
-    falling: np.ndarray     # (rows, cols) bool, where a block is: something came and hasn't left yet
+    light: np.ndarray       # (rows, cols) uint8, the light of falling blocks only: 0 where there is none,
+                            # at least 1 where something came and hasn't left yet
     arrive: np.ndarray      # (rows, cols) uint8, how much brighter both lines get around a row
     leave: np.ndarray       # ... and how much darker
     sharp: float = 1.0      # share of a block's light that comes at its edge, as a rule; less if edges are soft
@@ -79,51 +79,83 @@ def _agreed_steps(roll: Roll) -> tuple[np.ndarray, np.ndarray]:
     return arrive, leave
 
 
+def _edges_felt(arrive: np.ndarray, leave: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Rows, column by column, from which an edge is felt to come, or where one has just gone.
+
+    Returns their rows and columns, whether something comes there, and whether something goes.
+    """
+    rows, cols = [], []
+    for first in range(0, len(arrive), _CHUNK):
+        part = slice(max(first - 1, 0), first + _CHUNK)
+        arriving, leaving = arrive[part] >= STEP, leave[part] >= STEP
+        if first == 0:
+            arriving, leaving = (np.vstack([np.zeros_like(each[:1]), each]) for each in (arriving, leaving))
+        found = np.nonzero((arriving[1:] & ~arriving[:-1]) | (leaving[:-1] & ~leaving[1:]))
+        rows.append(found[0] + first)
+        cols.append(found[1])
+    rows, cols = np.concatenate(rows), np.concatenate(cols)
+    order = np.lexsort((rows, cols))
+    rows, cols = rows[order], cols[order]
+    goes = (leave[rows, cols] < STEP) & (leave[np.maximum(rows - 1, 0), cols] >= STEP)
+    return rows, cols, ~goes | (arrive[rows, cols] >= STEP), goes
+
+
 def follow(roll: Roll, evidence: np.ndarray) -> Edges:
     """Keep the part of ``evidence`` (the light both scan lines saw) that came down the lanes."""
     arrive, leave = _agreed_steps(roll)
+    light = np.zeros_like(evidence)
+    rows, cols, comes, goes = _edges_felt(arrive, leave)
+    if not len(rows):
+        return Edges(light, arrive, leave)
+    at, end = cols[:, None], len(evidence)
+    after = np.minimum(rows[:, None] + np.arange(8), end - 1)
 
-    # An edge is felt for a few rows. A block is taken to be there from the
-    # first row that feels it come until the last one that feels it go.
-    arriving, leaving = arrive >= STEP, leave >= STEP
-    begins, over = arriving.copy(), np.zeros_like(leaving)
-    begins[1:] &= ~arriving[:-1]
-    over[1:] = leaving[:-1] & ~leaving[1:]
-    rows, cols = np.nonzero(begins | over)
-    order = np.lexsort((rows, cols))                    # column by column
-    rows, cols = rows[order], cols[order]
-    goes = over[rows, cols]
-    comes = ~goes | arriving[rows, cols]
-    before = np.maximum(rows[:, None] - np.arange(8), 0)
-    haze = evidence[before, cols[:, None]].min(axis=1)
+    # How bright blocks are, as a rule, and how much of that comes with their edge.
+    step = arrive[after, at].max(axis=1)
+    lit = evidence[np.minimum(rows + 10, end - 1), cols]
+    whole = comes & (step >= 2 * STEP) & (lit >= 2 * STEP)
+    level = float(np.median(lit[whole])) if whole.any() else 255.0
+    sharp = float(np.median(step[whole] / lit[whole])) if whole.any() else 1.0
 
+    # The light that was there before a block: smoke that it falls through.
+    haze = evidence[np.maximum(rows[:, None] - np.arange(8), 0), at].min(axis=1)
+
+    # When light goes, what stays may be the rest of the block, if its front or
+    # outline is brighter, or a dimmer block right behind it. Either is just as
+    # bright on both lines, clearly brighter than it was before, and stays until
+    # the next edge (which is felt a few rows before and after it is there).
+    looks = [np.median(look[after, at], axis=1) for look in (roll.activity, roll.confirm) if look is not None]
+    rest = np.minimum.reduce(looks)
+    rest[(rest < HAZE) | (np.maximum.reduce(looks) > 1.1 * rest + 3)] = 0
+    enough = 0.25 * np.maximum(evidence[np.maximum(rows[:, None] - np.arange(5, 10), 0), at].max(axis=1), level)
+    until = np.append(np.where(cols[1:] == cols[:-1], rows[1:] - 8 * goes[1:], end), end)
+
+    # A block is taken to be there from the first row that feels it come until
+    # the last one that feels it go.
     blocks = []                                         # column, first row, row after the last, haze
     column = first = -1
     behind = 0
-    for row, col, coming, going, dim in zip(rows.tolist(), cols.tolist(), comes.tolist(), goes.tolist(), haze.tolist()):
+    for row, col, coming, going, dim, stays, least, following in zip(
+            *(each.tolist() for each in (rows, cols, comes, goes, haze, rest, enough, until))):
         if col != column:
             if first >= 0:
-                blocks.append((column, first, len(evidence), behind))
+                blocks.append((column, first, end, behind))
             column, first = col, -1
         if first < 0:
             if coming:
                 first, behind = row, dim
+        elif going and not coming and stays - behind >= least:
+            dark = np.flatnonzero(evidence[row:following, col] < 0.5 * stays)
+            if dark.size:                               # it fades out
+                blocks.append((column, first, row + int(dark[0]), behind))
+                first = -1
         elif going:
             # Where the next block is felt already, there is just a gap of a few rows between the two.
             blocks.append((column, first, row - 2 if coming else row, behind))
             first = row + 1 if coming else -1
     if first >= 0:
-        blocks.append((column, first, len(evidence), behind))
+        blocks.append((column, first, end, behind))
 
-    # How bright blocks are, as a rule: a few rows after they came.
-    fresh = evidence[3:][arrive[:-3] >= 2 * STEP]
-    level = float(np.median(fresh)) if fresh.size else 255.0
-    first_felt, at = np.nonzero(begins)
-    step = arrive[np.minimum(first_felt[:, None] + np.arange(8), len(arrive) - 1), at[:, None]].max(axis=1)
-    lit = evidence[np.minimum(first_felt + 10, len(evidence) - 1), at]
-    share = step[lit >= 2 * STEP] / lit[lit >= 2 * STEP]
-    sharp = float(np.median(share)) if share.size else 1.0
-    light, falling = np.zeros_like(evidence), np.zeros(evidence.shape, dtype=bool)
     for column, first, last, behind in blocks:
         part = evidence[first:last, column]
         if behind >= HAZE:
@@ -132,9 +164,8 @@ def follow(roll: Roll, evidence: np.ndarray) -> Edges:
             # block's own share is spread out over the full range again.
             own = (part.astype(np.float32) - behind) * (level / max(level - behind, 0.25 * level))
             part = np.minimum(np.maximum(own, 0), part)
-        light[first:last, column] = part
-        falling[first:last, column] = True
-    return Edges(light, falling, arrive, leave, sharp)
+        light[first:last, column] = np.maximum(part, 1)
+    return Edges(light, arrive, leave, sharp)
 
 
 def follow_back(roll: Roll, evidence: np.ndarray) -> Edges:
@@ -142,7 +173,7 @@ def follow_back(roll: Roll, evidence: np.ndarray) -> Edges:
     turned = replace(roll, activity=roll.activity[::-1].copy(),
                      confirm=None if roll.confirm is None else roll.confirm[::-1].copy())
     back = follow(turned, evidence[::-1])
-    return Edges(back.light[::-1], back.falling[::-1], arrive=back.leave[::-1], leave=back.arrive[::-1])
+    return Edges(back.light[::-1], arrive=back.leave[::-1], leave=back.arrive[::-1])
 
 
 def measure_look_offset(roll: Roll) -> tuple[float, float]:

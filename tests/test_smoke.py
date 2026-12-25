@@ -30,12 +30,16 @@ def _columns(midi: int) -> slice:
     return slice(int(round(first)), int(round(first + (5 if key.is_black else 8))))
 
 
-def _paint(notes: list[TruthNote], seconds: float = 9.0, light: int = 230) -> Roll:
-    """A roll with a block for each note, as both scan lines see it on a clear night."""
+def _paint(notes: list[TruthNote], light: int = 230, front: int = 0, seconds: float = 9.0) -> Roll:
+    """A roll with a block for each note, as both scan lines see it on a clear night.
+
+    With ``front``, that is how bright the first few rows of every block are.
+    """
     look = np.zeros((int(seconds * RATE), KEYBOARD.n_white * 8), dtype=np.uint8)
     for n in notes:
         block = look[int(round(n.start * RATE)):int(round(n.end * RATE)), _columns(n.midi)]
         block[:] = light
+        block[:6] = front or light
         block[[0, -1]] = light // 2
         block[:, [0, -1]] = np.minimum(block[:, [0, -1]], 0.6 * light)
     return Roll(rgb=np.repeat(look[:, :, None], 3, axis=2), activity=look, confirm=look.copy(), confirm_shift=APART,
@@ -61,6 +65,27 @@ def test_company_alone_is_read_as_it_is():
     notes, maybe = _read(_paint(COMPANY))
     assert score(COMPANY, notes, 0.02).recall == score(COMPANY, notes, 0.02).precision == 1.0
     assert not maybe and not any(n.unsure for n in notes)
+
+
+def test_blocks_with_a_bright_front_are_read_to_their_end():
+    # They go in two steps: first the front, then the dimmer rest. The two on key 62 touch.
+    song = COMPANY + [TruthNote(62, 3.0, 3.5), TruthNote(62, 3.5, 4.2), TruthNote(65, 3.2, 3.9)]
+    notes, maybe = _read(_paint(song, light=110, front=250))
+    s = score(song, notes, 0.02)
+    assert s.recall == s.precision == 1.0
+    assert s.offset_error < 0.02
+    assert not maybe
+
+
+def test_a_dim_block_right_behind_a_bright_one_is_read_too():
+    bright, dim = TruthNote(62, 3.0, 3.4), TruthNote(62, 3.4, 3.9)
+    roll, other = _paint(COMPANY + [bright]), _paint([dim], light=120)
+    for look, more in ((roll.rgb, other.rgb), (roll.activity, other.activity), (roll.confirm, other.confirm)):
+        np.maximum(look, more, out=look)
+    notes, maybe = _read(roll)
+    s = score(COMPANY + [bright, dim], notes, 0.02)
+    assert s.recall == s.precision == 1.0
+    assert not maybe
 
 
 def test_smoke_alone_is_no_note():
