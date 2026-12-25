@@ -13,7 +13,7 @@ import { barAt, barStarts } from "./bars.js";
 import { doneCorrecting } from "./doubts.js";
 import { shortcut } from "./keys.js";
 import { keysToShow, slideTo } from "./key-window.js";
-import { currentView, showView, small } from "./layout.js";
+import { currentView, showView, small, touch } from "./layout.js";
 import { Keys } from "./practice-keys.js";
 import { barsOf, describeBar, momentsOf, nameBars, pack, recapOf, Steps, summaryOf, unpack } from "./practice-steps.js";
 import { drawBars, drawKeysToPress, drawNext } from "./practice-view.js";
@@ -22,7 +22,6 @@ import { currentDoc, on, overview, player, roll, sheet, state } from "./studio.j
 import { endLoop, loopBars, loopedBars, loopedPassage, setSpeed } from "./transport.js";
 
 const opener = $("practice-open"), bar = $("practice-bar"), says = $("practice-say");
-const touch = window.matchMedia("(pointer: coarse)");
 
 const FINGER = 36, MOUSE = 18;         // how wide a white key has to be, in pixels, to be hit with these
 const LOST = 0.8;                      // seconds of waiting after which the notes are named as well …

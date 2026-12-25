@@ -3,12 +3,11 @@
 // goes down sounds and lights up, and stops when it is let go.
 
 import { canListen, listen } from "./midi.js";
-import { small } from "./layout.js";
+import { small, touch } from "./layout.js";
 import { keyColor } from "./practice-view.js";
 import { player, roll, state } from "./studio.js";
 import { clamp } from "./util.js";
 
-const touch = window.matchMedia("(pointer: coarse)");
 const TRIES = 8;                       // so many keys on the screen are more than a try
 const ABOVE = 40, BESIDE = 14;         // how far off, in pixels, a finger may land: above the keys, and beside a note
 const ROLLED = 0.15;                   // seconds: a chord may be spread as much, and all of it seems to be at the keys

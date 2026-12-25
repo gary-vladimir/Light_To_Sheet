@@ -17,6 +17,7 @@ import { correct, freeId, noteOf, now, preview } from "./corrections.js";
 import { add, asRead, limitsOf, nameOf, reshape } from "./edits.js";
 import { hint } from "./fixbar.js";
 import { escapeFrom, shortcut } from "./keys.js";
+import { touch } from "./layout.js";
 import { asSheet, closeMenu, inSight, lastKey, letGo, menuOpen, openMenu, pick, picked, rollPane, sound, veilMenu } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { SHORTEST, gridOf, guessHand, lengthName, roomAt, snap, usualEnd } from "./snap.js";
@@ -326,8 +327,6 @@ roll.addTool({
 // ============================================================
 // What the roll shows of it
 // ============================================================
-const touch = window.matchMedia("(pointer: coarse)");
-
 roll.addLayer({
   draw(ctx, g) {
     if (grid && (adding || dragged)) lines(ctx, g);
