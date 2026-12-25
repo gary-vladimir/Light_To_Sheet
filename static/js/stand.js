@@ -45,7 +45,7 @@ let dark = recall("stand.dark", false) === true;
 
 const score = new SheetView({
   host: $("stand-osmd"), paper: $("stand-strip"), wrap: $("stand-strip"), status: $("stand-status"), playhead, barCursor,
-}, {}, { zoom: () => plan.zoom, title: false, alone: true });
+}, { standstill: (seconds) => player.bridge(seconds) }, { zoom: () => plan.zoom, title: false, alone: true });
 
 // ============================================================
 // Laying out the pages
@@ -85,15 +85,13 @@ async function layOutOnce() {
     if (!ready) return;                             // it is on its way: "engraved" comes back here
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));      // let the empty paper be seen
     if (!dialog.open || !ready) return;
-    // Engraving takes the whole machine for a moment; music that plays meanwhile would stumble.
-    const playing = player.playing;
-    if (playing) player.pause();
     $("stand-osmd").style.width = `${plan.width}px`;
+    engraved = "";
     if (score.xml === sheet.xml && score.osmd) score.engrave();
     else await score.show(sheet.xml, currentDoc().music);
+    if (!dialog.open) return;                       // closed meanwhile: what isn't on the screen can't be measured
     cut();
     engraved = `${plan.width} ${plan.zoom}`;
-    if (playing) player.play();
   }
   setPages(width, height);
 }
@@ -133,7 +131,7 @@ function cut() {
 
 /** Clear the stand. */
 function putAway() {
-  for (const pane of panes) pane.el.remove();
+  for (const pane of panes) pane.remove();
   pages = [];
   leaves = [];
   panes = [];
@@ -162,6 +160,7 @@ function setPages(width, height) {
   sheets.classList.toggle("stand-two", plan.columns > 1);
   pages.forEach((page, i) => { leaves[i] = new Leaf(page, i ? null : title); });
   surface.classList.remove("stand-waiting");
+  $("stand-status").hidden = true;
   show(player.playing ? viewNow() : spreadOf(pageOf(pages, anchor), plan.columns), 0);
   state.dirty = true;                               // puts the playhead in its place
 }
@@ -286,11 +285,17 @@ class Pane {
     const slides = leaf.slide(from, to, full, duration);
     if (!slides) { this._tidy(); return; }
     this.settle = () => {
-      this.settle = null;
+      this.settle = slides[0].onfinish = null;
       for (const slide of slides) slide.cancel();
       this._tidy();
     };
     slides[0].onfinish = this.settle;
+  }
+
+  /** Put the pile away. A turn has to end before that: afterwards it would reach for the sheets of the next pile. */
+  remove() {
+    if (this.settle) this.settle();
+    this.el.remove();
   }
 
   _place(page, z, down) {
@@ -457,6 +462,7 @@ const theme = document.querySelector('meta[name="theme-color"]');
 
 async function open() {
   if (dialog.open || !currentDoc()) return;
+  tidyUp();
   const place = sheet.place(player.time);
   anchor = place ? place.index : 0;
   themeBefore = theme ? theme.content : "";
@@ -495,12 +501,20 @@ async function close() {
 }
 const leaveFull = async () => { if (document.fullscreenElement) await document.exitFullscreen().catch(() => {}); };
 
-dialog.addEventListener("close", async () => {
+/** Undo what open() has done to the page around the stand. */
+function tidyUp() {
+  if (!letSleep) return;                            // it has been done
   sizes.disconnect();
   goneFull = false;
   letSleep();
+  letSleep = null;
   if (theme) theme.content = themeBefore;
   if (history.state && history.state.stand && !goingBack) { goingBack = true; history.back(); }
+}
+
+dialog.addEventListener("close", async () => {
+  if (dialog.open) return;                          // this comes a moment later: it has been opened again, and open() has tidied up
+  tidyUp();
   await leaveFull();                                // Escape may have closed the dialog alone
   if (dialog.open) return;
   cover(false);
@@ -546,20 +560,18 @@ shortcut("s", "Put the score on the music stand", open);
 // ============================================================
 // The tools at the foot of the page
 // ============================================================
-let idle = 0, overTools = false;
+let idle = 0;
 
 function showTools() {
   surface.classList.add("stand-active");
   clearTimeout(idle);
   idle = setTimeout(() => {
-    if (overTools || tools.querySelector(":focus-visible")) showTools();
+    if (tools.querySelector(":focus-visible")) showTools();             // somebody is on the way through them by keyboard
     else surface.classList.remove("stand-active");
   }, LINGER);
 }
 surface.addEventListener("pointerdown", showTools);
 surface.addEventListener("pointermove", (e) => { if (e.movementX || e.movementY) showTools(); });
-tools.addEventListener("pointerover", (e) => { overTools = e.pointerType === "mouse"; });
-tools.addEventListener("pointerout", () => { overTools = false; });
 // Keys go to the page again after a click: a pedal that sends the space bar must turn, not press the button once more.
 surface.addEventListener("click", (e) => { if (e.detail) sheets.focus({ preventScroll: true }); });
 

@@ -142,7 +142,8 @@ export class Piano {
    */
   play(midi, when, length, strength = 1) {
     const ctx = this.ctx, { gain, edge, corner } = touch(midi, strength);
-    if (this.voices.size >= MAX_VOICES) this.voices.values().next().value.stop(when);      // the oldest makes room
+    const sounding = [...this.voices].filter((v) => v.until > when);
+    if (sounding.length >= MAX_VOICES) sounding[0].stop(when);          // the oldest makes room
     const felt = ctx.createBiquadFilter();
     felt.type = "highshelf";
     felt.frequency.value = corner;
@@ -161,14 +162,16 @@ export class Piano {
     const damp = (at, time) => {
       amp.gain.cancelScheduledValues(at);
       amp.gain.setTargetAtTime(0, at, time);
-      source.stop(at + 9 * time);
+      voice.until = at + 9 * time;
+      source.stop(voice.until);
     };
     const voice = {
       when,
+      until: Infinity,
       damp,
       stop: (at = ctx.currentTime) => {
         if (at < when) source.stop(at); else damp(Math.max(at, when + SHORTEST), damper(midi));
-        this.voices.delete(voice);
+        if (at <= ctx.currentTime) this.voices.delete(voice);           // otherwise it can still be stopped sooner
       },
     };
     if (midi <= LAST_DAMPER) damp(when + Math.max(length, SHORTEST), damper(midi));
