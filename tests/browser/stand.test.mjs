@@ -100,6 +100,26 @@ test("the first time it says how to turn, beside the notes; and under a finger t
   await page.size({ width: 1280, height: 800 });
 });
 
+test("tools that are out of sight are there for a screen reader, but not for a finger", async () => {
+  await page.size(PHONE);
+  await open();
+  await page.eval(() => document.querySelector("#stand-screen").classList.remove("stand-active"));       // as after some seconds
+  const { nodes } = await page.cdp("Accessibility.getFullAXTree");
+  assert.deepEqual(nodes.filter((n) => !n.ignored && n.role.value === "button").map((n) => n.name.value),
+    ["Previous page", "Next page", "Close the music stand", "Smaller notes", "Larger notes", "Dark paper", "Play"]);
+  const dark = () => page.eval(() => document.querySelector("#stand-dark").getAttribute("aria-pressed"));
+  await page.tap("#stand-dark");
+  await page.waitFor(() => document.querySelector("#stand-screen").classList.contains("stand-active"));
+  await page.sleep(150);
+  assert.equal(await dark(), "false", "the first tap only shows them");
+  for (const now of ["true", "false"]) {
+    await page.tap("#stand-dark");
+    await page.waitFor((now) => document.querySelector("#stand-dark").getAttribute("aria-pressed") === now, { args: [now] });
+  }
+  await close();
+  await page.size({ width: 1280, height: 800 });
+});
+
 test("no line of the score is cut, on a phone, a tablet and a laptop", async () => {
   await open();
   for (const size of [PHONE, { width: 1024, height: 768 }, { width: 1440, height: 900 }, LYING]) {
@@ -296,6 +316,31 @@ test("the printer gets the studio's score, not the stand", async () => {
   await page.media();
   assert.ok(await shows("#stand"));
   await close();
+});
+
+test("without a score there is no stand, and a song may be left before its score has come", async () => {
+  const other = await browser.page({ width: 1280, height: 800 });
+  await other.cdp("Fetch.enable", { patterns: [{ urlPattern: "*/sheet.musicxml*" }] });
+  const asked = other.next("Fetch.requestPaused");
+  await other.goto(`${BASE_URL}/#${SONG_ID}`);
+  const { requestId } = await asked;
+  await other.eval(() => document.querySelector(".home").click());
+  const came = other.next("Network.loadingFinished");
+  await other.cdp("Fetch.continueRequest", { requestId });
+  await came;
+  await other.sleep(300);
+  assert.deepEqual(other.problems, [], "left before it had come");
+
+  other._hooks.push((method, p) => { if (method === "Fetch.requestPaused") other.cdp("Fetch.fulfillRequest", { requestId: p.requestId, responseCode: 404 }); });
+  const refused = other.next("Network.responseReceived", ({ response }) => response.status === 404);
+  await other.goto("about:blank");
+  await other.goto(`${BASE_URL}/#${SONG_ID}`);
+  await refused;
+  await other.waitFor(() => document.querySelector("#stand-open").hidden);
+  await other.key("s");
+  await other.sleep(150);
+  assert.equal(await other.eval(() => document.querySelector("#stand").open), false);
+  await other.close();
 });
 
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));

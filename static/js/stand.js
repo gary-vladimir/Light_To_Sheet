@@ -545,6 +545,7 @@ const sizes = new ResizeObserver(() => {
 
 on("song", () => { ready = false; $("stand-open").hidden = !dialog.showModal; });
 on("engraved", () => {
+  if (!currentDoc()) return;                        // the song has been left meanwhile
   ready = Boolean(sheet.xml);
   onsets = countOnsets(currentDoc().music.noteheads);
   $("stand-open").hidden = !dialog.showModal || !ready;
@@ -560,12 +561,16 @@ on("leave", () => {
   ready = false;
 });
 $("stand-open").addEventListener("click", open);
-shortcut("s", "Music stand", open);
+shortcut("s", "Music stand", open, { when: () => !$("stand-open").hidden });
 
 // ============================================================
 // The tools at the foot of the page
 // ============================================================
+// Out of sight they are only transparent, so that a screen reader still finds
+// them. For a finger they aren't there then: where it comes down it brings them
+// back, and lifting it doesn't press the tool that has appeared under it.
 let idle = 0;
+let under;                                          // the button a finger or the mouse came down on, or null, until the click
 const moved = (e) => e.movementX || e.movementY;    // a mouse at rest reports a move, too, when something changes under it
 
 function showTools() {
@@ -576,14 +581,19 @@ function showTools() {
     else surface.classList.remove("stand-active");
   }, LINGER);
 }
-surface.addEventListener("pointerdown", showTools);
+surface.addEventListener("pointerdown", (e) => { under = e.target.closest("button"); showTools(); });
 surface.addEventListener("pointermove", (e) => { if (moved(e)) showTools(); });
-// Keys go to the page again after a click: a pedal that sends the space bar must turn, not press the button once more.
-surface.addEventListener("click", (e) => { if (e.detail) sheets.focus({ preventScroll: true }); });
+tools.addEventListener("focusin", (e) => { if (e.target.matches(":focus-visible")) { told(); showTools(); } });
+surface.addEventListener("click", (e) => {
+  if (under !== undefined && e.target.closest("button") !== under) e.stopPropagation();
+  under = undefined;
+  // Keys go to the page again: a pedal that sends the space bar must turn, not press the button once more.
+  if (e.detail) sheets.focus({ preventScroll: true });
+}, true);
 
 // The first time on a device it says how to turn, at the foot of the page in the
 // place of the tools. It goes when that has been done or has been said for a
-// while, or when somebody looks for the tools. Closed before that, it comes again.
+// while, or when somebody goes for the tools. Closed before that, it comes again.
 let telling = 0;
 
 function tell() {
@@ -605,8 +615,9 @@ function hush() {
   telling = 0;
   surface.classList.remove("stand-telling");
 }
-$("stand-hint").addEventListener("pointerdown", told);
-$("stand-hint").addEventListener("pointermove", (e) => { if (moved(e)) told(); });
+for (const type of ["pointerdown", "pointermove"]) {
+  tools.addEventListener(type, (e) => { if (!e.target.closest("button") && (type === "pointerdown" || moved(e))) told(); });
+}
 
 function dress() {
   dialog.dataset.paper = dark ? "dark" : "light";
@@ -657,7 +668,6 @@ const KEYS = {
 document.addEventListener("keydown", (e) => {
   if (!dialog.open || e.metaKey || e.ctrlKey || e.altKey) return;
   showTools();
-  if (e.key === "Tab") told();                      // to the tools
   const run = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
   if (!run) return;
   if ((e.key === " " || e.key === "Enter") && document.activeElement.closest(".stand button")) return;      // presses it
