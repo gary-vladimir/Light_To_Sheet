@@ -303,6 +303,30 @@ test("doubtful places are asked about one after the other", async () => {
   await saved((doc) => doc.edits.added.length === 0);
 });
 
+test("whoever sees only the score hears of them, and nothing goes on out of sight", async () => {
+  const on = (selector) => page.eval((s) => document.querySelector(s).getAttribute("aria-pressed"), selector);
+  assert.equal(await shown("#places"), false, "the bar above the roll says it");
+  await page.click("#tab-sheet");
+  assert.equal(await text("#places"), "The video wasn't clear in 3 places. Check them");
+  await page.click("#places-check");
+  assert.ok(await shown("#check-card"));
+  assert.equal(await shown("#places"), false);
+  await page.click("#tab-sheet");
+  await page.waitFor(() => !document.querySelector("#check-card").getClientRects().length);
+  await page.key("y");
+  assert.equal((await added()).length, 0, "nobody was asked any more");
+
+  await page.click("#tab-both");
+  await page.key("n");
+  assert.equal(await on("#add-notes"), "true");
+  await page.click("#tab-sheet");
+  await page.waitFor(() => document.querySelector("#add-notes").getAttribute("aria-pressed") === "false");
+  await page.click("#places-later");
+  assert.equal(await shown("#places"), false);
+  await page.click("#tab-both");
+  assert.ok(await shown("#doubts-open"), "that is still there");
+});
+
 test("what the server refuses goes back, and it says why", async () => {
   await page.eval(() => { window.refusal = "That note is too long."; });
   const id = await page.eval(() => {
