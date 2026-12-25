@@ -516,10 +516,15 @@ def _looks_like_video(path: str) -> bool:
 @app.route("/api/uploads/<upload_id>", methods=["DELETE"])
 @api
 def api_upload_delete(user, upload_id: str):
-    """Forget a video that will not be transcribed after all, and stop what is being done with it."""
+    """Forget a video that will not be transcribed after all, and stop what is being done with it.
+
+    If its song was finished a moment before, that is in the library, and the answer names it.
+    """
     upload_id = valid_id(upload_id)
+    song = works.stop(upload_id, user["uid"])
+    if song:
+        return jsonify({"ok": False, "job_id": song})
     _read_upload_meta(upload_id, user["uid"])
-    works.stop(upload_id)
     with _uploads_lock:                             # some of it may be coming in at this moment
         shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
     return jsonify({"ok": True})
@@ -909,6 +914,11 @@ def api_process(user):
             "summary": _summary_for_card(result.document),
         }
         job = storage.get_store().save(uid, job_id, meta, files)
+        try:
+            work.finish()
+        except Stopped:                             # while it was being saved
+            storage.get_store().delete(uid, job_id)
+            raise
         work.say("done", job=_job_payload(job, result.document))
         log.info("Job %s: %d notes in %.1fs", job_id, result.document["summary"]["notes"],
                  result.document["engine"].get("seconds", 0))

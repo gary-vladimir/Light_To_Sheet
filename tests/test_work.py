@@ -94,12 +94,33 @@ def test_work_is_called_off_by_its_video():
 
     one = works.start("a", "ana", run, video="v1")
     ready.wait(5)
-    works.stop("v1")
+    works.stop("v1", "ben")
+    assert not one.stopped, "that is Ana's"
+    works.stop("v1", "ana")
     go.set()
     list(one.listen())
     assert ended == ["stopped"]
     list(works.start("b", "ana", run, video="v2").listen())
     assert ended == ["stopped"]
+
+
+def test_what_is_finished_cannot_be_called_off_any_more():
+    works, late = Works(), []
+
+    def run(work):
+        if late:
+            work.finish()
+        assert works.stop("v", "ana") == (late[0] if late else None)
+        try:
+            work.finish()
+            work.say("done")
+        except Stopped:
+            work.say("stopped")
+
+    assert _events(works.start("a", "ana", run, video="v").listen()) == [{"event": "stopped"}]
+    late.append("b")
+    assert _events(works.start("b", "ana", run, video="v").listen()) == [{"event": "done"}]
+    assert works.stop("v", "ana") == "b" and works.stop("v", "ben") is None
 
 
 def test_work_that_breaks_off_is_over(monkeypatch):

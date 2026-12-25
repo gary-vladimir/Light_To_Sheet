@@ -415,7 +415,7 @@ def test_a_song_that_was_finished_long_ago_is_found(client, reading):
 def test_a_server_that_was_started_anew_begins_again(client, reading):
     _some_events(client.post("/api/process", json=reading.ask, buffered=False), 5)
     lost, reading.web.works = reading.web.works, reading.web.Works()
-    lost.stop(reading.upload)                                    # the first run never comes to an end
+    lost.stop(reading.upload, "local-dev")                       # the first run never comes to an end
     _until(lambda: lost.find(reading.ask["work_id"], "local-dev").ended)
     reading.finish.set()
     again = _events(client.post("/api/process", json={**reading.ask, "after": 5}))
@@ -441,6 +441,84 @@ def test_a_video_that_waits_for_its_turn_can_be_called_off(client, reading, monk
         client.delete(f"/api/uploads/{reading.upload}")
         last = _events(client.post("/api/process", json={**reading.ask, "after": 1}))[-1]
     assert last["error_type"] == "stopped" and reading.runs == 0
+
+
+def test_a_song_called_off_while_it_is_being_saved_is_not_kept(client, reading, monkeypatch):
+    from src import storage
+
+    store = storage.get_store()
+    save = store.save
+
+    def and_cancel(*song):
+        job = save(*song)
+        assert client.delete(f"/api/uploads/{reading.upload}").get_json() == {"ok": True}
+        return job
+
+    monkeypatch.setattr(store, "save", and_cancel)
+    reading.finish.set()
+    last = _events(client.post("/api/process", json=reading.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "stopped")
+    assert client.get("/api/jobs").get_json()["jobs"] == []
+
+
+def test_whoever_calls_a_song_off_too_late_is_told(client, reading):
+    """It was finished while they pressed the button."""
+    reading.finish.set()
+    song = _events(client.post("/api/process", json=reading.ask))[-1]["job"]["job_id"]
+    assert client.delete(f"/api/uploads/{reading.upload}").get_json() == {"ok": False, "job_id": song}
+    assert [job["job_id"] for job in client.get("/api/jobs").get_json()["jobs"]] == [song]
+
+
+def test_a_page_that_had_to_make_room_asks_without_driving_out_others(client, reading):
+    ask = {**reading.ask, "after": 0}
+    streams = [client.post("/api/process", json=ask, buffered=False) for _ in range(5)]
+    parts = [iter(stream.response) for stream in streams]
+    for part in parts:
+        next(part)
+    first = "".join(part if isinstance(part, str) else part.decode() for part in parts[0])
+    assert json.loads(first.splitlines()[-1]) == {"event": "ping", "crowded": True}
+    again = _events(client.post("/api/process", json={**ask, "crowded": True}))
+    assert again[0]["event"] == "started" and again[-1] == {"event": "ping", "crowded": True}
+    reading.finish.set()
+    assert '"done"' in str(list(parts[2])[-1]), "the others hear it to the end"
+    for stream in streams:
+        stream.close()
+
+
+def test_the_same_request_twice_at_once_is_done_once(client, reading, monkeypatch):
+    """The connection breaks right at the start, and the page asks again while the first request is being prepared."""
+    monkeypatch.setattr(reading.web.works, "find", lambda *_: None)             # neither knows of the other
+    streams = [client.post("/api/process", json=reading.ask, buffered=False) for _ in range(2)]
+    reading.finish.set()
+    first, second = map(_events, streams)
+    assert first == second and first[-1]["event"] == "done" and reading.runs == 1
+    _until(lambda: os.listdir(reading.web.WORK_DIR) == [])
+
+
+def test_a_link_sent_twice_at_once_is_fetched_once(client, monkeypatch):
+    import app as web
+
+    go, folders = threading.Event(), []
+
+    def download(url, folder, *_):
+        folders.append(folder)
+        go.wait(10)
+        path = os.path.join(folder, "download.mp4")
+        with open(path, "wb") as f:
+            f.write(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+        return path, "A song", "abcdefghijk"
+
+    monkeypatch.setattr(web, "works", web.Works())
+    monkeypatch.setattr(web.works, "find", lambda *_: None)
+    monkeypatch.setattr(web.downloader, "download_youtube_video", download)
+    monkeypatch.setattr(web.inspection, "inspect_video", lambda path: ({"found": None}, None))
+    ask = {"youtube_url": "https://youtu.be/abcdefghijk", "work_id": "12345678-1234-4123-8123-123456789abc"}
+    streams = [client.post("/api/inspect", json=ask, buffered=False) for _ in range(2)]
+    go.set()
+    first, second = map(_events, streams)
+    assert first == second and first[-1]["event"] == "done"
+    video = first[-1]["inspection"]["upload_id"]
+    assert folders == [os.path.join(web.WORK_DIR, video)] and os.listdir(web.WORK_DIR) == [video]
 
 
 def test_the_look_at_a_video_goes_on_too(client, monkeypatch):
