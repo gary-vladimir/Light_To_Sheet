@@ -47,6 +47,9 @@ body {
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+/* Clicked, not reached with the keyboard: it shows no frame, also not once a key is pressed (keys.js).
+   A field that takes keys for itself does. */
+.quiet:not(select, [type="range"]):focus-visible { outline: none; }
 
 /* ---------- shell ---------- */
 .app {
@@ -676,7 +679,7 @@ button { cursor: pointer; }
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 18px 40px rgba(0, 0, 0, 0.45);
   padding: 10px 4px 30px;
 }
-#osmd { position: relative; z-index: 1; }
+#osmd { position: relative; z-index: 1; user-select: none; -webkit-user-select: none; }      /* a double click is no wish for a chord name in blue */
 #osmd svg { display: block; }
 .bar-cursor {
   position: absolute; top: 0; left: 0; z-index: 0;

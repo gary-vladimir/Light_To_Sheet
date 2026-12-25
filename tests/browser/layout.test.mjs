@@ -134,6 +134,22 @@ describe("on a desk", () => {
     await page.key(" ");
     assert.deepEqual(await now(), [false, "false"], "but it presses the button one has gone to with Tab");
   });
+
+  test("only who comes by keyboard sees a frame around the notes", async () => {
+    const framed = (id) => page.eval((id) => {
+      const el = document.querySelector(id);
+      return [el === document.activeElement, getComputedStyle(el).outlineStyle !== "none"];
+    }, id);
+    for (const id of ["#paper-wrap", "#roll"]) {
+      const { x, y, w, h } = await page.box(id);
+      await page.click({ x: x + w / 2, y: y + h - 12 });
+      await page.key("Home");
+      assert.deepEqual(await framed(id), [true, false], id);
+      await page.key("Tab");
+      await page.key("Tab", { shift: true });
+      assert.deepEqual(await framed(id), [true, true], id);
+    }
+  });
 });
 
 describe("on a phone", () => {

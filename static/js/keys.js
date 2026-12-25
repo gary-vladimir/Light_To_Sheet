@@ -31,9 +31,16 @@ function pressed(e) {
 }
 
 // A button that was clicked keeps the focus without showing it: nobody means it when
-// they press the space bar. (Asked as the focus comes; with a key it would show.)
+// they press the space bar. Nor does the score want a frame then. The browser would draw
+// one with the next key, whatever that is, so it is asked as the focus comes.
 let quiet = null;
-document.addEventListener("focusin", (e) => { quiet = e.target.matches(":focus-visible") ? null : e.target; });
+function hush(el) {
+  if (quiet) quiet.classList.remove("quiet");
+  quiet = el;
+  if (quiet) quiet.classList.add("quiet");
+}
+document.addEventListener("focusin", (e) => { if (e.target !== quiet) hush(e.target.matches(":focus-visible") ? null : e.target); });
+document.addEventListener("focusout", () => { if (document.hasFocus()) hush(null); });       // else only another window has it for a while
 
 // Whether what has the focus wants this key for itself. A button and a tick box
 // only want to be pressed; the arrows and letters still work while they have it.
