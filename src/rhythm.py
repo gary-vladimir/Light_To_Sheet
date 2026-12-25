@@ -24,7 +24,7 @@ than hidden.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -75,6 +75,14 @@ class Meter:
         beats = self.beats
         idx = np.clip(np.floor(position).astype(int), 0, len(beats) - 2)
         return beats[idx] + (position - idx) * (beats[idx + 1] - beats[idx])
+
+    def covering(self, first: float, end: float) -> Meter:
+        """The same beats for other notes: from the bar that ``first`` falls in to well after ``end``."""
+        beats = _extend(self.beats, first, end)
+        ahead = int(np.searchsorted(beats, self.beats[0]))
+        beats, downbeat, holds = _from_first_note(
+            beats, self.downbeat + ahead, [h + ahead for h in self.holds], self.beats_per_bar, first)
+        return replace(self, beats=beats, downbeat=downbeat, holds=holds)
 
 
 ROLL_GAP = 0.09                 # the longest step within a rolled chord, in seconds
@@ -214,18 +222,20 @@ def _track_beats(env: np.ndarray, period: float, tightness: float = 12.0) -> np.
     steps = np.arange(lo, hi + 1)
     penalty = -tightness * np.log(steps / p) ** 2
 
-    best = np.zeros(n)
+    # best[t] is the most that beats up to moment t can score when one falls on
+    # t. The beat before it is at least ``lo`` moments away, so that many can be
+    # worked out in one go. (In front stand ``hi`` moments no beat can fall on.)
+    padded = np.concatenate([np.full(hi, -np.inf), local])
+    best = padded[hi:]
+    before = np.lib.stride_tricks.sliding_window_view(padded, len(steps))[:n, ::-1]     # best[t - steps]
     prev = np.full(n, -1, dtype=np.int64)
-    for t in range(n):
-        if t >= lo:
-            usable = steps[steps <= t]
-            cand = best[t - usable] + penalty[:len(usable)]
-            k = int(np.argmax(cand))
-            if cand[k] > 0:
-                best[t] = local[t] + cand[k]
-                prev[t] = t - usable[k]
-                continue
-        best[t] = local[t]
+    for a in range(0, n, lo):
+        cand = before[a:a + lo] + penalty
+        k = cand.argmax(axis=1)
+        gain = cand[np.arange(len(k)), k]
+        follows = np.flatnonzero(gain > 0)
+        best[a + follows] += gain[follows]
+        prev[a + follows] = a + follows - steps[k[follows]]
 
     # Start from the best-scoring beat near the end and walk back.
     tail = max(0, n - int(round(p)) - 1)
@@ -317,41 +327,40 @@ def _accents(notes: list[Note], onsets: np.ndarray, pulses: np.ndarray) -> _Evid
       chord, with them shifted every bar straddles two.
     """
     n_ticks = (len(pulses) - 1) * TICKS + 1
-    count = {"L": np.zeros(n_ticks), "R": np.zeros(n_ticks)}
-    held = np.zeros(n_ticks)
-    lowest = np.full(n_ticks, np.inf)                 # lowest left-hand note starting per tick
-    chroma = np.zeros((n_ticks + 1, 12))
     period = float(np.median(np.diff(pulses)))
     idx = np.clip(np.searchsorted(pulses, onsets, side="right") - 1, 0, len(pulses) - 2)
     positions = (idx + (onsets - pulses[idx]) / (pulses[idx + 1] - pulses[idx])) * TICKS
-    for n, position in zip(notes, positions):
-        tick = int(round(position))
-        if not 0 <= tick < n_ticks:
-            continue
-        count["L" if n.hand == "L" else "R"][tick] += 1.0
-        if n.duration > 1.5 * period:
-            held[tick] = LONG_NOTE
-        if n.hand == "L":
-            lowest[tick] = min(lowest[tick], n.midi)
-        # Longer notes say more about the harmony; the left hand carries it.
-        chroma[tick + 1, n.midi % 12] += (0.25 + min(n.duration / period, 2.0)) * (1.5 if n.hand == "L" else 1.0)
+    tick = np.round(positions).astype(int)
+    on_grid = (tick >= 0) & (tick < n_ticks)
+    tick = tick[on_grid]
+    midi, length, left = (np.array(column)[on_grid] for column in zip(*((n.midi, n.duration, n.hand == "L") for n in notes)))
+
+    held = np.zeros(n_ticks)
+    held[tick[length > 1.5 * period]] = LONG_NOTE
+    lowest = np.full(n_ticks, np.inf)                 # lowest left-hand note starting per tick
+    np.minimum.at(lowest, tick[left], midi[left])
+    # Longer notes say more about the harmony; the left hand carries it.
+    chroma = np.zeros((n_ticks + 1, 12))
+    np.add.at(chroma, (tick + 1, midi % 12), (0.25 + np.minimum(length / period, 2.0)) * np.where(left, 1.5, 1.0))
 
     # Bass: a left-hand note counts by how far it sits below the two things
     # the hand plays before it and the two after.
     bass = np.zeros(n_ticks)
     ticks = np.flatnonzero(np.isfinite(lowest))
-    reach = 2.5 * TICKS
-    for i, tick in enumerate(ticks):
-        near = [lowest[t] for t in ticks[max(0, i - 2):i + 3] if t != tick and abs(t - tick) <= reach]
-        if near:
-            bass[tick] = float(np.clip((np.mean(near) - lowest[tick]) / 12.0, 0.0, 1.5))
-        else:
-            bass[tick] = 0.75                       # alone in its neighbourhood: a held bass note
+    if len(ticks):
+        # Two empty places in front and behind, so that everyone has four neighbours.
+        at, low = np.pad(ticks.astype(float), 2, constant_values=np.inf), np.pad(lowest[ticks], 2)
+        others = np.arange(len(ticks))[:, None] + [0, 1, 3, 4]
+        near = np.abs(at[others] - ticks[:, None]) <= 2.5 * TICKS
+        around = (low[others] * near).sum(axis=1) / np.maximum(near.sum(axis=1), 1)
+        bass[ticks] = np.where(near.any(axis=1), np.clip((around - lowest[ticks]) / 12.0, 0.0, 1.5),
+                               0.75)                # alone in its neighbourhood: a held bass note
     # Each hand striking is one accent, so both together are a strong one; a
     # chord within a hand is only a little more than a single note; and the
     # bass note of a pattern is felt as a beat even when it is played alone.
     weight = held + BASS_ACCENT * bass
-    for struck in count.values():
+    for hand in (left, ~left):
+        struck = np.bincount(tick[hand], minlength=n_ticks)
         weight = weight + np.where(struck > 0, 1.0 + EXTRA_NOTE * np.minimum(struck - 1.0, 2.0), 0.0)
     return _Evidence(_smooth(weight), _smooth(bass), positions, np.cumsum(chroma, axis=0))
 
@@ -370,21 +379,13 @@ def _harmony(chroma: np.ndarray, bar_ticks: int) -> np.ndarray:
     placement of the bar lines is better than the others" and cannot favour
     one bar length over another.
     """
-    n = len(chroma) - 1
-    purity = np.zeros(bar_ticks)
-    for phase in range(bar_ticks):
-        # Start one tick early: a note struck a hair before the bar line belongs to the bar.
-        starts = np.arange(phase - 1, n - bar_ticks + 1, bar_ticks)
-        starts = starts[starts >= 0]
-        if len(starts) < 2:
-            continue
-        bars = chroma[starts + bar_ticks] - chroma[starts]
-        total = np.linalg.norm(bars, axis=1)
-        filled = total > 0
-        if not filled.any():
-            continue
-        fit = (bars[filled] @ _TRIADS.T).max(axis=1) / total[filled]
-        purity[phase] = float(np.average(fit, weights=total[filled]))
+    # What sounds in the bar that begins at each tick, and how much of it the best chord explains.
+    bars = chroma[bar_ticks:] - chroma[:-bar_ticks]
+    total, explained = np.linalg.norm(bars, axis=1), (bars @ _TRIADS.T).max(axis=1)
+    # Bars start one tick early: a note struck a hair before the bar line belongs to the bar.
+    phase = (np.arange(len(bars)) + 1) % bar_ticks
+    count, total, explained = (np.bincount(phase, weights, bar_ticks) for weights in (None, total, explained))
+    purity = np.divide(explained, total, out=np.zeros(bar_ticks), where=(count >= 2) & (total > 0))
     return purity - purity.mean()
 
 
@@ -416,45 +417,46 @@ def _fold(signal: np.ndarray, bar_ticks: int) -> np.ndarray:
     return signal[:whole].reshape(-1, bar_ticks).mean(axis=0)
 
 
-def _pattern_fit(folded: np.ndarray, pattern: np.ndarray, used: np.ndarray) -> float:
-    """How well the average bar has the pattern's accents.
+def _pattern_fit(folded: np.ndarray, pattern: np.ndarray, at: np.ndarray, busy: np.ndarray) -> np.ndarray:
+    """How well the average bar has the pattern's accents, from every phase.
 
-    ``used`` lists the ticks of the bar to compare: the positions this metre
-    counts, read from the phase being tried, and only those where notes
-    actually fall. That the notes sit on a grid is common to many metres and
+    ``at`` has a row per phase: the ticks of the bar this metre counts, read
+    from there. Of those only the ``busy`` ones, where notes actually fall,
+    are compared. That the notes sit on a grid is common to many metres and
     to every finer grid; *which* of them are heavy is what tells metres
     apart. Empty positions are left out for that reason — matching the
     pattern's weak spots with silence would reward counting twice as fast as
     the music moves. A bar that is almost evenly weighted says little, and
     scores accordingly.
     """
-    if len(used) < 3:
-        return 0.0
-    seen = folded[used]
-    want = pattern
-    a = seen - seen.mean()
-    b = want - want.mean()
+    used = busy.sum(axis=1)
+    some = np.maximum(used, 1)
+
+    def around_mean(x: np.ndarray) -> np.ndarray:
+        return (x - ((x * busy).sum(axis=1) / some)[:, None]) * busy
+
+    a, b = around_mean(folded[at]), around_mean(pattern)
     # What well-placed positions carry on average, as the yardstick for "even".
-    typical = float(np.sort(folded)[-len(used):].mean())
-    spread = max(float(np.sqrt((a * a).sum())), 0.25 * typical * np.sqrt(len(used)))
-    denom = spread * float(np.sqrt((b * b).sum()))
-    return float((a * b).sum() / denom) if denom > 0 else 0.0
+    typical = np.cumsum(np.sort(folded)[::-1])[some - 1] / some
+    spread = np.maximum(np.sqrt((a * a).sum(axis=1)), 0.25 * typical * np.sqrt(used))
+    denom = spread * np.sqrt((b * b).sum(axis=1))
+    return np.divide((a * b).sum(axis=1), denom, out=np.zeros(len(at)), where=(used >= 3) & (denom > 0))
 
 
-def _unwritable(positions: np.ndarray, step: float, phase: float) -> float:
-    """How badly the onsets miss the positions a notation grid allows.
+def _unwritable(positions: np.ndarray, step: float, phases: np.ndarray) -> np.ndarray:
+    """How badly the onsets miss the positions a notation grid allows, for every phase.
 
     0 when every onset sits exactly on the grid, 1 when they are scattered at
     random between its lines. Measured relative to the grid spacing, so a
     fine grid gets no credit merely for being fine.
     """
-    d = np.mod(positions - phase, step) / step
+    d = np.mod(positions - phases[:, None], step) / step
     miss = np.minimum(d, 1.0 - d)                 # 0 .. 0.5
-    return float(min(1.0, 12.0 * np.mean(miss * miss)))
+    return np.minimum(1.0, 12.0 * np.mean(miss * miss, axis=1))
 
 
-def _feel(positions: np.ndarray, beat_ticks: int, phase: int, triple: bool) -> float:
-    """Mark a reading down when the notes between its beats contradict its feel.
+def _feel(positions: np.ndarray, beat_ticks: int, phases: np.ndarray, triple: bool) -> np.ndarray:
+    """Mark a reading down when the notes between its beats contradict its feel, for every phase.
 
     A simple beat divides in halves and quarters, a compound one in thirds.
     0 when the notes between the beats sit where the feel puts them, down to
@@ -464,19 +466,17 @@ def _feel(positions: np.ndarray, beat_ticks: int, phase: int, triple: bool) -> f
     music — so when few notes or none sit on them a compound reading is
     marked down hard: plain time is the default.
     """
-    frac = np.mod(positions - phase, beat_ticks) / beat_ticks
+    frac = np.mod(positions - phases[:, None], beat_ticks) / beat_ticks
     near = lambda target: np.abs(frac - target) < 0.07          # noqa: E731
-    halves = float(np.sum(near(0.5) | near(0.25) | near(0.75)))
-    thirds = float(np.sum(near(1 / 3) | near(2 / 3)))
-    total = halves + thirds
-    if triple and (thirds < 0.15 * len(positions) or thirds < halves):
-        # Too few notes on the thirds, or no more than loose playing scatters
-        # there anyway (it scatters as many on the halves).
-        return UNSUPPORTED_COMPOUND
-    if total < 1:
-        return 0.0
-    lean = (thirds - halves) / total                # +1 all thirds, -1 all halves
-    return min(0.0, lean if triple else -lean)
+    halves = np.sum(near(0.5) | near(0.25) | near(0.75), axis=1)
+    thirds = np.sum(near(1 / 3) | near(2 / 3), axis=1)
+    lean = (thirds - halves) / np.maximum(halves + thirds, 1)       # +1 all thirds, -1 all halves
+    if not triple:
+        return np.minimum(0.0, -lean)
+    # Too few notes on the thirds, or no more than loose playing scatters
+    # there anyway (it scatters as many on the halves).
+    unsupported = (thirds < 0.15 * len(positions)) | (thirds < halves)
+    return np.where(unsupported, UNSUPPORTED_COMPOUND, np.minimum(0.0, lean))
 
 
 def _metrical_grid(
@@ -513,7 +513,10 @@ def _metrical_grid(
         # Dotted beats are counted slower than plain ones.
         centre = 0.75 if triple else 0.58
         prior = float(np.exp(-0.5 * (np.log2(beat_seconds / centre) / TEMPO_SPREAD) ** 2))
-        step = beat_ticks / (6.0 if triple else 4.0)    # finest written subdivision
+        # Judged against the grid every beat is like the next, so one beat's phases will do.
+        phases = np.arange(beat_ticks)
+        on_grid = (FEEL_WEIGHT * _feel(positions, beat_ticks, phases, triple)
+                   - _unwritable(positions, beat_ticks / (6.0 if triple else 4.0), phases))   # finest written subdivision
         for bars in bars_allowed:
             if bars == 2 and not triple and len(bars_allowed) > 1:
                 # Two plain beats to the bar is only for those who ask for it:
@@ -528,28 +531,22 @@ def _metrical_grid(
                 harmony[bar_ticks] = _harmony(evidence.chroma, bar_ticks)
             slots = np.arange(0, bar_ticks, beat_ticks // 3 if triple else beat_ticks // 2)
             folded_weight, folded_bass = _fold(weight, bar_ticks), _fold(bass, bar_ticks)
-            beat_slots = np.arange(0, bar_ticks, beat_ticks)
-            quiet = 0.15 * float(folded_weight.max())
-            top = -np.inf
-            for phase in range(bar_ticks):
-                at = (phase + slots) % bar_ticks
-                busy = folded_weight[at] >= quiet
-                score = _pattern_fit(folded_weight, pattern[slots[busy]], at[busy])
-                # A beat on which nothing ever starts is not a beat: the
-                # music is slower than this reading counts it.
-                score -= EMPTY_BEAT * float(np.mean(folded_weight[(phase + beat_slots) % bar_ticks] < quiet))
-                if has_bass:
-                    score += BASS_WEIGHT * _pattern_fit(folded_bass, bass_pattern[slots[busy]], at[busy])
-                score += HARMONY_WEIGHT * harmony[bar_ticks][phase]
-                score += FEEL_WEIGHT * _feel(positions, beat_ticks, phase, triple)
-                score -= _unwritable(positions, step, phase)
-                score *= (1.0 - TEMPO_PULL) + TEMPO_PULL * prior
-                if not triple or bars == 2:
-                    score *= 1.03                       # the metres people expect
-                top = max(top, score)
-                if score > best[0]:
-                    best = (score, beat_ticks, bars, triple, phase)
-            ranking.append((float(top), beat_ticks, bars, triple))
+            at = (np.arange(bar_ticks)[:, None] + slots) % bar_ticks            # a row for every phase
+            idle = folded_weight[at] < 0.15 * folded_weight.max()
+            score = _pattern_fit(folded_weight, pattern[slots], at, ~idle)
+            # A beat on which nothing ever starts is not a beat: the
+            # music is slower than this reading counts it.
+            score -= EMPTY_BEAT * idle[:, slots % beat_ticks == 0].mean(axis=1)
+            if has_bass:
+                score += BASS_WEIGHT * _pattern_fit(folded_bass, bass_pattern[slots], at, ~idle)
+            score += HARMONY_WEIGHT * harmony[bar_ticks] + np.tile(on_grid, bars)
+            score *= (1.0 - TEMPO_PULL) + TEMPO_PULL * prior
+            if not triple or bars == 2:
+                score *= 1.03                           # the metres people expect
+            phase = int(score.argmax())
+            ranking.append((float(score[phase]), beat_ticks, bars, triple))
+            if score[phase] > best[0]:
+                best = (float(score[phase]), beat_ticks, bars, triple, phase)
     ranking.sort(key=lambda r: -r[0])
     return best[1:], ranking
 
@@ -693,21 +690,7 @@ def analyse_meter(
     inside = (beats >= pulses[0]) & (beats <= pulses[-1])
     beats, downbeat, holds = _straighten_holds(
         beats, bars, downbeat, evidence.weight[ticks] * inside, evidence.bass[ticks] * inside, onset_times)
-    # First bar line: the last one at or before the first note. A pickup may
-    # begin well inside a bar that starts before anything is heard.
-    ahead = bars + 1
-    lead = float(np.median(np.diff(beats[:8])))
-    beats = np.concatenate([beats[0] - lead * np.arange(ahead, 0, -1), beats])
-    downbeat = (downbeat + ahead) % bars
-    holds = [h + ahead for h in holds]
-    first_beat = int(np.clip(np.searchsorted(beats, first + 1e-6, side="right") - 1, 0, len(beats) - 1))
-    while downbeat + bars <= first_beat:
-        downbeat += bars
-    downbeat = (downbeat + downbeat_shift) % bars + (downbeat // bars) * bars if downbeat_shift else downbeat
-    while downbeat > first_beat:
-        downbeat -= bars
-    while downbeat < 0:
-        downbeat += bars
+    beats, downbeat, holds = _from_first_note(beats, downbeat, holds, bars, first, downbeat_shift)
 
     measured = float(np.median(np.diff(beats)))
     return Meter(
@@ -715,11 +698,36 @@ def analyse_meter(
         bpm=round(60.0 / measured, 1),
         beats_per_bar=bars,
         compound=triple,
-        downbeat=int(downbeat),
+        downbeat=downbeat,
         confidence=round(float(confidence), 3),
         alternatives=alternatives,
         holds=holds,
     )
+
+
+def _from_first_note(
+    beats: np.ndarray, downbeat: int, holds: list[int], bars: int, first: float, shift: int = 0,
+) -> tuple[np.ndarray, int, list[int]]:
+    """Let the first bar line be the last one at or before the first note.
+
+    A pickup may begin well inside a bar that starts before anything is heard,
+    so there is a bar's worth of beats put in front. ``shift`` moves all bar
+    lines by that many beats. Returns the beats, the index of the first bar
+    line, and the held beats.
+    """
+    ahead = bars + 1
+    lead = float(np.median(np.diff(beats[:8])))
+    beats = np.concatenate([beats[0] - lead * np.arange(ahead, 0, -1), beats])
+    downbeat = (downbeat + ahead) % bars
+    first_beat = int(np.clip(np.searchsorted(beats, first + 1e-6, side="right") - 1, 0, len(beats) - 1))
+    while downbeat + bars <= first_beat:
+        downbeat += bars
+    downbeat = (downbeat + shift) % bars + (downbeat // bars) * bars
+    while downbeat > first_beat:
+        downbeat -= bars
+    while downbeat < 0:
+        downbeat += bars
+    return beats, int(downbeat), [h + ahead for h in holds]
 
 
 def _straighten_holds(

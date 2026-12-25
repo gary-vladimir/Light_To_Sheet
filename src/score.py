@@ -795,17 +795,19 @@ def _name_chords(quantised: list[_Quantised], n_measures: int, measure_ticks: in
     out: list[list[tuple[int, ChordName]]] = [[] for _ in range(n_measures)]
     beats = measure_ticks // beat_ticks
     half = measure_ticks // 2 if beats % 2 == 0 else measure_ticks
+    begins = np.array([q.on for q in quantised])
+    silent = np.array([max(q.off, q.sound) for q in quantised])
 
     def hear(a: int, b: int) -> ChordName | None:
         weight = np.zeros(12)
         lowest = None
-        for q in quantised:
-            if q.on < b and max(q.off, q.sound) > a:
-                length = min(max(q.off, q.sound), b) - max(q.on, a)
-                # Struck here counts for more than ringing on from before.
-                weight[q.midi % 12] += min(length, 2 * beat_ticks) * (1.0 if q.on >= a else 0.4)
-                if q.on >= a and (lowest is None or q.midi < lowest):
-                    lowest = q.midi
+        for i in np.flatnonzero((begins < b) & (silent > a)):
+            q = quantised[i]
+            length = min(max(q.off, q.sound), b) - max(q.on, a)
+            # Struck here counts for more than ringing on from before.
+            weight[q.midi % 12] += min(length, 2 * beat_ticks) * (1.0 if q.on >= a else 0.4)
+            if q.on >= a and (lowest is None or q.midi < lowest):
+                lowest = q.midi
         if lowest is None or np.count_nonzero(weight) < 2:
             return None
         return name_chord(weight, lowest % 12)

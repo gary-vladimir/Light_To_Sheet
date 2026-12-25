@@ -1,11 +1,12 @@
-// The page's scenes — start, check the keyboard, working, studio — and the
-// message on the start screen that says what went wrong.
+// The page's scenes — start, check the keyboard, working, opening a song,
+// studio — and the message on the start screen that says what went wrong.
 
 import { $ } from "./util.js";
 import { startStage } from "./stage.js";
 
 const app = $("app");
-const scenes = { idle: $("scene-idle"), align: $("scene-align"), working: $("scene-working"), studio: $("scene-studio") };
+const scenes = { idle: $("scene-idle"), align: $("scene-align"), working: $("scene-working"), opening: $("scene-opening"),
+                 studio: $("scene-studio") };
 const followers = [];
 
 export const stage = startStage($("beams"), $("kb"));

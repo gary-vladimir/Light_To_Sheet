@@ -4,6 +4,8 @@
    foot of the page, around its number, in room of their own, so they never
    cover a note and nothing moves when they come and go. In a dim room the
    paper turns dark and the ink light. */
+.head-end > .studio-tools #stand-open small { display: none; }        /* a second line, for the menu */
+
 .stand {
   --sheet: var(--paper);
   --sheet-ink: var(--paper-ink);
