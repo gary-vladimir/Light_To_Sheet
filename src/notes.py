@@ -290,7 +290,8 @@ def _spans(key, n_white: int) -> list[tuple[int, int]]:
 def _outline(key, footprints: np.ndarray) -> list[slice]:
     """Five groups of columns: beside a key's block, along its left side, inside it, along its right side, beside it."""
     n_white, _, s = footprints.shape
-    block = [span * s + column for span, bit in _spans(key, n_white) for column in np.flatnonzero(footprints[span, bit] >= 0.5)]
+    block = [span * s + column for span, bit in _spans(key, n_white)
+             for column in np.flatnonzero(footprints[span, bit] >= 0.5)]
     first, last = int(block[0]), int(block[-1]) + 1
     side = 2 if last - first >= 6 else 1
     return [slice(max(first - 2, 0), first), slice(first, first + side), slice(first + 1, max(last - 1, first + 1)),
@@ -836,7 +837,7 @@ def _split_at_seams(
     # Smoke, or the glow of the blocks, may fill a seam with light. What is left of it is a darker line right across.
     block = (light if hollow else seen)[:, lane.foot]
     whole = cv2.morphologyEx(block, cv2.MORPH_CLOSE, np.ones((2 * max_seam + 1, 1), np.uint8),
-                              borderType=cv2.BORDER_REPLICATE)
+                             borderType=cv2.BORDER_REPLICATE)
     line = ((block <= 0.85 * whole) | (whole < 0.5 * level)).all(axis=1) & (whole.max(axis=1) >= 0.5 * level)
     seam |= line
     seam[:2] = False

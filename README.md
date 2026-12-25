@@ -115,8 +115,8 @@ pytest
 
 The suite renders its own Synthesia-style videos from known notes (see
 `tests/synth.py`), runs the engine on them, and checks what comes back against
-the truth — different keyboard sizes and positions, block styles, colours,
-smoke, sparkles and title cards. The musical half is tested on a dozen piano textures
+the truth — different keyboard sizes and positions, block styles, colours, printed
+note names, smoke, sparkles and title cards. The musical half is tested on a dozen piano textures
 with known bars (Alberti bass, stride, waltzes, 6/8, pickups, a drifting
 tempo), and the web API on sign-in, privacy between users, corrections,
 cancelling, and both library backends (the cloud one against in-memory
@@ -131,8 +131,8 @@ in Safari's engine, not yet in Firefox.
 
 ### Checking the engine on real songs
 
-The tests draw their own videos. Real ones have more to them (printed note names, filmed keyboards, all sorts of
-effects), so check a change to the engine on them too:
+The tests draw their own videos. Real ones have more to them (filmed keyboards, all sorts of effects), so check a
+change to the engine on them too:
 
 ```bash
 python tools/benchmark.py --save     # before the change: remember the numbers
@@ -219,6 +219,10 @@ block needs to fall from one to the other. Smoke swells and fades, and a title
 lights both lines at once. So the light is followed column by column from the
 step it arrives with to the step it leaves with, and only what lies between
 counts, less the smoke that was there before.
+
+Some videos print the notes' names on the blocks, and some draw mere outlines.
+A block's two sides are enough: light along both sides of a lane, with none
+beyond one of them, can only be that key's block, whatever is dark inside it.
 
 What stays uncertain is not decided in secret. A note read on thin evidence is
 marked, and a block that shows on one line only becomes a question: "Is this a
@@ -413,8 +417,9 @@ tools/make_icons.py     Draws the app's icons
 - The fingering suits an average hand that plays legato. It is a proposal, not the
   only way.
 - Smoke that is nearly opaque hides notes, and so does a very strong glow
-  around the blocks. The app asks about the places it isn't sure of. Blocks
-  that are only an outline aren't read at all.
+  around the blocks. The app asks about the places it isn't sure of. If names
+  are printed on the blocks, one of two neighbouring keys struck together may
+  be missed.
 - Videos compressed to mush (far below YouTube's 360p) lose notes. 720p is
   the sweet spot; more than that only costs time.
 - At most 30 minutes are read at once; of a longer video, choose a part. In the
