@@ -145,7 +145,7 @@ test("the alignment can be used by finger and by ear, and reading a video says h
   const busy = "Your library can't be reached just now. Trying again.";
   await tell("render", 1, "Done");
   await tell("save", 0, "");
-  await tell("save", 0, busy);
+  for (let i = 0; i < 3; i++) await tell("save", 0, busy);
   await until("#steps", busy);
   assert.deepEqual(await page.eval(() => [...document.querySelectorAll("#steps-said p")].slice(-2).map((p) => p.textContent)), ["Save to your songs", busy]);
   // The server begins again: after a restart, or because the notes fall faster than it thought.

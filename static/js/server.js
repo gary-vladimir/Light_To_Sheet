@@ -18,7 +18,7 @@
 const SLOW = 1500;                       // an answer that takes longer than this comes from a sleeper
 const LOST = 45000;                      // and after this long something else must be wrong
 const NAP = 10 * 60 * 1000;              // Google puts an idle server to sleep after about 15 minutes
-const THOROUGH = 15000;                  // after this long our server doesn't say "not now" lightly
+const THOROUGH = 5000;                   // if our server needs this long to say "not now", it has tried again itself
 
 /** Was this answered by a platform in front of our server? Their errors are web pages, ours are JSON. */
 export const notOurs = (response) => (response.status === 429 || response.status >= 500)
@@ -110,7 +110,7 @@ export class Server {
    * answers, for as long as it isn't there. One that is known to be awake gets
    * three chances, and the last answer, or failure, is passed on. A 503 doesn't
    * count as an answer, whoever says it: something isn't there at the moment.
-   * (If our server has waited for that itself, it isn't sent to look again.)
+   * (If our server has tried for a while itself, it isn't sent to look again.)
    */
   patiently(send, signal) {
     return this._hold(async () => {

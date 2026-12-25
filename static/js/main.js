@@ -207,8 +207,9 @@ function startSteps(doing, what, length = 0) {
   setScene("working");
 }
 
-/** Tell those who listen to the page instead of looking at it. */
+/** Tell those who listen to the page instead of looking at it; the same thing only once. */
 function say(words) {
+  if ($("steps-said").lastElementChild?.textContent === words) return;
   $("steps-said").append(Object.assign(document.createElement("p"), { textContent: words }));
 }
 
