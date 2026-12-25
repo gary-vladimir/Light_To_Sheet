@@ -412,6 +412,20 @@ describe("keeping time", () => {
     assert.equal(steps.results.size, 3, "to listen only is fine as well");
   });
 
+  test("whoever comes too late every time has played all the same", () => {
+    for (const every of [0.5, 2]) {
+      const steps = new Steps(momentsOf(melody([C, D, E, F, G, A], every), "R"), { wait: false }), it = play(steps).run(1.35);
+      for (const midi of [C, D, E, F, G]) {
+        assert.equal(it.press(midi).note, null);
+        it.run(every);
+      }
+      it.press(A);
+      steps.stop();
+      const missed = [1, 2, 3, 4, 5].map((i) => steps.results.get(1000 + i * every * 1000)?.missed);
+      assert.deepEqual(missed, [1, 1, 1, 1, 1], `a note every ${every} seconds`);
+    }
+  });
+
   test("what is hit right before stopping counts", () => {
     const steps = quick(), it = play(steps).run(1);
     it.press(C);
