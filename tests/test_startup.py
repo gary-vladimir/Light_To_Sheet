@@ -116,7 +116,7 @@ def test_the_page_needs_little(fresh, env):
     packages = {name.split(".")[0] for name in modules} - set(sys.stdlib_module_names)
     assert packages <= {"app", "src", "flask", "werkzeug", "jinja2", "markupsafe", "itsdangerous", "blinker", "click"}
     assert {name for name in modules if name.startswith("src.")} == {
-        "src.errors", "src.later", "src.page", "src.storage", "src.work"}
+        "src.errors", "src.later", "src.page", "src.patience", "src.storage", "src.work"}
 
 
 @pytest.mark.parametrize("path, begins", [
