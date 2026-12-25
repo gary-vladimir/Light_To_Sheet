@@ -840,6 +840,9 @@ def _split_at_seams(
                              borderType=cv2.BORDER_REPLICATE)
     line = ((block <= 0.85 * whole) | (whole < 0.5 * level)).all(axis=1) & (whole.max(axis=1) >= 0.5 * level)
     seam |= line
+    if hollow:                                  # where two outlines meet, only their sides stop, however thin the gap is
+        edges = [light[:, cols].mean(axis=1) for cols in (lane.left, lane.right)]
+        seam |= np.all([edge <= 0.6 * np.median(edge) for edge in edges], axis=0)
     seam[:2] = False
     seam[-2:] = False
     if not seam.any():

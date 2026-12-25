@@ -9,7 +9,8 @@ from src.pipeline import TranscriptionError, decode_video
 from tests.synth import score
 
 
-@pytest.mark.parametrize("name", ["synthesia", "one_colour", "small_keyboard", "names", "outlines", "neighbours"])
+@pytest.mark.parametrize("name", ["synthesia", "one_colour", "small_keyboard", "names", "outlines",
+                                  "close_outlines", "neighbours"])
 def test_every_note_is_found_and_nothing_is_invented(decoded, name):
     result, truth = decoded[name]
     s = score(truth, result.notes)

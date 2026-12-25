@@ -43,6 +43,9 @@ VIDEOS = {
     # Blocks with nothing inside.
     "outlines": (Style(low=36, high=96, width=1280, height=720, background=(12, 12, 14), guide_lines=False, outline=0.14),
                  quick_song),
+    # The same with narrow keys, and hardly anything between two notes of the same key.
+    "close_outlines": (Style(width=1280, height=720, background=(12, 12, 14), guide_lines=False, outline=0.14, seam_px=1.0),
+                       lambda: demo_song(seconds=6, low=36, high=84)),
     # Every pair of neighbouring keys, with black-key blocks as wide as white ones.
     "neighbours": (
         Style(width=1280, height=720, black_block=0.95, black_shade=0.75),
