@@ -271,6 +271,7 @@ test("bars that are repeated are marked, with the lines they are on, and only as
     player.seek(player.start);
   }, transport);
   await page.key("Home");
+  await page.waitFor(() => ![...document.querySelectorAll(".stand-leaf")].some((leaf) => leaf.style.zIndex === "2"));    // that turn is over
   const last = await page.eval(() => {
     const sheet = [...document.querySelectorAll(".stand-leaf")].find((leaf) => leaf.style.zIndex === "1"), lines = sheet.querySelectorAll(".stand-face > svg");
     return Math.min(...[...lines[lines.length - 1].querySelectorAll(":scope > .vf-text")].map((el) => +el.textContent.trim()).filter(Boolean));
