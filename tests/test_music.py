@@ -14,7 +14,7 @@ from src.musicxml import score_to_musicxml
 from src.pipeline import Settings, interpret
 from src.rhythm import analyse_meter
 from src.score import build_score
-from tests.synth import as_notes, demo_song, six_eight, waltz
+from tests.synth import TruthNote, as_notes, demo_song, six_eight, waltz
 
 
 @pytest.mark.parametrize("bpm", [90, 100, 120, 140])
@@ -53,6 +53,17 @@ def test_tempo_and_metre_can_be_set_by_hand():
     assert meter.time_signature == (3, 4)
 
 
+@pytest.mark.parametrize("beats", [1, 2, 4, 7])
+@pytest.mark.parametrize("signature", ["4/4", "3/4", "2/4", "6/8", "9/8", "12/8"])
+def test_what_is_set_by_hand_counts_for_the_shortest_song_too(beats, signature):
+    """There is nothing to judge in less than three bars, but that is no reason to ignore what a person chose."""
+    notes = as_notes([TruthNote(60 + k, k * 0.6, k * 0.6 + 0.5, "R") for k in range(beats)], jitter=0.0)
+    for bpm in (None, 50, 100, 77, 200):
+        meter = interpret(notes, Settings.from_dict({"time_signature": signature, "bpm": bpm})).meter
+        assert "/".join(map(str, meter.time_signature)) == signature
+        assert bpm is None or meter.bpm == pytest.approx(bpm, rel=0.09)
+
+
 def test_key_detection():
     assert detect_key(as_notes(demo_song(seconds=30))).fifths == 0          # C major / A minor
     up_a_fifth = as_notes(demo_song(seconds=30))
@@ -63,6 +74,14 @@ def test_key_detection():
     # naturals say otherwise.
     from tools.make_sample import song
     assert detect_key(as_notes(song())).fifths == 2
+
+
+def test_a_chromatic_scale_is_in_no_key():
+    for octaves, jitter in ((1, 0.0), (2, 0.0), (1, 0.008), (3, 0.008)):
+        keys = [TruthNote(36 + k, k * 0.5, k * 0.5 + 0.45, "R") for k in range(12 * octaves)]
+        scale = as_notes(keys, jitter=jitter)
+        assert detect_key(scale) == Key(0, False, 0.0) == detect_key([])
+        assert detect_key(scale, fifths=3) == Key(3, False, 0.0)
 
 
 def test_spelling_follows_the_key():

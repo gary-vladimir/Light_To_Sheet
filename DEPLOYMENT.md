@@ -603,6 +603,10 @@ curl https://video2notes.app/api/ready
 # → {"ready":true}
 ```
 
+If it names something at once, the app may only still be loading, with two
+visitors waiting for that already: more than two never do, so that the page
+always gets through. Ask again a few seconds later.
+
 And this shows how long the last starts took, step by step:
 
 ```bash

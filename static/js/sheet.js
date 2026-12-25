@@ -87,6 +87,21 @@ export class SheetView {
     await this._update();
   }
 
+  /** Another song is opened: nothing of the last one stays, and its own score is on the way. */
+  expect() {
+    this.clear();
+    this._status("Engraving…");
+  }
+
+  /** It couldn't be fetched: say so where it would be, and offer to try again. */
+  missing(again) {
+    this.clear();
+    this._status("The score couldn't be loaded. ", true);
+    const button = Object.assign(document.createElement("button"), { type: "button", className: "link-btn", textContent: "Try again" });
+    button.addEventListener("click", () => { this.expect(); again(); });
+    this.els.status.append(button);
+  }
+
   clear() {
     this.xml = "";
     this.heads = new Map();
@@ -149,7 +164,7 @@ export class SheetView {
         await new Promise((r) => setTimeout(r, 30));             // let the message be seen before the page stands still
         if (!this._wanted) this._engrave();                      // or else something has changed meanwhile
       }
-      this._status("");
+      if (this.xml || this.alone) this._status("");              // or else it is expected, or missing, and says so
     } catch (err) {
       console.error(err);
       this._clearPaper();

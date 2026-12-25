@@ -35,18 +35,55 @@ export function copyOf(edits) {
   };
 }
 
-// The same corrections always give the same text, in whatever order they were made.
-function written(edits) {
-  const e = copyOf(edits), number = (a, b) => a - b, first = (a, b) => a[0] - b[0];
-  return JSON.stringify([
-    e.deleted.map(Number).sort(number),
-    Object.entries(e.hands).map(([id, hand]) => [Number(id), hand]).sort(first),
-    Object.entries(e.changed).map(([id, c]) => [Number(id), ...SHAPE.map((key) => c[key] ?? null)]).sort(first),
-    e.added.map((n) => [n.id, ...SHAPE.map((key) => n[key]), n.hand]).sort(first),
-    e.dismissed.map(Number).sort(number), e.kept.map(Number).sort(number),
-  ]);
+const SAYS = ["gone", "kept", "hand", ...SHAPE];
+
+/**
+ * A set taken apart into what it says about each note, by its id, and about each
+ * doubt ("doubt 3"). Those are texts, the same for the same corrections in
+ * whatever order they were made. putTogether makes a set of them again.
+ */
+export function takenApart(edits) {
+  const e = copyOf(edits), notes = new Map(), out = new Map();
+  const say = (id, what) => notes.set(Number(id), { ...notes.get(Number(id)), ...what });
+  for (const id of e.kept) say(id, { kept: true });
+  for (const [id, hand] of Object.entries(e.hands)) say(id, { hand });
+  for (const [id, change] of Object.entries(e.changed)) say(id, change);
+  for (const note of e.added) say(note.id, note);
+  for (const id of e.deleted) notes.set(Number(id), { gone: true });     // whatever else was said about it is gone with it
+  for (const [id, what] of notes) {
+    const says = SAYS.filter((key) => what[key] != null).map((key) => [key, what[key]]);
+    if (says.length) out.set(id, JSON.stringify(says));
+  }
+  for (const i of e.dismissed) out.set(`doubt ${i}`, "none");
+  return out;
 }
-export const sameEdits = (a, b) => written(a) === written(b);
+
+export function putTogether(said) {
+  const out = copyOf(null);
+  for (const [about, text] of said) {
+    if (typeof about === "string") {
+      out.dismissed.push(Number(about.slice(6)));
+      continue;
+    }
+    const { gone, kept, hand, ...shape } = Object.fromEntries(JSON.parse(text));
+    if (about >= FIRST_ADDED) out.added.push({ id: about, ...shape, hand });
+    if (gone) out.deleted.push(about);
+    if (kept) out.kept.push(about);
+    if (hand && about < FIRST_ADDED) out.hands[about] = hand;
+    if (Object.keys(shape).length && about < FIRST_ADDED) out.changed[about] = shape;
+  }
+  return out;
+}
+
+/** What two sets don't agree about: ids of notes, and doubts. */
+function unlike(a, b) {
+  const [x, y] = [takenApart(a), takenApart(b)];
+  return [...new Set([...x.keys(), ...y.keys()])].filter((about) => x.get(about) !== y.get(about));
+}
+export const sameEdits = (a, b) => !unlike(a, b).length;
+
+/** The ids of the notes in which two sets differ (doubts and confirmations aside). */
+export const difference = (a, b) => unlike({ ...a, dismissed: [], kept: [] }, { ...b, dismissed: [], kept: [] });
 
 /** How many notes and doubts somebody has decided about. */
 export function countEdits(edits) {
@@ -228,28 +265,13 @@ export const asRead = (edits, id) => asIn(edits, null, id);
 /** Whether a note is still where and what the engine read. */
 export const isAsRead = (edits, id) => id < FIRST_ADDED && !(edits.changed && edits.changed[id]);
 
-/** Put in a note ({ midi as shown, start, end, hand }). Returns [the new set, the note's id]. */
+/** Put in a note ({ midi as shown, start, end, hand }), with the first number from free on that isn't taken. Returns [the new set, its id]. */
 export function add(doc, edits, { midi, start, end, hand }, free = FIRST_ADDED) {
   const next = copyOf(edits);
-  const id = Math.max(free, ...next.added.map((n) => n.id + 1));
+  let id = free;
+  while (next.added.some((n) => n.id === id)) id++;
   next.added.push({ id, midi: midi - transposeOf(doc), start: seconds(start), end: seconds(end), hand });
   return [next, id];
-}
-
-/** The ids of the notes in which two sets differ (doubts and confirmations aside). */
-export function difference(a, b) {
-  const [x, y] = [copyOf(a), copyOf(b)], ids = new Set();
-  // What a set says about one note, whatever part of it says so.
-  const says = (e, id) => written({
-    deleted: e.deleted.filter((other) => Number(other) === id), hands: { [id]: e.hands[id] || "" },
-    changed: { [id]: e.changed[id] || {} }, added: e.added.filter((n) => n.id === id),
-  });
-  for (const e of [x, y]) {
-    for (const id of [...e.deleted, ...Object.keys(e.hands), ...Object.keys(e.changed), ...e.added.map((n) => n.id)]) {
-      if (says(x, Number(id)) !== says(y, Number(id))) ids.add(Number(id));
-    }
-  }
-  return [...ids];
 }
 
 // ---- doubts -------------------------------------------------------------------
@@ -319,4 +341,13 @@ export class History {
   }
 
   copy() { return new History([...this.past], [...this.future]); }
+
+  /** The same steps after fit has made something else of every set, and now is in force. A step that comes to nothing is none. */
+  fitted(fit, now) {
+    const walk = (sets) => sets.reduceRight((walked, set) => {
+      const next = fit(set);
+      return sameEdits(next, walked[0] || now) ? walked : [next, ...walked];
+    }, []);
+    return new History(walk(this.past), walk(this.future));
+  }
 }

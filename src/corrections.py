@@ -26,6 +26,7 @@ from .pitch import PIANO_HIGH, PIANO_LOW
 FIRST_ADDED = 1_000_000         # ids from here up belong to notes written in by hand
 SHORTEST, LONGEST = 0.03, 60.0  # seconds a note set by hand may last
 OVERTIME = 10.0                 # seconds the last chord may be held after the video has ended
+FINGERS = 10                    # notes may be added, or made longer, as if so many fingers never rested
 
 
 @dataclass
@@ -80,11 +81,20 @@ class Edits:
             if n.id in added:
                 raise ValueError("Two added notes have the same number.")
             added[n.id] = n
+        # What was said about a note that is gone is gone with it.
+        hands = {i: hand for i, hand in hands.items() if i not in deleted}
+        changed = {i: change for i, change in changed.items() if change and i not in deleted}
+        # A long note is written into every bar it lasts for, tied to the next. A few thousand
+        # of them would fill the memory of the server.
+        longer = [change.get("end", detected[i]["end"]) - change.get("start", detected[i]["start"])
+                  - (detected[i]["end"] - detected[i]["start"]) for i, change in changed.items()]
+        if sum(n.duration for n in added.values()) + sum(max(t, 0.0) for t in longer) > FINGERS * check.latest:
+            raise ValueError("The notes that were added or made longer last too long altogether. "
+                             "Make some of them shorter.")
         return cls(
             deleted=deleted,
-            # What was said about a note that is gone is gone with it.
-            hands={i: hand for i, hand in hands.items() if i not in deleted},
-            changed={i: change for i, change in changed.items() if change and i not in deleted},
+            hands=hands,
+            changed=changed,
             added=[added[i] for i in sorted(added)],
             dismissed=frozenset(check.index(v, maybe) for v in lists["dismissed"]),
             kept=frozenset(check.index(v, detected) for v in lists["kept"]) - deleted,
@@ -102,12 +112,12 @@ class Edits:
             "kept": sorted(self.kept),
         }
 
-    def moments(self, detected: list[Note]) -> tuple[np.ndarray, np.ndarray]:
-        """When each note begins, before and after it was put right, and whether it was."""
+    def moments(self, before: list[Note], after: list[Note]) -> tuple[np.ndarray, np.ndarray]:
+        """When each note begins, ``before`` and ``after`` it was put right, and whether it was."""
         touched = {*self.deleted, *self.changed, *self.hands}
-        starts = [n.start for n in detected]
-        new = [n.start for n in self.added] + [change["start"] for change in self.changed.values() if "start" in change]
-        return np.array(starts + new), np.array([i in touched for i in range(len(starts))] + [True] * len(new))
+        new = [n.start for n in after if n.id >= FIRST_ADDED or "start" in self.changed.get(n.id, ())]
+        return (np.array([n.start for n in before] + new),
+                np.array([n.id in touched for n in before] + [True] * len(new)))
 
     def correct(self, detected: list[Note]) -> list[Note]:
         """The detected notes, numbered: without those that were removed, and the others put right.
