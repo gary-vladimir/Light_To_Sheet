@@ -28,6 +28,7 @@ from functools import lru_cache
 from urllib.parse import quote
 
 from flask import Flask, Request, Response, abort, jsonify, request, send_from_directory
+from werkzeug.exceptions import ClientDisconnected
 from werkzeug.security import safe_join
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
@@ -35,6 +36,7 @@ from src.errors import (AuthError, DownloadFailedError, LibraryUnavailable, NotP
                         VideoError)
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
+from src.patience import Patience
 from src.work import Work, Works
 
 # The slow parts. Naming them here loads nothing: each is imported when it is
@@ -52,6 +54,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 log = logging.getLogger("light_to_sheet")
 
 app = Flask(__name__, static_folder=None)        # "Pages" below serves the files
+app.wsgi_app = Patience(app.wsgi_app)
 
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
@@ -153,7 +156,7 @@ class _Line:
 _lines: dict[tuple[str, str], _Line] = {}       # by song, for as long as anybody is there
 _joining = threading.Lock()
 PATIENCE_SECONDS = 20
-LONGEST_LINE = 3                # one at work and two waiting: there are eight threads for everybody
+LONGEST_LINE = 3                # one at work and two waiting: each of them keeps a thread
 
 
 def in_turn(handler):
@@ -215,6 +218,13 @@ def _compress(response):
 @app.errorhandler(413)
 def _too_large(_):
     return jsonify({"error_type": "validation", "error": "That request is too large."}), 413
+
+
+@app.errorhandler(ClientDisconnected)
+def _broken_off(_):
+    # Its own number, 400, blames what was asked for, and the page would take a correction back
+    # because of it. But only the connection was bad: if this gets through, it asks again.
+    return jsonify({"error_type": "network", "error": "The connection was interrupted. Please try again."}), 503
 
 
 @app.errorhandler(500)
@@ -510,10 +520,15 @@ def _looks_like_video(path: str) -> bool:
 @app.route("/api/uploads/<upload_id>", methods=["DELETE"])
 @api
 def api_upload_delete(user, upload_id: str):
-    """Forget a video that will not be transcribed after all, and stop what is being done with it."""
+    """Forget a video that will not be transcribed after all, and stop what is being done with it.
+
+    If its song was finished a moment before, that is in the library, and the answer names it.
+    """
     upload_id = valid_id(upload_id)
+    song = works.stop(upload_id, user["uid"])
+    if song:
+        return jsonify({"ok": False, "job_id": song})
     _read_upload_meta(upload_id, user["uid"])
-    works.stop(upload_id)
     with _uploads_lock:                             # some of it may be coming in at this moment
         shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
     return jsonify({"ok": True})
@@ -530,7 +545,8 @@ def api_upload_delete(user, upload_id: str):
 #     {"work_id": …, "upload_id": …, "after": 12}    go on listening
 #
 # The work has gone on in the meantime (src/work.py), and nothing is done twice.
-# Should the server have been started anew, it simply begins again.
+# Should the server have been started anew, it simply begins again. A page that had to
+# make room for others says so when it asks again ("crowded": true), and leaves them theirs.
 
 def _work_asked_for(uid: str, form) -> tuple[str, Response | None]:
     """The id of the work, and what there is still to hear of it if it is known already."""
@@ -540,7 +556,7 @@ def _work_asked_for(uid: str, form) -> tuple[str, Response | None]:
         after = max(0, int(form.get("after") or 0))
     except (TypeError, ValueError):
         raise ValueError("Invalid number of events")
-    return work_id, _stream(work.listen(after)) if work else None
+    return work_id, _stream(work.listen(after, crowded=bool(form.get("crowded")))) if work else None
 
 
 def _too_soon(uid: str, what: str):
@@ -584,7 +600,8 @@ def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = No
 
     ``started`` comes first, with the fields of ``first``, and ``done`` or one
     ``error`` last. ``video`` is the upload that it works on: the work stops at its
-    next step when that is deleted.
+    next step when that is deleted. ``cleanup`` removes what this request has
+    prepared, when the work is over or somebody else has begun it already.
     """
     name = f"Work {work_id[:8]}"
 
@@ -605,7 +622,7 @@ def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = No
         finally:
             cleanup()
 
-    return _stream(works.start(work_id, uid, run, video).listen())
+    return _stream(works.start(work_id, uid, run, video, otherwise=cleanup).listen())
 
 
 def _stream(lines) -> Response:
@@ -638,7 +655,9 @@ def _save(work: Work, on_progress, uid: str, job_id: str, meta: dict, files: dic
                 time.sleep(1)
                 work.check()
             try:
-                return storage.get_store().save(uid, job_id, meta, files)
+                job = storage.get_store().save(uid, job_id, meta, files)
+                work.finish()                       # unless it was called off while it was being saved
+                return job
             except LibraryUnavailable:
                 message = "Your library can't be reached just now. Trying again."
         raise TranscriptionError("The song is finished, but it couldn't be saved, because your library can't be reached. "
@@ -866,8 +885,8 @@ def api_process(user):
         upload_id = valid_id(upload_id)
         uploaded_path, meta = _uploaded_video(upload_id, uid)
     _clean_work_dir()
-    folder = os.path.join(WORK_DIR, f"job-{job_id}")
-    os.makedirs(folder, exist_ok=True)
+    folder = os.path.join(WORK_DIR, f"job-{uuid.uuid4()}")          # of this request: the same one may come twice
+    os.makedirs(folder)
 
     # Everything that touches the request object happens here, before the
     # worker thread starts.

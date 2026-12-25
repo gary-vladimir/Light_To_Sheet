@@ -328,11 +328,17 @@ function giveUp(err) {
 /** Back to the start. What is being done with the video is called off, here and on the server. */
 function leaveVideo() {
   state.abort?.abort();
-  if (state.upload) api.dropUpload(state.upload);
+  if (state.upload) api.dropUpload(state.upload).then((song) => { if (song) tooLate(); });
   state.upload = null;
   rememberWork(null);
   align.close();
   setScene("idle");
+}
+
+/** What was called off had been finished a moment before. */
+function tooLate() {
+  library.refresh();
+  if (scene() === "idle") showMessage("The song was finished already.", "You'll find it in your songs.");
 }
 
 $("cancel").addEventListener("click", leaveVideo);

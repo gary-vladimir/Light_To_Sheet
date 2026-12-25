@@ -108,6 +108,19 @@ test("asked too soon, it waits by itself, and can be called off", async () => {
   assert.equal(asked.length, 1);
 });
 
+test("a page that had to make room for others asks now and then, and leaves them theirs", async () => {
+  const crowded = { event: "ping", crowded: true };
+  script = [{ says: [STARTED, step(0.1), crowded], then: "ends" }, ...Array(12).fill({ says: [crowded], then: "ends" }),
+    { says: [step(0.2), PING], then: "breaks" }, { says: [DONE] }];
+  const work = begin();
+  await pass(9000);
+  assert.equal(asked.length, 1);
+  await pass(125000);
+  assert.deepEqual([work.heard, work.error], [["started", 0.1, 0.2, "done"], null]);
+  assert.deepEqual(asked.slice(1, 14), Array(13).fill({ ...order, after: 2, crowded: true }));
+  assert.deepEqual(asked[14], { ...order, after: 3 }, "there was room for it at last");
+});
+
 test("what the server says about the video isn't asked again", async () => {
   script = [{ says: [STARTED, { event: "error", error_type: "no_notes", error: "No notes were found." }] }];
   const work = begin();
