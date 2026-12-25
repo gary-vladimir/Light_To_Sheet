@@ -33,7 +33,7 @@ In the web app the result opens in a studio: the piano roll and the score, side
 by side or one of them alone (<kbd>V</kbd>), with one playhead through both and a
 built-in piano. On a phone, one of them fills the screen.
 
-- **Practise.** Connect a MIDI keyboard or tap the keys on the screen, choose a
+- **Practise.** Connect a digital piano or tap the keys on the screen, choose a
   hand, and the song waits at every chord until you have found it. Afterwards it
   says which bars held you up and repeats them more slowly. Or play along: slow
   it down, mute a hand, loop a few bars, switch on a metronome that ticks on the
