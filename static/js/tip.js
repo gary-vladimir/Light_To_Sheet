@@ -19,7 +19,8 @@ export function showTip(note, clientX, clientY, { hint = "", gap = 12, beside = 
   $("note-tip-name").textContent = spelled ? spelled[1] : note.name;
   const octave = spelled ? `octave ${spelled[2]}` : "";
   const where = note.removed ? "removed" : `${note.hand === "L" ? "left" : "right"} hand`;
-  $("note-tip-more").textContent = [octave, where].filter(Boolean).join(", ");
+  const finger = note.finger ? `finger ${note.finger}` : "";
+  $("note-tip-more").textContent = [octave, where, finger].filter(Boolean).join(", ");
   $("note-tip-hint").textContent = hint;
   $("note-tip-hint").hidden = !hint;
   tip.hidden = false;
