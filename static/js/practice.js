@@ -19,7 +19,7 @@ import { barsOf, describeBar, momentsOf, nameBars, pack, recapOf, Steps, summary
 import { drawBars, drawKeysToPress, drawNext } from "./practice-view.js";
 import { howToBegin, howToGoOn, howToStart, listOf } from "./practice-words.js";
 import { currentDoc, on, overview, player, roll, sheet, state } from "./studio.js";
-import { endLoop, loopBars, setSpeed } from "./transport.js";
+import { endLoop, loopBars, loopedBars, loopedPassage, setSpeed } from "./transport.js";
 
 const opener = $("practice-open"), bar = $("practice-bar"), says = $("practice-say");
 const touch = window.matchMedia("(pointer: coarse)");
@@ -41,8 +41,9 @@ let bars = [], newBars = [];           // the same, bar by bar
 let ready = false;                     // stopped, and playing the next notes starts the song
 let waited = 0;                        // how long the song has been standing still, as of the last picture
 let summary = null, summed = false;    // what is said about a go (at first the last one), and whether this one has been summed up
-let intro = "";                        // what to say before the song starts
-let detour = null;                     // the passage repeated from here, and the speed to go back to afterwards
+let intro = null;                      // says what to do before the song starts
+let passage = null;                    // the one that is repeated, as it was chosen
+let detour = null;                     // while that was chosen in here: the speed to go back to afterwards
 let timer = 0;
 let lively = 0, alarm = 0;             // when something happened last, and a timer for when nothing does
 let stuck = false;                     // the song waits, and nothing comes
@@ -128,8 +129,9 @@ on("open", close);
 on("leave", close);
 on("song", (doc) => {
   opener.hidden = !doc.notes.length;
-  if (steps) follow();                 // a correction: go on with the notes as they are now
-  if (detour) detour.doc = doc;
+  if (!steps) return;
+  follow();                            // go on with the notes and the bars as they are now
+  if (summary) { summary = summed ? review() : recap(); refresh(); }
 });
 on("engraved", () => { marked = null; state.dirty = true; });
 
@@ -145,12 +147,11 @@ function choose(newPart, newWait) {
   $("practice-wait").setAttribute("aria-pressed", String(wait));
   known = unpack(stored()[chosen()]);
   today = new Map();
-  intro = "";
+  intro = null;
   follow();
   startGo();
   ready = !player.playing;
-  summary = ready ? recapOf(barsOf(moments, known), { wait }) : null;
-  if (summary && !wait) summary.text = `The song won't wait. ${summary.text}`;
+  summary = ready ? recap() : null;
   refresh();
 }
 for (const button of bar.querySelectorAll("[data-part]")) {
@@ -172,6 +173,7 @@ function follow() {
   steps = new Steps(moments, {
     wait, rest: doc.notes.filter((note) => !part.includes(note.hand)), results: steps ? steps.results : new Map(), noted,
   });
+  passage = loopedPassage();
   steps.setLoop(player.loop, player.time);
   steps.seek(player.time);
   player.mine = { L: part.includes("L"), R: part.includes("R") };
@@ -244,7 +246,7 @@ player.addEventListener("state", () => {
     startGoIfRepeated();
     ready = false;
     summary = null;
-    intro = "";
+    intro = null;
   } else {
     steps.stop(waited);
     timer = setTimeout(sumUp, SETTLED);
@@ -269,12 +271,12 @@ player.addEventListener("ended", () => {
 });
 player.addEventListener("loop", () => {
   if (!steps) return;
-  const changed = String(player.loop) !== String(steps.loop);
   steps.setLoop(player.loop, player.time);
-  if (changed) startGo();
-  if (detour && String(player.loop) !== detour.loop) {
-    // With another tempo or metre the bars lie elsewhere. Otherwise somebody has other plans.
-    if (player.loop && detour.doc !== currentDoc()) detour.loop = String(player.loop); else detour = null;
+  // In another tempo or metre the bars lie a little elsewhere: that is no other passage.
+  if (loopedPassage() !== passage) {
+    passage = loopedPassage();
+    detour = null;
+    startGo();
   }
   refresh();
 });
@@ -296,8 +298,16 @@ on("frame", () => {
 // ============================================================
 // What was hard, and doing it again
 // ============================================================
+/** What is said about this go, and what about the last one before another is begun. */
+const review = () => summaryOf(barsOf(moments, steps.results, before), { wait, least: steps.size });
+function recap() {
+  const told = recapOf(barsOf(moments, known), { wait });
+  if (told && !wait) told.text = `The song won't wait. ${told.text}`;
+  return told;
+}
+
 function sumUp() {
-  summary = summaryOf(barsOf(moments, steps.results, before), { wait, least: steps.size });
+  summary = review();
   summed ||= Boolean(summary);
   save();
   refresh();
@@ -308,9 +318,11 @@ $("practice-act").addEventListener("click", () => {
   const { from, to } = summary, speed = detour ? detour.speed : player.rate;
   setSpeed(player.rate > 0.75 ? 0.75 : 0.5);
   loopBars(from + 1, to + 1);
-  detour = { loop: String(player.loop), doc: currentDoc(), speed };
-  const named = nameBars(from, to);
-  intro = `${named[0].toUpperCase()}${named.slice(1)} at ${player.rate === 0.75 ? "¾" : "half"} speed, over and over.`;
+  detour = { speed };
+  intro = () => {
+    const named = nameBars(...loopedBars());
+    return `${named[0].toUpperCase()}${named.slice(1)} at ${player.rate === 0.75 ? "¾" : "half"} speed, over and over.`;
+  };
   summary = null;
   player.seek(player.loop[0]);
 });
@@ -325,7 +337,7 @@ function backToWhole() {
 }
 $("practice-whole").addEventListener("click", () => {
   summary = null;
-  intro = `The whole song again. ${howToStart(keys, wait)} to go on from here.`;
+  intro = () => `The whole song again. ${howToStart(keys, wait)} to go on from here.`;
   backToWhole();
 });
 
@@ -462,5 +474,5 @@ function words() {
   }
   if (!ready) return "Press play to go on.";
   if (!intro) return [howToBegin(keys, wait), comesLater].filter(Boolean).join(" ");
-  return [intro, wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
+  return [intro(), wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
 }
