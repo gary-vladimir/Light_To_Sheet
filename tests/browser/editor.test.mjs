@@ -79,6 +79,16 @@ const emptySpot = (on = page) => on.eval(() => {
   return null;
 });
 
+/** The middle of a note in sight that can go a few keys up. */
+const noteSpot = (on = page) => on.eval(() => {
+  const { roll } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry();
+  for (const n of roll.notes) {
+    const y = (g.yOf(n.start) + g.yOf(n.end)) / 2, [left, width] = g.blockX(n.midi), x = left + width / 2;
+    if (y > 20 && y < g.laneH - 10 && n.midi < roll.high - 4 && roll.noteAt(x, y)?.id === n.id) return { x: box.left + x, y: box.top + y, id: n.id };
+  }
+  return null;
+});
+
 test("a click puts a note where one was missed, and the score gets it too", async () => {
   const at = await time();
   await page.key("n");
@@ -236,6 +246,61 @@ test("what the server refuses goes back, and it says why", async () => {
   assert.equal(await text("#said"), "That couldn't be saved, so it is back as it was. That note is too long.");
   assert.ok(await noteOf(id));
   await page.eval(() => { window.refusal = ""; });
+});
+
+test("the menu stays under the pointer while its note is changed", async () => {
+  const places = () => page.eval(() => [...document.querySelectorAll("#note-menu button")].map((button) => {
+    const { x, y } = button.getBoundingClientRect();
+    return `${button.id || button.dataset.step} ${Math.round(x)} ${Math.round(y)}`;
+  }));
+  for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024]]) {
+    await page.size({ width, height });
+    await page.click("#tab-both");
+    await page.sleep(300);
+    const note = await noteSpot(), { midi, start } = await noteOf(note.id);
+    await page.click(note);
+    assert.equal(await page.eval(() => document.querySelector("#note-as-read").disabled), true, "nothing to put back yet");
+    const stood = await places(), { x, y, w, h } = await page.box("[data-step='pitch:1']");
+    for (let i = 1; i <= 3; i++) {
+      await page.click({ x: x + w / 2, y: y + h / 2 });
+      await page.waitFor(() => window.video2notes.roll.goal === null);
+      const now = await noteOf(note.id);
+      // (Its end may differ for now: another note on that key ends it.)
+      assert.deepEqual([now.midi, now.start], [midi + i, start], `press ${i} at ${width}`);
+      assert.deepEqual(await places(), stood, `after press ${i} at ${width}`);
+    }
+    await page.click("#note-as-read");
+    assert.equal((await noteOf(note.id)).midi, midi);
+    assert.deepEqual(await places(), stood);
+    await page.click("#note-done");
+  }
+  await page.size({ width: 1280, height: 800 });
+});
+
+test("the arrows scroll the score while it has the focus", async () => {
+  const note = await noteSpot(), { midi } = await noteOf(note.id);
+  await page.click(note);
+  await page.key("Escape");
+  await page.eval(() => document.querySelector("#paper-wrap").focus());
+  await page.key("ArrowDown");
+  assert.equal((await noteOf(note.id)).midi, midi);
+  await page.eval(() => document.querySelector("#roll").focus());
+  await page.key("ArrowDown");
+  assert.equal((await noteOf(note.id)).midi, midi - 1);
+  await page.key("z", { meta: true });
+  await page.key("Escape");
+});
+
+test("asked by keyboard, the question has the focus, and one answer too many does nothing", async () => {
+  await page.eval(() => document.querySelector("#doubts-open").focus());
+  await page.key("Enter");
+  assert.equal(await page.eval(() => document.activeElement.id), "check-yes");
+  for (let i = 0; i < 4; i++) await page.key("n");
+  assert.equal(await shown("#check-card"), false);
+  assert.equal(await page.eval(() => document.querySelector("#add-notes").getAttribute("aria-pressed")), "false");
+  assert.equal(await page.eval(() => document.activeElement.id), "roll", "the focus isn't lost");
+  for (let i = 0; i < 3; i++) await page.key("z", { meta: true });
+  assert.equal(await text("#doubts-count"), "3 places to check");
 });
 
 test("on a phone a finger adds and stretches, and the menu lies below", async () => {

@@ -3,6 +3,7 @@
 // shape is in editor.js.
 
 import { $, clamp } from "./util.js";
+import { Card, beside } from "./card.js";
 import { correct, noteOf, now, onCorrected, tellOf } from "./corrections.js";
 import { FIRST_ADDED, asRead, isAsRead, limitsOf, nameOf, remove, reshape } from "./edits.js";
 import { shortcut } from "./keys.js";
@@ -10,12 +11,36 @@ import { gridOf, lengthName, placeName, stepLength, stepTime } from "./snap.js";
 import { on, player, roll } from "./studio.js";
 import { hideTip } from "./tip.js";
 
-const menu = $("note-menu");
 // Where there is little room the menu is a sheet at the bottom, clear of the notes.
 export const asSheet = window.matchMedia("(max-width: 640px), (max-height: 520px)");
+export const newCard = (el) => new Card(el, { docked: () => asSheet.matches, under: [$("transport")] });
+
+const menu = $("note-menu"), card = newCard(menu);
 
 /** Whether the roll is on the page just now. */
 export const inSight = () => roll.canvas.clientWidth > 0;
+
+const AWAY = 26, KEYS = 3;             // pixels from a note to its card, and keys on top of that: its pitch may be about to change
+/** The piano roll, for a card to lie over (see card.js). */
+export const rollPane = {
+  area: () => roll.canvas.getBoundingClientRect(),
+  boxOf(note) {
+    const g = roll.geometry(), [left, width] = g.blockX(note.midi), box = rollPane.area();
+    const ahead = ((roll.goal ?? g.time) - g.time) * g.pps, top = g.yOf(note.end) + ahead, bottom = g.yOf(note.start) + ahead;
+    if (bottom < 0 || top > g.laneH) return null;
+    return { left: box.left + left, right: box.left + left + width, top: box.top + Math.max(top, 0), bottom: box.top + Math.min(bottom, g.laneH) };
+  },
+  spotFor: (note, size) => beside(note, size, rollPane.area(), AWAY + KEYS * roll.canvas.clientWidth / roll.whites),
+  origin() {
+    const g = roll.geometry(), box = rollPane.area();
+    return { x: box.left + g.keyX(60)[0], y: box.top + g.yOf(0), scale: `${g.pps} ${roll.whites} ${g.w} ${g.h}` };
+  },
+  moving: () => roll.goal !== null,
+  cover(top) {
+    const over = rollPane.area().top + roll.geometry().laneH - top;
+    roll.covered = over > 20 ? over : 0;                 // a little of it doesn't matter
+  },
+};
 
 /** The note that is picked, or null. */
 export const picked = () => (roll.selected == null ? null : noteOf(roll.selected));
@@ -90,60 +115,39 @@ const takeOut = (note) => correct(remove(now.edits, note.id));
 const putBack = (note) => correct(asRead(now.edits, note.id));
 
 // ---- the menu ----------------------------------------------------------------
-export const menuOpen = () => !menu.hidden;
+export const menuOpen = () => card.open;
 
 export function openMenu() {
   if (!picked()) return;
-  menu.hidden = false;
   fill();
+  card.show(picked, rollPane);
   if (roll.covered) roll.reveal(picked());
 }
 
 export function closeMenu() {
-  if (menu.hidden) return;
+  if (!menuOpen()) return;
   const inside = menu.contains(document.activeElement);
-  menu.hidden = true;
-  roll.covered = 0;
+  card.hide();
   if (inside) $("roll").focus({ preventScroll: true });
 }
 
 /** Out of the way for a moment, while the note is being dragged. */
 export const veilMenu = (veiled) => menu.classList.toggle("veiled", veiled);
 
+/** What the menu says. What can't be done just now is greyed out, not left out: nothing in it changes places. */
 function fill() {
-  const note = picked();
-  if (!note) { closeMenu(); return; }
-  const { doc, edits } = now, grid = gridOf(doc.music), place = placeName(grid, doc.music.measure_times, note.start);
-  const other = note.hand === "L" ? "right" : "left", brief = asSheet.matches;
-  $("note-menu-title").textContent = `${note.name || nameOf(doc, note.midi)}, ${note.removed ? "removed" : note.hand === "L" ? "left hand" : "right hand"}`;
-  $("note-steps").hidden = Boolean(note.removed);
+  const note = picked(), { doc, edits } = now, grid = gridOf(doc.music), place = placeName(grid, doc.music.measure_times, note.start);
+  const other = note.hand === "L" ? "right" : "left", brief = asSheet.matches, out = Boolean(note.removed);
+  $("note-menu-title").textContent = `${note.name || nameOf(doc, note.midi)}, ${out ? "removed" : note.hand === "L" ? "left hand" : "right hand"}`;
   $("note-pitch").textContent = note.name || nameOf(doc, note.midi);
   $("note-start").textContent = place ? `bar ${place.bar}, beat ${place.beat}` : `${note.start.toFixed(2)} s`;
   $("note-length").textContent = lengthName(grid, note.start, note.end);
-  $("note-hand").hidden = Boolean(note.removed);
   $("note-hand").textContent = brief ? `To the ${other} hand` : `Move to the ${other} hand`;
-  $("note-as-read").hidden = Boolean(note.removed) || note.id >= FIRST_ADDED || isAsRead(edits, note.id);
-  $("note-as-read").textContent = brief ? "Put it back" : "Put it back as it was read";
-  $("note-remove").textContent = note.removed ? "Put this note back" : brief ? "Remove" : "Remove this note";
-  putBeside(menu, note);
-}
-
-/** Put a card beside a note, on the side with more room, so that the note itself stays free. */
-export function putBeside(card, note) {
-  const g = roll.geometry(), box = roll.canvas.getBoundingClientRect(), [left, width] = g.blockX(note.midi);
-  if (asSheet.matches) {
-    card.style.left = card.style.top = "";
-    const over = box.top + g.laneH - card.getBoundingClientRect().top;
-    roll.covered = over > 20 ? over : 0;                 // a little of it doesn't matter
-    return;
-  }
-  roll.covered = 0;
-  const w = card.offsetWidth, h = card.offsetHeight, gap = 26;
-  const right = left + width + gap, room = g.w - 8 - w;
-  const x = right <= room || g.w - left - width >= left ? right : left - gap - w;
-  const middle = (clamp(g.yOf(note.end), 0, g.laneH) + clamp(g.yOf(note.start), 0, g.laneH)) / 2;
-  card.style.left = `${box.left + clamp(x, 8, Math.max(8, room))}px`;
-  card.style.top = `${box.top + clamp(middle - h / 2, 8, Math.max(8, g.h - h - 8))}px`;
+  $("note-as-read").textContent = brief ? "As it was read" : "Back to how it was read";
+  $("note-as-read").hidden = note.id >= FIRST_ADDED;     // nobody has read that one
+  $("note-remove").textContent = out ? (brief ? "Put it back" : "Put this note back") : brief ? "Remove" : "Remove this note";
+  for (const button of menu.querySelectorAll("[data-step], #note-hand")) button.disabled = out;
+  $("note-as-read").disabled = out || isAsRead(edits, note.id);
 }
 
 menu.addEventListener("click", (e) => {
@@ -172,17 +176,22 @@ onCorrected((stepped) => {
   // Gone, or taken out and not to be seen.
   if (!note || (note.removed && !roll.xray)) { letGo(); return; }
   tell();
-  if (menuOpen()) fill();
+  if (!menuOpen()) return;
+  fill();
+  card.stay();
 });
-// The menu goes along with its note, until that is out of sight.
+// The menu goes along when the picture is moved, until its note is out of sight.
 on("frame", () => {
   if (!menuOpen()) return;
-  const note = picked(), g = roll.geometry();
-  if (!note || !inSight()) letGo();
-  else if (!asSheet.matches && (g.yOf(note.start) < 0 || g.yOf(note.end) > g.laneH)) closeMenu();
-  else putBeside(menu, note);
+  if (!inSight()) letGo();
+  else if (!asSheet.matches && !rollPane.boxOf(picked())) closeMenu();
+  else card.follow();
 });
-asSheet.addEventListener("change", () => { if (menuOpen()) fill(); });
+asSheet.addEventListener("change", () => {
+  if (!menuOpen()) return;
+  fill();
+  card.place();
+});
 document.addEventListener("pointerdown", (e) => {
   if (roll.selected != null && !menu.contains(e.target) && !$("roll-pane").contains(e.target)) letGo();
 });
@@ -192,6 +201,8 @@ player.addEventListener("state", () => { if (player.playing) closeMenu(); });
 
 // ---- the keys ------------------------------------------------------------------
 const editing = () => inSight() && Boolean(picked());
+// With the focus on the score these two scroll it.
+const upAndDown = () => editing() && !$("sheet-pane").contains(document.activeElement);
 
 /** Do something to the picked note; if it has scrolled away, the first press only brings it back. */
 const act = (what) => () => {
@@ -199,7 +210,7 @@ const act = (what) => () => {
   player.pause();
   if (!roll.reveal(note) && !note.removed) what(note);
 };
-const forPicked = (keys, label, what) => shortcut(keys, label, act(what), { when: editing });
+const forPicked = (keys, label, what, when = editing) => shortcut(keys, label, act(what), { when });
 
 /** Pick the next note, or the one before; without one, the first from here on. */
 function pickNext(direction) {
@@ -209,14 +220,14 @@ function pickNext(direction) {
     : all.findLastIndex((n) => n.start < player.time);
   if (!all[next]) return;
   player.pause();
-  pick(all[next], { menu: menuOpen() });
   roll.reveal(all[next]);
+  pick(all[next], { menu: menuOpen() });
   sound(all[next].midi);
 }
 shortcut(",", "Pick the note before or after", () => pickNext(-1), { when: inSight });
 shortcut(".", "Pick the note before or after", () => pickNext(1), { when: inSight });
-forPicked("ArrowUp", "Change the pitch of the picked note", (note) => steps.pitch(note, 1));
-forPicked("ArrowDown", "Change the pitch of the picked note", (note) => steps.pitch(note, -1));
+forPicked("ArrowUp", "Change the pitch of the picked note", (note) => steps.pitch(note, 1), upAndDown);
+forPicked("ArrowDown", "Change the pitch of the picked note", (note) => steps.pitch(note, -1), upAndDown);
 forPicked("Alt+ArrowLeft", "Move it to an earlier or later moment", (note) => steps.start(note, -1));
 forPicked("Alt+ArrowRight", "Move it to an earlier or later moment", (note) => steps.start(note, 1));
 forPicked("Shift+ArrowLeft", "Make it shorter or longer", (note) => steps.length(note, -1));

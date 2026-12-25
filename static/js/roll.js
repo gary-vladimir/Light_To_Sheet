@@ -58,6 +58,7 @@ export class RollView {
     this.keyColors = new Map();        // midi -> colour: keys to light up besides the sounding ones
     this.touched = new Map();          // the same, for keys that are being touched or written to
     this.held = false;                 // a finger or the mouse button is down on the roll
+    this.goal = null;                  // the moment it is gliding to just now (see glide)
     this.busyAt = -Infinity;           // when it was last touched or moved over (performance.now)
     this._bind();
     new ResizeObserver(() => this.resize()).observe(canvas);
@@ -176,14 +177,17 @@ export class RollView {
   /** Go to a moment in one quick movement, so that one sees which way it went. */
   glide(time) {
     cancelAnimationFrame(this._gliding);
+    this.goal = null;
     const { player } = this, far = this.window * 2;
     if (reducedMotion()) { player.seek(time); return; }
+    this.goal = player.within(time);
     player.seek(clamp(player.time, time - far, time + far));
     const from = player.time, began = performance.now();
     let last = from;
     const step = (now) => {
-      if (player.playing || player.time !== last) return;               // somebody went elsewhere meanwhile
-      const part = clamp((now - began) / 260, 0, 1);
+      const part = clamp((now - began) / 260, 0, 1), elsewhere = player.playing || player.time !== last;
+      if (elsewhere || part === 1) this.goal = null;
+      if (elsewhere) return;                                            // somebody went there meanwhile
       player.seek(from + (time - from) * (1 - (1 - part) ** 3));
       last = player.time;
       if (part < 1) this._gliding = requestAnimationFrame(step);

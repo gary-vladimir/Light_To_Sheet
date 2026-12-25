@@ -262,8 +262,11 @@ export function asIn(edits, other, id) {
 /** Undo whatever was done to a detected note: it is back as it was read. */
 export const asRead = (edits, id) => asIn(edits, null, id);
 
-/** Whether a note is still where and what the engine read. */
-export const isAsRead = (edits, id) => id < FIRST_ADDED && !(edits.changed && edits.changed[id]);
+/** Whether nothing was done to a detected note. */
+export function isAsRead(edits, id) {
+  const { deleted, hands, changed } = copyOf(edits);
+  return id < FIRST_ADDED && !changed[id] && !hands[id] && !deleted.some((n) => Number(n) === id);
+}
 
 /** Put in a note ({ midi as shown, start, end, hand }), with the first number from free on that isn't taken. Returns [the new set, its id]. */
 export function add(doc, edits, { midi, start, end, hand }, free = FIRST_ADDED) {
