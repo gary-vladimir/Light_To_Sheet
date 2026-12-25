@@ -63,7 +63,7 @@ built-in piano. On a phone, one of them fills the screen.
 - **Re-notate.** Tempo, time signature, key, bar-line position, octave and hand
   split can be changed. Where two readings of the bars fit almost equally well (a
   freely played piece), the other one is offered as a single click. The score,
-  the MIDI file and playback follow.
+  the MIDI file and playback follow, and a loop stays with its music.
 - **Print.** *Print or save PDF* lays the score out on pages, with the notes sized to
   fill them. What you changed a second ago is in it.
 
@@ -126,7 +126,8 @@ The page has tests of its own, which `pytest` runs too if Node and Chrome are
 there: the calculations in `tests/js/` (Node 22 or later), and the page itself,
 used in a real browser by mouse, finger and keyboard, in `tests/browser/`. They
 need no packages. GitHub Actions runs everything on every push
-(`.github/workflows/tests.yml`).
+(`.github/workflows/tests.yml`). The browser is Chrome. The page has also been tried
+in Safari's engine, not yet in Firefox.
 
 ### Checking the engine on real songs
 
@@ -352,6 +353,7 @@ src/
   video.py              FFmpeg: probe, grab frames
   survey.py             Background, scroll speed, scan line
   keyboard.py           Find the keyboard, name the keys
+  pitch.py              Names of notes, and how far a piano goes
   inspection.py         A first look, for checking the keyboard by hand
   roll.py               Stitch the video into a piano roll
   lanes.py              Line the lanes up with the blocks

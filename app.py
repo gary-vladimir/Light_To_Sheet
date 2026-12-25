@@ -436,8 +436,8 @@ def _uploaded_video(upload_id: str, uid: str) -> tuple[str, dict]:
 def _make_room(size: int, upload_id: str) -> None:
     """Make sure that there is room for a video. (Call it with ``_uploads_lock``, and announce the video at once.)
 
-    Those that were left behind go if need be, the longest forgotten ones first. Should
-    somebody come back to one of them after all, their page sends it once more.
+    Those that were left behind go if need be and if it helps, the longest forgotten ones first.
+    Should somebody come back to one of them after all, their page sends it once more.
     """
     there = []
     for name in os.listdir(WORK_DIR) if os.path.isdir(WORK_DIR) else ():
@@ -449,16 +449,17 @@ def _make_room(size: int, upload_id: str) -> None:
         except (OSError, ValueError, KeyError):
             continue                                # it is being deleted at this moment
     room = ROOM_FOR_VIDEOS_BYTES - sum(taken for _, _, taken in there)
-    for touched, name, taken in sorted(there):
-        if room >= size:
-            break
-        if time.time() - touched > LEFT_ALONE_SECONDS and not works.busy_with(name):
-            shutil.rmtree(_upload_dir(name), ignore_errors=True)
-            room += taken
-    if room < size:
+    left_behind = [(name, taken) for touched, name, taken in sorted(there)
+                   if time.time() - touched > LEFT_ALONE_SECONDS and not works.busy_with(name)]
+    if room + sum(taken for _, taken in left_behind) < size:
         shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)       # at once: another one may need just that
         raise TranscriptionError("Several large videos are being read at the moment. Please try again in a few minutes.",
                                  "busy")
+    for name, taken in left_behind:
+        if room >= size:
+            break
+        shutil.rmtree(_upload_dir(name), ignore_errors=True)
+        room += taken
 
 
 def _new_upload(meta: dict) -> str:
@@ -530,6 +531,7 @@ def api_upload_chunk(user, upload_id: str):
                 raise ValueError("More data was sent than announced.")
             with open(os.path.join(_upload_dir(upload_id), "video"), "ab") as f:
                 f.write(data)
+            _still_needed(upload_id)                # on a slow line a chunk may take minutes
         offset += len(data)
         if not data:
             return jsonify({"received": offset, "complete": offset == meta["size"]})
@@ -646,7 +648,7 @@ def _explain(name: str, e: Exception) -> dict:
             "detail": "Try a shorter section, or a different copy of the video."}
 
 
-def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = None, cleanup=lambda: None) -> Response:
+def _follow(work_id: str, uid: str, work_fn, first: dict, video: str, cleanup) -> Response:
     """Run ``work_fn(work, on_progress)`` in a thread; answer with its events as JSON lines.
 
     ``started`` comes first, with the fields of ``first``, and ``done`` or one
@@ -671,6 +673,7 @@ def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = No
             else:
                 work.say("error", **_explain(name, e))
         finally:
+            _still_needed(video)                # however long this took: people may want to try again
             cleanup()
 
     return _stream(works.start(work_id, uid, run, video, otherwise=cleanup).listen())

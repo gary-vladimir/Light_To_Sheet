@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import wraps
@@ -39,8 +40,8 @@ _NOISE_FLOOR = 36.0        # summed |BGR| difference below this is treated as ba
 
 _WORKERS = min(4, os.cpu_count() or 4)
 
-# The pictures from all over a video take 700 MB while it is looked at, so
-# videos that come at the same time are looked at one after the other.
+# Two decoders of a phone's 4K recording take 600 MB while a video is looked at,
+# so videos that come at the same time are looked at one after the other.
 _turn = threading.RLock()
 
 
@@ -132,11 +133,35 @@ def _burst_speed_curve(act: np.ndarray, max_shift: float, grid: np.ndarray) -> t
     return curve, energy
 
 
+class Burst:
+    """Some frames in a row, put away small until the still picture behind them is known.
+
+    All bursts of a video together would take 700 MB. Most of a picture is
+    the same as in the one before, so what changes takes a tenth of that.
+    """
+
+    def __init__(self, frames: np.ndarray, still: bool) -> None:
+        """Takes the frames over. If only the ``still`` picture is asked for, their ends are enough."""
+        self.ends = frames[[0, -1]]
+        self.frozen = _is_frozen(frames)
+        self._shape = frames.shape
+        self._changes = b""
+        if not still:
+            for i in range(len(frames) - 1, 0, -1):
+                frames[i] -= frames[i - 1]
+            self._changes = zlib.compress(frames, 1)
+
+    def frames(self) -> np.ndarray:
+        frames = np.frombuffer(bytearray(zlib.decompress(self._changes)), dtype=np.uint8).reshape(self._shape)
+        for before, frame in zip(frames, frames[1:]):
+            frame += before
+        return frames
+
+
 @dataclass
 class Samples:
     """Frames from all over the video, and the still picture behind them."""
-    bursts: list[np.ndarray]
-    frozen: list[bool]
+    bursts: list[Burst]
     plate: np.ndarray
     fps: float
     seek_run_up: float
@@ -151,8 +176,11 @@ def _in_turn(look: Callable) -> Callable:
 
 
 @_in_turn
-def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = None) -> Samples:
-    """Pull bursts of frames from across the video and derive the background."""
+def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = None, still: bool = False) -> Samples:
+    """Pull bursts of frames from across the video and derive the background.
+
+    Whoever asks for the ``still`` picture only can't ask the bursts for their frames.
+    """
     size = info.analysis_size()
     span = duration if duration is not None else max(info.duration - start, 0.0)
     if span <= 0.5:
@@ -166,16 +194,18 @@ def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = N
     count = BURST_COUNT if usable > 4.0 else max(3, int(usable) + 2)
     times = [start + usable * (i + 0.5) / count for i in range(count)]
 
-    def grab_all(run_up: float) -> list[np.ndarray]:
-        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-            found = list(pool.map(
-                lambda t: grab_burst(info.path, t, burst_frames, size, survey_fps, run_up, info.straighten), times))
-        return [b for b in found if len(b) >= 2]
+    def grab(time: float, run_up: float) -> Burst | None:
+        frames = grab_burst(info.path, time, burst_frames, size, survey_fps, run_up, info.straighten)
+        return Burst(frames, still) if len(frames) >= 2 else None
 
-    def build_plate(found: list[np.ndarray]) -> np.ndarray:
+    def grab_all(run_up: float) -> list[Burst]:
+        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+            return [burst for burst in pool.map(lambda time: grab(time, run_up), times) if burst]
+
+    def build_plate(found: list[Burst]) -> np.ndarray:
         # First and last frame of every burst (decorrelated in time), some rows at a time.
-        samples = [b[i] for b in found for i in (0, -1)]
-        rows = [np.median([frame[y:y + 32] for frame in samples], axis=0) for y in range(0, size[1], 32)]
+        rows = [np.median([frame[y:y + 32] for burst in found for frame in burst.ends], axis=0)
+                for y in range(0, size[1], 32)]
         return np.concatenate(rows).astype(np.uint8)
 
     bursts = grab_all(0.0)
@@ -187,15 +217,12 @@ def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = N
     # means the decoder had not recovered from the seek. If that happens more
     # than occasionally, sample again with a decode run-up.
     seek_run_up = 0.0
-    frozen = [_is_frozen(b) for b in bursts]
-    stuck = sum(f and _has_content(b[0], plate) for f, b in zip(frozen, bursts))
+    stuck = sum(burst.frozen and _has_content(burst.ends[0], plate) for burst in bursts)
     if stuck > max(1, len(bursts) // 6):
         seek_run_up = SEEK_RUN_UP
-        del bursts                      # there is no room for both
         bursts = grab_all(seek_run_up) or grab_all(0.0)
         plate = build_plate(bursts)
-        frozen = [_is_frozen(b) for b in bursts]
-    return Samples(bursts=bursts, frozen=frozen, plate=plate, fps=survey_fps, seek_run_up=seek_run_up)
+    return Samples(bursts=bursts, plate=plate, fps=survey_fps, seek_run_up=seek_run_up)
 
 
 _TILTS = (-6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
@@ -272,17 +299,15 @@ def survey_video(
     size = info.analysis_size()
     width, height = size
     samples = sample_video(info, start, duration)
-    bursts, frozen, plate = samples.bursts, samples.frozen, samples.plate
-    survey_fps, seek_run_up = samples.fps, samples.seek_run_up
+    plate = samples.plate
 
     if alignment is None:
         layout, tilt = find_keyboard(plate)
         if tilt:
             # Everything from here on reads the straightened picture.
             info = replace(info, tilt=tilt)
-            del samples, bursts
             samples = sample_video(info, start, duration)
-            bursts, frozen, plate = samples.bursts, samples.frozen, samples.plate
+            plate = samples.plate
             layout = detect_keyboard(plate)
     else:
         try:
@@ -303,17 +328,17 @@ def survey_video(
 
     # --- scroll speed -------------------------------------------------------
     # Fastest plausible scroll: a note crossing the whole lane in 0.5 s.
-    max_per_frame = zone_bottom / 0.5 / survey_fps
+    max_per_frame = zone_bottom / 0.5 / samples.fps
     grid = np.arange(-max_per_frame, max_per_frame + 0.05, 0.05)
     total = np.zeros_like(grid)
     row_energy = np.zeros(zone_bottom, dtype=np.float64)
     used = 0
     energies: list[float] = []
     curves: list[np.ndarray] = []
-    for burst, is_frozen in zip(bursts, frozen):
-        act, per_row = _activity(burst[:, :zone_bottom, x0:x1], plate[:zone_bottom, x0:x1])
+    for burst in samples.bursts:
+        act, per_row = _activity(burst.frames()[:, :zone_bottom, x0:x1], plate[:zone_bottom, x0:x1])
         row_energy += per_row
-        if len(burst) < 4 or is_frozen:
+        if len(act) < 4 or burst.frozen:
             continue
         curve, energy = _burst_speed_curve(act, max_shift=0.8 * zone_bottom, grid=grid)
         curves.append(curve)
@@ -341,7 +366,7 @@ def survey_video(
         denom = a - 2 * b + c
         if denom < 0:
             per_frame += 0.05 * 0.5 * (a - c) / denom
-    speed = per_frame * survey_fps
+    speed = per_frame * samples.fps
 
     if confidence < 0.2:
         raise NoFallingNotes(
@@ -355,7 +380,7 @@ def survey_video(
         )
 
     # --- where do notes actually appear? -----------------------------------
-    row_energy /= max(len(bursts), 1)
+    row_energy /= max(len(samples.bursts), 1)
     lower = row_energy[zone_bottom // 2:]
     typical = float(np.median(lower)) if len(lower) else 0.0
     zone_top = 0
@@ -375,6 +400,6 @@ def survey_video(
         zone_top=max(zone_top, 0),
         scan_y=scan_y,
         size=size,
-        seek_run_up=seek_run_up,
+        seek_run_up=samples.seek_run_up,
         tilt=info.tilt,
     )
