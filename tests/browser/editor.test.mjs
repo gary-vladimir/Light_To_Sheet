@@ -57,6 +57,7 @@ const text = (selector, on = page) => on.eval((s) => document.querySelector(s).t
 const shown = (selector, on = page) => on.eval((s) => document.querySelector(s).getClientRects().length > 0, selector);
 const added = (on = page) => on.eval(() => window.video2notes.roll.notes.filter((n) => n.id >= 1000000));
 const noteOf = (id, on = page) => on.eval((id) => window.video2notes.roll.notes.find((n) => n.id === id), id);
+const time = () => page.eval(() => window.video2notes.player.time);
 /** Wait until the server has these corrections and sends them back: test is asked about the document. */
 const saved = (test, on = page) => on.waitFor((test) => eval(test)(window.video2notes.state.job.transcription), { args: [String(test)], timeout: 60000 });
 /** A key and a moment in window coordinates. */
@@ -78,6 +79,7 @@ const emptySpot = (on = page) => on.eval(() => {
 });
 
 test("a click puts a note where one was missed, and the score gets it too", async () => {
+  const at = await time();
   await page.key("n");
   assert.equal(await page.eval(() => document.querySelector("#add-notes").getAttribute("aria-pressed")), "true");
   assert.equal(await page.eval(() => document.querySelector("#xray").checked), true, "the video shows where they are missing");
@@ -94,6 +96,8 @@ test("a click puts a note where one was missed, and the score gets it too", asyn
   assert.equal(await page.eval(() => document.querySelector("#xray").checked), false, "and goes when they are all in");
   await saved((doc) => doc.edits.added.length === 1 && doc.notes.some((n) => n.id >= 1000000));
   await page.waitFor((id) => window.video2notes.sheet.bars.some((b) => b && b.heads.some((h) => h.id === id)), { args: [note.id], timeout: 60000 });
+  assert.equal(await page.eval(() => window.video2notes.roll.selected), note.id, "it is still picked");
+  assert.equal(await time(), at, "and the song is where it was");
 });
 
 test("it is stretched by its end, moved by its middle, and named by the keys", async () => {
@@ -147,6 +151,38 @@ test("every step is undone and done again, up to undoing all", async () => {
   assert.deepEqual((await added())[0], last);
   await page.click("#fixes-redo");
   await saved((doc) => doc.edits.added.length === 0);
+});
+
+test("without a pointer Enter puts one at the playhead", async () => {
+  await page.key("n");
+  await page.key("Enter");
+  const [note, ...more] = await added();
+  assert.equal(more.length, 0);
+  assert.ok(Math.abs(note.start - await time()) < 0.2, `${note.start} at ${await time()}`);
+  await page.key("ArrowRight", { shift: true });
+  assert.ok((await noteOf(note.id)).end > note.end);
+  await page.key("Escape");
+  await page.key("Escape");
+  assert.equal(await page.eval(() => document.querySelector("#add-notes").getAttribute("aria-pressed")), "false");
+  await page.key("z", { meta: true });
+  await page.key("z", { meta: true });
+  assert.equal((await added()).length, 0);
+});
+
+test("a block of the video that has no note gives it its shape", async () => {
+  await page.waitFor(() => window.video2notes.roll.image, { timeout: 30000 });
+  // Every note in turn, as if it had been missed.
+  const off = await page.eval(async (address) => {
+    const { blockAt } = await import(address), { roll } = window.video2notes;
+    roll.setXray(true);
+    const read = roll.notes.slice(0, 60).map((n) => {
+      const block = blockAt(n.midi, (n.start + n.end) / 2, roll.notes.filter((other) => other !== n));
+      return block ? Math.max(Math.abs(block.start - n.start), Math.abs(block.end - n.end)) : Infinity;
+    });
+    roll.setXray(false);
+    return read;
+  }, await page.module("underneath.js"));
+  assert.ok(off.length > 10 && off.filter((s) => s < 0.06).length >= off.length * 0.9, `off by ${off.map((s) => s.toFixed(2)).join(", ")}`);
 });
 
 test("a correction in the score is one like any other", async () => {
@@ -210,6 +246,15 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   await phone.tap("#add-notes");
   await phone.waitFor(() => document.querySelector("#add-notes").getAttribute("aria-pressed") === "true");
   const spot = await emptySpot(phone);
+  // Two fingers move the song, also when the second one is late and a note has begun to show.
+  const touch = (type, ...touchPoints) => phone.cdp("Input.dispatchTouchEvent", { type, touchPoints });
+  const second = { x: spot.x - 60, y: spot.y };
+  await touch("touchStart", spot);
+  await count(1);
+  await touch("touchStart", spot, second);
+  await count(0);
+  await touch("touchEnd");
+
   await phone.swipe(spot, { x: spot.x, y: spot.y - 70 });
   await count(1);
   const [note] = await added(phone);
