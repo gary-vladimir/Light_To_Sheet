@@ -146,12 +146,22 @@ export class SheetView {
   }
 
   _render() {
-    this.osmd.zoom = this.zoom(this.els.host.clientWidth || 800);
-    this.osmd.render();
+    this._draw(this.zoom(this.els.host.clientWidth || 800));
     this._status("");
     this._measure();
     this.current = -1;
     if (this.on.drawn) this.on.drawn();
+  }
+
+  _draw(zoom) {
+    // Finger numbers stand above the staff like bar numbers. To tell them apart
+    // only the first bar of a line has its number then; and on a small page
+    // they are kept large enough to read.
+    const rules = this.osmd.EngravingRules;
+    rules.RenderMeasureNumbersOnlyAtSystemStart = this.xml.includes("<fingering");
+    rules.FingeringTextSize = Math.max(1.6, 1.15 / zoom);
+    this.osmd.zoom = zoom;
+    this.osmd.render();
   }
 
   /** Read back where every bar and every note column ended up. */
@@ -388,8 +398,7 @@ export class SheetView {
     document.documentElement.classList.add("printing");
     try {
       this.osmd.setPageFormat("A4_P");
-      this.osmd.zoom = 1.0;
-      this.osmd.render();
+      this._draw(1.0);
       this.els.playhead.hidden = true;
       this.els.barCursor.hidden = true;
     } catch (err) {

@@ -22,7 +22,7 @@ roll.addLayer({
       if (!note.finger || note.end < time || note.start > last) continue;
       const [left, width] = blockX(note.midi);
       const top = yOf(note.end), bottom = Math.min(yOf(note.start), laneH);   // it stays in sight while the key is down
-      const size = Math.min(LARGEST, width * 1.25, (bottom - top) * 1.2);
+      const size = Math.min(LARGEST, width * 1.45, (bottom - top) * 1.2);
       if (size < SMALLEST) continue;
       ctx.globalAlpha = player.hands[note.hand] || player.mine[note.hand] ? 1 : 0.4;
       ctx.font = `600 ${size.toFixed(1)}px 'Instrument Sans', system-ui, sans-serif`;
