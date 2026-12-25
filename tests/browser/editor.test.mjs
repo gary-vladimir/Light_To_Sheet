@@ -89,6 +89,17 @@ const noteSpot = (on = page) => on.eval(() => {
   return null;
 });
 
+/** The middle of a notehead in sight that stands alone. */
+const headSpot = (on = page) => on.eval(() => {
+  const { sheet } = window.video2notes, [paper, wrap] = ["#paper", "#paper-wrap"].map((s) => document.querySelector(s).getBoundingClientRect());
+  for (const { id, x, y, w, h } of sheet.bars.flatMap((bar) => (bar ? bar.heads : []))) {
+    const down = paper.top + y + h / 2;
+    if (down > wrap.top + 20 && down < wrap.bottom - 20 && sheet.headsAt(x + w / 2, y + h / 2, 18).length === 1 && sheet.headsOf(id).length === 1) return { x: paper.left + x + w / 2, y: down, id };
+  }
+  return null;
+});
+const rings = (on = page) => on.eval(() => document.querySelectorAll(".note-ring.picked").length);
+
 test("a click puts a note where one was missed, and the score gets it too", async () => {
   const at = await time();
   await page.key("n");
@@ -196,19 +207,57 @@ test("a block of the video that has no note gives it its shape", async () => {
   assert.ok(off.length > 10 && off.filter((s) => s < 0.06).length >= off.length * 0.9, `off by ${off.map((s) => s.toFixed(2)).join(", ")}`);
 });
 
-test("a correction in the score is one like any other", async () => {
+test("a note picked in the score has the same menu", async () => {
   await page.waitFor(() => document.querySelector("#paper-status").hidden && !window.video2notes.sheet.bars.some((b) => b && b.heads.some((h) => h.id >= 1000000)), { timeout: 60000 });
   await page.click("#fix-mode");
-  const head = await page.eval(() => {
-    const { sheet, roll } = window.video2notes, h = sheet.bars.find((b) => b && b.heads.length).heads[0], box = document.querySelector("#paper").getBoundingClientRect();
-    return { x: box.left + h.x + h.w / 2, y: box.top + h.y + h.h / 2, id: h.id, hand: roll.notes.find((n) => n.id === h.id).hand };
-  });
+  const head = await headSpot(), was = await noteOf(head.id);
   await page.click(head);
-  assert.notEqual((await noteOf(head.id)).hand, head.hand);
-  assert.equal(await text("#fix-count"), "1 correction");
-  await page.click("#fix-undo");
-  assert.equal((await noteOf(head.id)).hand, head.hand);
-  await page.click("#fix-done");
+  assert.ok(await shown("#note-menu"));
+  assert.equal(await rings(), 1);
+  const plus = await page.box("[data-step='pitch:1']"), there = { x: plus.x + plus.w / 2, y: plus.y + plus.h / 2 };
+  for (let i = 1; i <= 3; i++) {
+    await page.click(there);
+    assert.equal((await noteOf(head.id)).midi, was.midi + i);
+  }
+  // Engraved again: the note stands somewhere else, and the menu is where it was.
+  await page.waitFor((id, midi) => window.video2notes.sheet.headsOf(id).some((h) => h.midi === midi), { args: [head.id, was.midi + 3], timeout: 60000 });
+  assert.deepEqual(await page.box("[data-step='pitch:1']"), plus);
+  assert.equal(await rings(), 1);
+  await page.click("#note-as-read");
+  assert.deepEqual(await noteOf(head.id), was);
+
+  // Escape: first the menu, then the note, then correcting.
+  const state = () => page.eval(() => [!document.querySelector("#note-menu").hidden, window.video2notes.roll.selected !== null, !document.querySelector("#fix-bar").hidden]);
+  const states = [await state()];
+  for (let i = 0; i < 3; i++) { await page.key("Escape"); states.push(await state()); }
+  assert.deepEqual(states, [[true, true, true], [false, true, true], [false, false, true], [false, false, false]]);
+  assert.equal(await page.eval(() => document.activeElement.id), "fix-mode");
+});
+
+test("the notes of the score can be reached without a pointer", async () => {
+  const selected = () => page.eval(() => window.video2notes.roll.selected);
+  await page.key("Home");
+  await page.eval(() => document.querySelector("#fix-mode").focus());
+  await page.key("Enter");
+  const first = await selected();
+  assert.notEqual(first, null, "it begins with the first one from here on");
+  await page.key(".");
+  const second = await selected();
+  assert.notEqual(second, first);
+  await page.key("Delete");
+  assert.equal(await noteOf(second), undefined);
+  assert.equal(await selected(), null);
+  await page.key(".");
+  const third = await selected();
+  assert.ok(third !== null && third !== second && third !== first, "it goes on after the one that was removed");
+  await page.key(",");
+  assert.equal(await selected(), first);
+  await page.key("Enter");
+  assert.ok(await page.eval(() => document.querySelector("#note-menu").contains(document.activeElement)));
+  for (let i = 0; i < 3; i++) await page.key("Escape");
+  assert.equal(await page.eval(() => document.querySelector("#fix-mode").getAttribute("aria-pressed")), "false");
+  await page.key("z", { meta: true });
+  assert.ok(await noteOf(second));
 });
 
 test("doubtful places are asked about one after the other", async () => {
@@ -259,7 +308,7 @@ test("the menu stays under the pointer while its note is changed", async () => {
     await page.sleep(300);
     const note = await noteSpot(), { midi, start, end } = await noteOf(note.id);
     await page.click(note);
-    assert.equal(await page.eval(() => document.querySelector("#note-as-read").disabled), true, "nothing to put back yet");
+    assert.equal(await page.eval(() => document.querySelector("#note-as-read").getAttribute("aria-disabled")), "true", "nothing to put back yet");
     const stood = await places(), { x, y, w, h } = await page.box("[data-step='pitch:1']");
     for (let i = 1; i <= 3; i++) {
       await page.click({ x: x + w / 2, y: y + h / 2 });
@@ -359,6 +408,21 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
     return { left, right: g.w - left - width, above: g.yOf(start), below: document.querySelector("#check-card").getBoundingClientRect().top - roll.canvas.getBoundingClientRect().top - g.yOf(start) };
   });
   assert.ok(seen.left >= 0 && seen.right >= 0 && seen.above > 150 && seen.below > 60, JSON.stringify(seen));
+  await phone.tap("#check-done");
+
+  // The same menu for the notes of the score. What it covers can't be reached with the Tab key either.
+  await phone.tap("#tab-sheet");
+  await phone.waitFor(() => window.video2notes.sheet.bars.some((b) => b && b.heads.length) && document.querySelector("#paper-status").hidden, { timeout: 60000 });
+  await phone.tap("#fix-mode");
+  const head = await headSpot(phone);
+  await phone.tap(head);
+  await phone.waitFor(() => document.querySelector("#note-menu").getClientRects().length);
+  assert.equal(await phone.eval(() => window.video2notes.roll.selected), head.id);
+  const { y, w } = await phone.box("#note-menu"), ring = await phone.box(".note-ring.picked");
+  assert.ok(w === 375 && ring.y + ring.h < y, `the note at ${ring.y} is above the menu at ${y}`);
+  assert.equal(await phone.eval(() => document.querySelector("#transport").inert), true);
+  await phone.tap("#note-done");
+  assert.equal(await phone.eval(() => document.querySelector("#transport").inert), false);
   assert.deepEqual(phone.problems, []);
   await phone.close();
 });
