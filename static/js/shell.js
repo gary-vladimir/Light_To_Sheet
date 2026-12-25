@@ -106,8 +106,10 @@ if (workers) (wanted ? keepPage() : dropPage()).catch((err) => console.info("The
 // It is fetched in the background while the old one is in use, and shows the next
 // time the page is opened. A page that is never closed looks for it when somebody
 // comes back to it, and changes over by itself: at the very start if nobody has
-// touched it yet, or later while nobody is looking.
+// touched it yet, or once it has been put aside for some minutes. (On a phone the
+// window for signing in or choosing a video hides the page as well, but not for long.)
 const LONG = 30 * 60 * 1000;
+const ASIDE = 5 * 60 * 1000;
 let newer = false, touched = false, left = 0;
 for (const type of ["pointerdown", "keydown", "dragenter"]) {
   addEventListener(type, () => { touched = true; }, { once: true, capture: true, passive: true });
@@ -115,7 +117,8 @@ for (const type of ["pointerdown", "keydown", "dragenter"]) {
 const atRest = () => scene() === "idle" && !$("url-input").value && $("chosen").hidden && !document.querySelector("dialog[open]");
 
 function changeOver() {
-  if (!newer || !atRest() || (touched && !document.hidden)) return;
+  const aside = document.hidden && Date.now() - left >= ASIDE;
+  if (!newer || !atRest() || (touched && !aside)) return;
   const last = Number(sessionStorage.getItem("changed over") || 0);
   if (Date.now() - last < 60000) return;            // two servers with different versions: don't go back and forth
   sessionStorage.setItem("changed over", String(Date.now()));
@@ -132,7 +135,7 @@ if (workers) {
 document.addEventListener("visibilitychange", async () => {
   if (document.hidden) {
     left = Date.now();
-    setTimeout(changeOver, 20000);
+    setTimeout(changeOver, ASIDE + 100);
     return;
   }
   const away = Date.now() - left;

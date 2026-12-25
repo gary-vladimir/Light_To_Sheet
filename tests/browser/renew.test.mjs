@@ -37,6 +37,39 @@ test("a page that nobody has touched changes over to the new version by itself",
   await showing(TWO);
 });
 
+test("a page in use changes over once it has been put aside for some minutes, not for a moment", async () => {
+  await page.before(() => {
+    // A page that can be put aside, and a clock that can be put forward.
+    const { now } = Date, { setTimeout } = window, later = [];
+    window.hide = () => {
+      Object.defineProperty(document, "hidden", { get: () => true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    window.setTimeout = (fn, ms, ...more) => (ms >= 20000 ? later.push({ fn, ms }) : setTimeout(fn, ms, ...more));
+    window.wait = (passed) => {
+      Date.now = () => now() + passed;
+      for (const { fn, ms } of later) if (ms <= passed) fn();
+    };
+  });
+  gate.deploy(ONE);
+  await page.goto(gate.url);
+  await kept(ONE);
+  await page.goto("about:blank");
+  gate.deploy(TWO);
+  gate.sleep();
+  await page.goto(gate.url);
+  await showing(ONE);
+  await page.click("#url-input");
+  await page.eval(() => { window.told = new Promise((r) => navigator.serviceWorker.addEventListener("message", r, { once: true })).then(() => true); });
+  gate.awake();
+  await page.eval(() => window.told);
+  await page.eval(() => { window.same = true; window.hide(); window.wait(60000); });
+  await page.sleep(300);
+  assert.equal(await page.eval(() => window.same), true, "the window for signing in may be open");
+  await page.eval(() => { setTimeout(() => window.wait(301000), 0); });
+  await showing(TWO);
+});
+
 test("on a full disk the version before makes room, and nobody is stuck with an old page", async () => {
   const room = (bytes) => page.cdp("Storage.overrideQuotaForOrigin", { origin: gate.url, quotaSize: Math.round(bytes) });
   const settled = (names) => page.waitFor(async (expected) => {
