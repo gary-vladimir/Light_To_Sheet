@@ -331,7 +331,9 @@ All endpoints except `/api/config` and `/api/ready` need `Authorization: Bearer 
 | `GET /api/jobs/<id>/files/<name>` | One of the files above (`?download=1` to save it under the song's name). |
 
 Songs are stored in Firestore + Cloud Storage when `GCS_BUCKET` is set, and on
-local disk otherwise (`src/storage.py`).
+local disk otherwise (`src/storage.py`). While the cloud can't be reached, the
+answer is 503 `unavailable`, never a library that looks empty; a finished song is
+saved as soon as it is back within some minutes.
 
 ## Project layout
 
