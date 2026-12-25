@@ -287,6 +287,20 @@ def test_the_old_bars_go_on_for_notes_outside_them():
     assert [round(float(meter.beats[h]), 3) for h in meter.holds] == [20.5, 40.0]
 
 
+@pytest.mark.parametrize("shift", [-48, 36, 0])
+def test_bars_stay_where_they_are_when_notes_fall_off_the_end(shift):
+    """Transposed that far, a song loses its lowest notes or its highest. A correction must not count them again."""
+    for song in (as_notes(demo_song(seconds=40, seed=3)), as_notes(waltz(100, bars=30)), as_notes(alberti(100, bars=12)),
+                 as_notes(stride(120, bars=14))):
+        settings = {"transpose": shift}
+        plain = _corrected(song, settings)["music"]
+        there = next(i for i, n in enumerate(song) if 48 <= n.midi <= 91)
+        for one in ({"hands": {str(there): "R"}}, {"deleted": [there]}, {"changed": {str(there): {"midi": song[there].midi + 1}}}):
+            music = _corrected(song, settings, **one)["music"]
+            assert music["time_signature_name"] == plain["time_signature_name"]
+            assert music["measure_times"] == pytest.approx(plain["measure_times"], abs=0.05)
+
+
 def test_the_bars_of_a_very_long_song_are_compared_without_much_memory():
     half_an_hour = _counted(*np.arange(0, 1800.1, 0.3), bars=2)
     tracemalloc.start()
