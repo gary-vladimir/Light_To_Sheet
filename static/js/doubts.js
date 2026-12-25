@@ -8,7 +8,6 @@ import { correct, freeId, hint, now, onCorrected, say } from "./corrections.js";
 import { nameOf, settle } from "./edits.js";
 import { isAdding, setAdding } from "./editor.js";
 import { shortcut } from "./keys.js";
-import { currentView, showView } from "./layout.js";
 import { letGo, menuOpen, putBeside, sound } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { gridOf, placeName } from "./snap.js";
@@ -26,7 +25,6 @@ function start(first = null) {
   setAdding(false);
   letGo();
   player.pause();
-  if (currentView() === "sheet") showView($("tab-both").hidden ? "roll" : "both");
   checking = { list: now.doubts.map((d) => d.key), at: null, putBack: underneath() };
   $("doubts-open").setAttribute("aria-pressed", "true");
   hint("");

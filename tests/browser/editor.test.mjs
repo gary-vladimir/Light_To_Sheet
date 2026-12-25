@@ -65,12 +65,12 @@ const place = (midi, t, on = page) => on.eval((midi, t) => {
   const { roll } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry(), [left, width] = g.blockX(midi);
   return { x: box.left + left + width / 2, y: box.top + g.yOf(t) };
 }, midi, t);
-/** A white key and a moment in sight, with nothing near them. */
+/** A white key and a moment in sight, with nothing near them. There are some keys above it, also where a video shows only part of a keyboard. */
 const emptySpot = (on = page) => on.eval(() => {
   const { roll } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry();
   const near = (n, midi, t) => Math.abs(n.midi - midi) < 3 && n.end > t - 0.4 && n.start < t + 1.6;
   for (let y = g.laneH * 0.7; y > g.laneH * 0.4; y -= 5) {
-    for (let midi = 84; midi > 40; midi--) {
+    for (let midi = Math.min(84, roll.high - 8); midi > 40; midi--) {
       const t = g.timeAt(y), [left, width] = g.blockX(midi);
       if (![1, 3, 6, 8, 10].includes(midi % 12) && left > 40 && left < g.w - 40 && !roll.notes.some((n) => near(n, midi, t))) return { x: box.left + left + width / 2, y: box.top + y, midi, t };
     }
@@ -263,6 +263,20 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   await phone.waitFor(() => document.querySelector("#note-menu").getClientRects().length);
   const menu = await phone.box("#note-menu");
   assert.ok(menu.x === 0 && menu.w === 375 && menu.y + menu.h === 812 && menu.h < 220, JSON.stringify(menu));
+  // Past the edge of what is showing: the picture goes along, and where the keyboard ends it grows.
+  const last = await phone.eval(() => window.video2notes.roll.high);
+  const outside = await phone.eval((id, steps) => {
+    const { roll } = window.video2notes, button = document.querySelector("[data-step='pitch:1']"), missing = [];
+    for (let i = 0; i < steps; i++) {
+      button.click();
+      const n = roll.notes.find((n) => n.id === id), g = roll.geometry(), [left, width] = g.blockX(n.midi);
+      if (left < 0 || left + width > g.w) missing.push(n.midi);
+    }
+    return missing;
+  }, note.id, last + 3 - note.midi);
+  assert.deepEqual(outside, []);
+  assert.equal((await noteOf(note.id, phone)).midi, Math.min(last + 3, 108));
+
   await phone.tap("#note-remove");
   await count(0);
   await phone.tap("#fixes-undo");

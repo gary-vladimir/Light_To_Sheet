@@ -14,7 +14,8 @@ const menu = $("note-menu");
 // Where there is little room the menu is a sheet at the bottom, clear of the notes.
 export const asSheet = window.matchMedia("(max-width: 640px), (max-height: 520px)");
 
-const visible = () => roll.canvas.clientWidth > 0;
+/** Whether the roll is on the page just now. */
+export const inSight = () => roll.canvas.clientWidth > 0;
 
 /** The note that is picked, or null. */
 export const picked = () => (roll.selected == null ? null : noteOf(roll.selected));
@@ -62,6 +63,8 @@ export function sound(midi, seconds = 0.6) {
 export function change(note, shape, together = "") {
   if (shape.midi != null && shape.midi !== note.midi) sound(shape.midi);
   correct(reshape(now.doc, now.edits, note.id, shape), together && `${together} ${note.id}`);
+  const changed = noteOf(note.id);
+  if (changed) roll.reveal(changed);                     // the picture goes along with it
 }
 
 const steps = {
@@ -175,7 +178,7 @@ onCorrected((stepped) => {
 on("frame", () => {
   if (!menuOpen()) return;
   const note = picked(), g = roll.geometry();
-  if (!note || !visible()) letGo();
+  if (!note || !inSight()) letGo();
   else if (!asSheet.matches && (g.yOf(note.start) < 0 || g.yOf(note.end) > g.laneH)) closeMenu();
   else putBeside(menu, note);
 });
@@ -188,7 +191,7 @@ on("leave", letGo);
 player.addEventListener("state", () => { if (player.playing) closeMenu(); });
 
 // ---- the keys ------------------------------------------------------------------
-const editing = () => visible() && Boolean(picked());
+const editing = () => inSight() && Boolean(picked());
 
 /** Do something to the picked note; if it has scrolled away, the first press only brings it back. */
 const act = (what) => () => {
@@ -210,8 +213,8 @@ function pickNext(direction) {
   roll.reveal(all[next]);
   sound(all[next].midi);
 }
-shortcut(",", "Pick the note before or after", () => pickNext(-1), { when: visible });
-shortcut(".", "Pick the note before or after", () => pickNext(1), { when: visible });
+shortcut(",", "Pick the note before or after", () => pickNext(-1), { when: inSight });
+shortcut(".", "Pick the note before or after", () => pickNext(1), { when: inSight });
 forPicked("ArrowUp", "Change the pitch of the picked note", (note) => steps.pitch(note, 1));
 forPicked("ArrowDown", "Change the pitch of the picked note", (note) => steps.pitch(note, -1));
 forPicked("Alt+ArrowLeft", "Move it to an earlier or later moment", (note) => steps.start(note, -1));
