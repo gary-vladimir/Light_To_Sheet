@@ -524,8 +524,12 @@ def _open(client, job_id):                                                  # no
     return client.get(f"/api/jobs/{job_id}").get_json()["transcription"]
 
 
+def _change(client, job_id, **body):                                        # noqa: F811
+    return client.patch(f"/api/jobs/{job_id}", json=body)
+
+
 def _correct(client, job_id, **body):                                       # noqa: F811
-    return client.patch(f"/api/jobs/{job_id}", json=body).get_json()["transcription"]
+    return _change(client, job_id, **body).get_json()["transcription"]
 
 
 def test_notes_are_added_and_changed_through_the_api(client):               # noqa: F811
@@ -564,6 +568,54 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
     assert not_a_number.status_code == 400
     assert client.patch(f"/api/jobs/{job_id}", json=["deleted", 1]).status_code == 200      # says nothing we know
     assert _open(client, job_id) == before
+
+
+def test_a_second_device_does_not_wipe_out_the_corrections_of_the_first(client):       # noqa: F811
+    job_id = _saved_song()
+    opened = _open(client, job_id)["edits_version"]                         # by both, before either did anything
+    phone = _correct(client, job_id, edits_version=opened,
+                     edits={"deleted": [0, 1], "added": [_note(A, 72, 3.0, 3.5)]})
+    before = client.get(f"/api/jobs/{job_id}").get_json()
+    assert before["transcription"]["edits_version"] == phone["edits_version"] != opened
+
+    laptop = _change(client, job_id, edits_version=opened, edits={"hands": {"5": "L"}},
+                     settings={"transpose": 2}, title="Mine")
+    assert laptop.status_code == 409
+    answer = laptop.get_json()
+    assert answer["error_type"] == "changed_elsewhere" and "another device" in answer["error"]
+    assert answer["job"] == before == client.get(f"/api/jobs/{job_id}").get_json()      # nothing at all has changed
+
+    now = answer["job"]["transcription"]
+    both = {**now["edits"], "hands": {"5": "L"}}
+    assert _correct(client, job_id, edits_version=now["edits_version"], edits=both)["edits"] == both
+
+
+def test_corrections_whose_answer_got_lost_can_be_sent_again(client):       # noqa: F811
+    job_id = _saved_song()
+    sent = {"edits": {"hands": {"5": "L"}, "deleted": [2, 1]}, "edits_version": _open(client, job_id)["edits_version"]}
+    assert [_change(client, job_id, **sent).status_code for _ in range(2)] == [200, 200]
+    assert _change(client, job_id, **{**sent, "edits": {}}).status_code == 409
+
+
+def test_the_version_of_corrections_differs_when_they_do_and_only_then(client, tmp_path):    # noqa: F811
+    job_id = _saved_song()
+
+    def version(**body) -> str:
+        sent = _correct(client, job_id, **body)["edits_version"]
+        assert sent == _open(client, job_id)["edits_version"]
+        return sent
+
+    none = version()
+    assert isinstance(none, str) and none
+    seen = [none] + [version(edits=edits) for edits in (
+        {"deleted": [1]}, {"deleted": [2]}, {"kept": [1]}, {"hands": {"1": "L"}}, {"hands": {"1": "R"}}, {"deleted": [1, 2]},
+        {"changed": {"1": {"end": 9.0}}}, {"added": [_note(A, 60, 1.0, 2.0)]}, {"added": [_note(A, 60, 1.0, 2.1)]})]
+    assert len(set(seen)) == len(seen)
+    assert version(settings={"transpose": 12}, title="Other") == seen[-1]   # these are no corrections
+    assert version(edits={"deleted": [2, "1", 2]}) == seen[6]               # the same, said in another way
+    assert version(edits={}) == none                                        # all taken back
+    stored = [path.read_text() for path in tmp_path.rglob("transcription.json")]
+    assert stored and not any("edits_version" in text for text in stored)   # it is worked out when it is sent
 
 
 @pytest.fixture()

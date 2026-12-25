@@ -12,6 +12,7 @@ Production:   sh start.sh                  (gunicorn, Firebase sign-in; see DEPL
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -651,9 +652,17 @@ def api_upload_detect(user, upload_id: str):
 # ---------------------------------------------------------------------------
 
 
+def _version_of(edits: dict | None) -> str:
+    """A short text that differs whenever the corrections do. With it a device notices that another was faster."""
+    said = {part: what for part, what in (edits or {}).items() if what}
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def _job_payload(job: dict, document: dict | None) -> dict:
     """What the frontend receives for one job."""
     files = list((job.get("files") or {}).keys())
+    if document is not None:
+        document = {**document, "edits_version": _version_of(document.get("edits"))}
     return {
         "job_id": job["job_id"],
         "title": job.get("title", ""),
@@ -874,6 +883,9 @@ def api_job_update(user, job_id: str):
 
     Body: ``{"title": "...", "settings": {...}, "edits": {...}}`` — all
     optional. ``settings`` and ``edits`` each replace what was there before.
+    So that nobody wipes out what somebody did on another device, ``edits``
+    may come with the ``edits_version`` it is based on. When the corrections
+    are others by now, the answer is 409 with the song as it is.
     """
     job_id = valid_id(job_id)
     uid = user["uid"]
@@ -902,6 +914,16 @@ def api_job_update(user, job_id: str):
         # A new title alone also goes through here: it is printed on the score.
         settings = pipeline.Settings.from_dict(body["settings"]) if "settings" in body else None
         edits = pipeline.Edits.from_dict(body["edits"], document) if "edits" in body else None
+        if edits is not None and body.get("edits_version") is not None:
+            # The same corrections once more are fine: then only the answer had got lost.
+            known = body["edits_version"], _version_of(edits.to_dict())
+            if _version_of(document.get("edits")) not in known:
+                return jsonify({
+                    "error_type": "changed_elsewhere",
+                    "error": "This song has been corrected on another device in the meantime. "
+                             "Reload the page to see it as it is now.",
+                    "job": _job_payload(job, document),
+                }), 409
         try:
             result = pipeline.reinterpret(document, settings, title or job.get("title"), edits)
         except TranscriptionError as e:
