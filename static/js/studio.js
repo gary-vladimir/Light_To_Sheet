@@ -30,7 +30,7 @@ export const roll = new RollView($("roll"), player);
 export const overview = new Overview($("overview"), player);
 export const sheet = new SheetView({
   host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
-  playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"),
+  playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"), back: $("to-playhead"),
 }, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); } });
 
 const listeners = new Map();
@@ -247,7 +247,7 @@ titleEl.addEventListener("blur", async () => {
     // The title is printed on the score too.
     if (updated.transcription) {
       const xml = await (await api.getFile(updated.job_id, "sheet.musicxml")).text();
-      if (state.job === updated) sheet.show(xml, updated.transcription.music);
+      if (state.job === updated) sheet.show(xml, updated.transcription.music, { keepPlace: true });
     }
     emit("renamed");
   } catch (err) {
