@@ -5,6 +5,7 @@
 import { Piano, prepare } from "./piano.js";
 
 const LOOKAHEAD = 0.18;        // seconds of music scheduled ahead of the clock
+const JUST_NOW = 0.05;         // a chord is never struck all at once: starting here, this much before counts in
 
 export class Player extends EventTarget {
   constructor() {
@@ -15,6 +16,7 @@ export class Player extends EventTarget {
     this.rate = 1;
     this.volume = 0.8;
     this.hands = { L: true, R: true };
+    this.mine = { L: false, R: false };       // hands the person plays along with: left to them
     this.loop = null;              // [start, end] in seconds, or null
     this.holdAt = null;            // stand still at this moment (see setHold)
     this.beats = [];               // beat times; the first one is a downbeat
@@ -27,6 +29,7 @@ export class Player extends EventTarget {
     this._anchorSong = 0;
     this._next = 0;
     this._nextBeat = 0;
+    this._ticks = new Set();       // of the metronome, under way or to come
     this._timer = 0;
   }
 
@@ -69,10 +72,23 @@ export class Player extends EventTarget {
   setHold(t) {
     if (this.waiting) this._anchor(this.holdAt);      // carry on from here, not from where the clock has got to
     this.holdAt = t;
+    if (this.playing) this._schedule();               // what comes in now comes in at once
   }
 
   /** Whether the song is standing still at the moment set with setHold. */
   get waiting() { return this.playing && this.holdAt != null && this._running() >= this.holdAt; }
+
+  /** For how long it has been standing still, in seconds. */
+  get waited() { return this.waiting ? (this._running() - this.holdAt) / this.rate : 0; }
+
+  /** Go on from t at once, leaving out what lies between. Unlike with seek, what sounds rings on. */
+  leap(t) {
+    if (!this.playing) { this._time = t; return; }
+    this._silence(this._ctx.currentTime);
+    this._anchor(t);
+    this._next = this._firstAt(t);
+    this._nextBeat = this._firstBeatAt(t - JUST_NOW);
+  }
 
   /** Follow another clock, such as a video playing alongside: now is t. What sounds is left alone. */
   sync(t) {
@@ -149,6 +165,7 @@ export class Player extends EventTarget {
 
   seek(t) {
     t = Math.min(Math.max(t, this.start), this.end);
+    if (this.holdAt != null && this.holdAt < t) this.holdAt = null;       // that moment has been skipped
     if (this.playing) {
       this._silence();
       this._anchor(t, 0.03);
@@ -196,7 +213,7 @@ export class Player extends EventTarget {
 
   // Point the note and beat cursors at the first events from time t on.
   _rewind(t) {
-    this._next = this._firstAt(t);
+    this._next = this._firstAt(t - JUST_NOW);
     this._nextBeat = this._firstBeatAt(t);
   }
 
@@ -218,19 +235,19 @@ export class Player extends EventTarget {
     const whenOf = (t) => this._anchorCtx + (t - this._anchorSong) / this.rate;
     while (this._next < this.notes.length && this.notes[this._next].start < horizon) {
       const note = this.notes[this._next++];
-      if (!this.hands[note.hand]) continue;
+      if (!this.hands[note.hand] || this.mine[note.hand]) continue;
       // As long as it sounded, pedal included, and as loud as it was played.
       const length = (note.end + (note.ring || 0) - note.start) / this.rate;
-      const voice = this._piano.play(note.midi, Math.max(whenOf(note.start), this._ctx.currentTime), length,
-        (note.velocity || 80) / 80);
-      if (voice) voice.song = true;
+      const when = Math.max(whenOf(note.start), this._ctx.currentTime);
+      const voice = this._piano.play(note.midi, when, length, (note.velocity || 80) / 80);
+      if (voice) Object.assign(voice, { song: true, from: when });
     }
     while (this._nextBeat < this.beats.length && this.beats[this._nextBeat] < horizon) {
       const index = this._nextBeat++;
       const beat = this.beats[index];
       if (!this.metronome || beat < this.start || beat > this.end) continue;
       const when = whenOf(beat);
-      if (when > this._ctx.currentTime - 0.02) this._tick(Math.max(when, this._ctx.currentTime), index % this.beatsPerBar === 0);
+      if (when > this._ctx.currentTime - JUST_NOW / this.rate) this._tick(Math.max(when, this._ctx.currentTime), index % this.beatsPerBar === 0);
     }
   }
 
@@ -247,12 +264,15 @@ export class Player extends EventTarget {
     osc.connect(amp).connect(this._master);
     osc.start(when);
     osc.stop(when + 0.07);
-    osc.onended = () => amp.disconnect();
+    const voice = { song: true, from: when, stop: () => osc.stop() };
+    osc.onended = () => { this._ticks.delete(voice); amp.disconnect(); };
+    this._ticks.add(voice);
   }
 
-  // The song falls silent; keys struck by hand (see strike) sound on.
-  _silence() {
+  // The song falls silent (or just what was to begin after a moment of the
+  // audio clock); keys struck by hand (see strike) sound on.
+  _silence(after = -1) {
     if (!this._piano) return;
-    for (const voice of this._piano.voices) if (voice.song) voice.stop();
+    for (const voice of [...this._piano.voices, ...this._ticks]) if (voice.song && voice.from > after) voice.stop();
   }
 }
