@@ -19,7 +19,7 @@ afterEach(async () => { await page.close(); });
 
 const APP = "export const initializeApp = (config) => config;";
 const AUTH = `
-  const google = window.google;          // { user, after, popup }: who is signed in, how long it takes to say so, what the window does
+  const google = window.google;          // { user, after, popup, token }: who is signed in, how long it takes to say so, what the window does
   const auth = { get currentUser() { return google.known ? google.user && person(google.user) : null; } };
   const person = (name) => ({ uid: name, displayName: name, email: name + "@example.com", photoURL: "",
     getIdToken: async () => { if (google.token) throw Object.assign(new Error(google.token), { code: google.token }); return "token of " + name; } });
@@ -32,7 +32,9 @@ const AUTH = `
     if (google.popup) throw Object.assign(new Error("Firebase: Error (" + google.popup + ")."), { code: google.popup });
     google.user = "ada"; tell(auth.currentUser);
   }
-  export async function signOut() { google.user = null; tell(null); }`;
+  // In this tab, or in another one: Firebase tells them all, and it is still so on the next page.
+  google.change = (user) => { google.user = user; sessionStorage.setItem("signed in", JSON.stringify(user)); tell(auth.currentUser); };
+  export const signOut = async () => google.change(null);`;
 
 /** Answer for Google's servers, or don't. */
 let unreachable = false;
@@ -46,7 +48,11 @@ async function firebase() {
   });
   await page.cdp("Fetch.enable", { patterns: [{ urlPattern: "https://www.gstatic.com/*" }] });
 }
-const google = (more) => page.before((settings) => { window.google = { user: null, after: 0, ...settings }; }, more);
+const google = (more) => page.before((settings) => {
+  if (location.protocol === "about:") return;
+  const changed = sessionStorage.getItem("signed in");
+  window.google = { user: null, after: 0, ...settings, ...(changed && { user: JSON.parse(changed) }) };
+}, more);
 const visible = (selector) => page.eval((s) => { const el = document.querySelector(s); return Boolean(el.getClientRects().length) && getComputedStyle(el).visibility === "visible"; }, selector);
 const songs = () => page.eval(() => document.querySelector("#library").hidden ? 0 : document.querySelectorAll("#library-list li").length);
 const known = () => page.waitFor(() => document.querySelector("#account.known"));
@@ -68,11 +74,15 @@ test("a visitor who isn't signed in wakes nobody up before doing something", asy
   assert.deepEqual(gate.took("/api/"), ["GET /api/config", "GET /api/ready"]);
 });
 
-test("a press before that is carried out, after signing in", async () => {
+test("a press before that shows at once that it counts, and is carried out after signing in", async () => {
   await google({ after: 700 });
   await page.goto(gate.url);
+  await page.waitFor(() => window.video2notes);
+  const button = () => page.eval(() => { const b = document.querySelector("#try-sample"); return [b.textContent, b.getAttribute("aria-busy")]; });
   await page.click("#try-sample");
+  assert.deepEqual(await button(), ["One moment", "true"]);
   await page.waitFor(() => document.querySelector("#scene-working:not([hidden])"));
+  assert.deepEqual(await button(), ["Try it with a sample", null]);
   assert.equal(await page.eval(() => window.google.asked), 1);
   await page.waitFor(() => performance.getEntriesByType("resource").some((r) => r.name.endsWith("/api/uploads")));
   await page.click("#cancel");
@@ -80,8 +90,70 @@ test("a press before that is carried out, after signing in", async () => {
   assert.equal(await page.eval(() => document.querySelector("#user-name").textContent), "ada");
 });
 
+test("pressed twice before it is known who is signed in, it is still one video", async () => {
+  await google({ user: "ada", after: 700 });
+  await page.goto(gate.url);
+  await page.waitFor(() => window.video2notes);
+  await page.click("#try-sample");
+  await page.click("#try-sample");
+  await gate.took.soon("PUT /api/uploads/");
+  await page.sleep(300);
+  await page.click("#cancel");
+  assert.equal(gate.took("POST /api/uploads").length, 1);
+});
+
+test("when Google doesn't answer at all, the press doesn't hang", async () => {
+  await google({ after: 1e9 });
+  await page.before(() => {
+    const { setTimeout } = window;
+    window.setTimeout = (fn, ms, ...more) => setTimeout(fn, ms === 10000 ? 300 : ms, ...more);        // our patience, shortened
+  });
+  await page.goto(gate.url);
+  await page.waitFor(() => window.video2notes);
+  await page.click("#try-sample");
+  await page.waitFor(() => !document.querySelector("#start-error").hidden);
+  assert.match(await messages(), /^Google isn't answering, so you can't sign in just now/);
+  assert.equal(await page.eval(() => document.querySelector("#try-sample").textContent), "Try it with a sample");
+});
+
+test("signing out clears the screen, whatever was on it", async () => {
+  const begin = async (path = "") => {
+    await page.goto("about:blank");
+    await page.goto(gate.url + path);
+    await known();
+    await page.eval(() => { window.google.change("ada"); window.same = true; });
+  };
+  const cleared = async () => {
+    await page.waitFor(() => !window.same && window.video2notes && document.querySelector("#account.known"));
+    const left = await page.eval(() => [document.querySelector("#app").dataset.scene, location.hash, document.title.split(" ")[0],
+      document.querySelector("#library-list").children.length, document.querySelector("#user-name").textContent]);
+    assert.deepEqual(left, ["idle", "", "video2notes", 0, ""]);
+    assert.ok(!(await page.eval(() => document.body.innerText)).includes("ada"));
+  };
+  await google({ user: "ada" });
+  await begin(`/#${SONG_ID}`);
+  await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
+  await page.eval(() => window.google.change(null));               // in another tab
+  await cleared();
+
+  await begin();
+  await page.upload("#file-input", [new URL("../../static/sample/ode-to-joy.mp4", import.meta.url).pathname]);
+  await page.eval(() => window.google.change("grace"));            // and somebody else is here
+  await page.waitFor(() => !window.same && document.querySelector("#user-name")?.textContent === "grace");
+  assert.equal(await page.eval(() => document.querySelector("#chosen").hidden && !document.querySelector("#file-input").files.length), true);
+
+  await begin();
+  await page.click("#try-sample");
+  await page.waitFor(() => document.querySelector("#steps li[data-step=survey][data-state=active]"));
+  await page.click("#sign-out");
+  await cleared();
+});
+
 test("the songs of the person who was here last show at once, and only while it is the same person", async () => {
   await google({ user: "ada", after: 600 });
+  await page.goto(gate.url);
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  await page.goto("about:blank");
   await page.goto(gate.url);
   await page.waitFor(() => document.querySelector("#library-list li"), { timeout: 500 });
   await known();
@@ -92,8 +164,12 @@ test("the songs of the person who was here last show at once, and only while it 
 
   // Signed out elsewhere, or someone else is signed in now: gone as soon as that is known.
   for (const user of [null, "grace"]) {
-    await page.eval(() => localStorage.setItem("video2notes.library",
-      JSON.stringify({ owner: "ada", persistent: true, jobs: [{ job_id: "1", title: "Hers", created_at: "2026-01-01" }] })));
+    await page.waitFor(() => window.video2notes);
+    await page.eval(() => {
+      sessionStorage.clear();
+      localStorage.setItem("video2notes.library",
+        JSON.stringify({ owner: "ada", persistent: true, jobs: [{ job_id: "1", title: "Hers", created_at: "2026-01-01" }] }));
+    });
     await google({ user, after: 300 });
     await page.goto("about:blank");
     await page.goto(gate.url);
