@@ -95,20 +95,20 @@ async function layOutOnce() {
 /** Cut the strip into its systems, each with everything that is drawn around its staves. */
 function cut() {
   const svg = $("stand-osmd").querySelector("svg"), zoom = plan.zoom;
-  pieces = systemsOf(score.bars).map((system) => ({ ...system, parts: [], top: Infinity, bottom: -Infinity }));
-  if (!svg || !pieces.length) { pieces = []; return; }
-  const parts = [...svg.children].map((el) => [el, el.getBBox()]).filter(([, box]) => box.width || box.height);
-  for (const [el, box] of parts) {
-    // Chord names, bar numbers and pedal marks belong to the staves they are nearest to.
-    const top = box.y * zoom, bottom = (box.y + box.height) * zoom;
-    let nearest = null, least = Infinity;
-    for (const piece of pieces) {
-      const away = Math.max(piece.y - bottom, top - (piece.y + piece.h), 0);
-      if (away < least) { least = away; nearest = piece; }
-    }
-    nearest.parts.push(el);
-    nearest.top = Math.min(nearest.top, top);
-    nearest.bottom = Math.max(nearest.bottom, bottom);
+  pieces = svg ? systemsOf(score.bars).map((system) => ({ ...system, parts: [], top: Infinity, bottom: -Infinity })) : [];
+  if (!pieces.length) return;
+  // The strip is drawn line by line: first the staves with their notes and chord names, then the brace and
+  // the numbers of the bars. Such a number can be nearer to the line above than to its own.
+  let line = -1, staves = false;
+  for (const el of svg.children) {
+    const staff = el.classList.contains("staffline");
+    if (staff && !staves) line++;
+    staves = staff;
+    const piece = pieces[clamp(line, 0, pieces.length - 1)], box = el.getBBox();
+    piece.parts.push(el);
+    if (!box.width && !box.height) continue;
+    piece.top = Math.min(piece.top, box.y * zoom);
+    piece.bottom = Math.max(piece.bottom, (box.y + box.height) * zoom);
   }
   for (const piece of pieces) {
     piece.y = Math.floor(piece.top - 1);
