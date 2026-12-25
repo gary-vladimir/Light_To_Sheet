@@ -298,6 +298,24 @@ describe("on every screen", () => {
     });
   });
 
+  test("while notes are added, what to do is said above them, never on top", async () => {
+    await everywhere("#tab-roll", async (screen) => {
+      await press("#add-notes");
+      const { over, ...found } = await page.eval(() => {
+        const [text, bar, roll] = ["#roll-line-text", "#roll-bar", "#roll"].map((id) => document.querySelector(id).getBoundingClientRect());
+        return {
+          said: /^(Click|Tap) where a note is missing/.test(document.querySelector("#roll-line-text").textContent),
+          seen: text.width > 0 && text.bottom <= bar.bottom && text.right <= innerWidth,
+          above: bar.bottom <= roll.top + 1,
+          over: document.querySelector("#said").textContent,
+        };
+      });
+      assert.deepEqual(found, { said: true, seen: true, above: true }, screen);
+      assert.equal(over, "", screen);
+      await press("#add-notes");
+    });
+  });
+
   test("the repeated bars are marked in the score, whatever becomes of it", async () => {
     await jump(0);
     const { last } = await page.eval(() => ({ last: window.video2notes.sheet.measureTimes.length - 1 }));

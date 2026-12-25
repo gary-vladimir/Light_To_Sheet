@@ -110,7 +110,7 @@ export function openJob(job) {
   showSong(doc, { keepPosition: false });
   setScene("studio");
 
-  // The strip stitched from the video, for "show the video underneath".
+  // The strip stitched from the video, for "Video behind the notes".
   roll.setImage(null);
   $("xray").checked = false;
   roll.setXray(false);

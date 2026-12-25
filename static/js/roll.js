@@ -1,5 +1,5 @@
 // The piano roll: notes falling onto a keyboard, drawn on a canvas.
-// With "show the video underneath" on, the strip stitched from the video is
+// With "Video behind the notes" on, the strip stitched from the video is
 // drawn behind the notes, so every detection can be checked against its source.
 // Dragging and the wheel scrub, two fingers (or the wheel with Ctrl held) also
 // look closer, a key that is touched sounds, and a note can be picked.
