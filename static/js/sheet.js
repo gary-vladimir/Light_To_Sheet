@@ -363,10 +363,11 @@ export class SheetView {
     }
   }
 
+  /** The bar at a time, and how much of it is over. The last notes ring on after the last bar. */
   _barAt(time) {
-    const times = this.measureTimes;
+    const times = this.measureTimes;                             // one more than there are bars: when the last one ends
     if (!times.length || time < times[0]) return [-1, 0];
-    let lo = 0, hi = times.length - 1;
+    let lo = 0, hi = Math.max(0, times.length - 2);
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
       if (times[mid] <= time) lo = mid; else hi = mid - 1;
