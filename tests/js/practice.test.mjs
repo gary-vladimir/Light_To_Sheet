@@ -25,7 +25,9 @@ function play(steps, { from = 0, rate = 1 } = {}) {
   return {
     time: from,
     waited: 0,
+    running: false,
     run(seconds) {
+      this.running = true;
       for (let i = 0; i < Math.round(seconds * 100); i++) {
         const next = this.time + rate / 100, { hold, loop } = steps;
         if (hold !== null && next > hold) {
@@ -44,9 +46,9 @@ function play(steps, { from = 0, rate = 1 } = {}) {
     press(...midis) {
       let result;
       for (const midi of midis) {
-        result = steps.press(midi, this.time, { rate, waited: this.waited });
+        result = steps.press(midi, this.time, { rate, waited: this.waited, running: this.running });
         if (result.done) this.waited = 0;
-        if (result.leap) this.time = result.done.t;
+        if (result.leap) { this.time = result.done.t; this.running = true; }
       }
       return result;
     },
@@ -185,8 +187,10 @@ describe("a little early is fine", () => {
     assert.ok(it.press(D).done);
   });
 
-  test("only the first notes may come at any time: playing starts the song", () => {
-    const steps = new Steps(momentsOf(song([[6, C], [6.5, D]]), "R")), it = play(steps);
+  test("once the song runs, the first notes may not come at any time either", () => {
+    const steps = new Steps(momentsOf(song([[6, C], [6.5, D]]), "R")), it = play(steps).run(2);
+    assert.deepEqual([it.press(C).done, it.press(D).wrong], [null, false]);
+    it.run(3.2);
     assert.equal(it.press(C).leap, true);
     assert.equal(it.time, 6);
   });
@@ -198,6 +202,67 @@ describe("a little early is fine", () => {
     assert.equal(it.press(D).done, null);
     it.run(0.3);
     assert.equal(it.press(D).leap, true);
+  });
+});
+
+describe("starting by playing", () => {
+  test("the song starts where the first notes are, as soon as they are all pressed", () => {
+    const steps = new Steps(momentsOf(song([[6, C], [6, E], [6.5, D]]), "R")), it = play(steps);
+    assert.deepEqual(it.press(E), { hand: "R", wrong: false, done: null, leap: false });
+    assert.equal(it.press(C).leap, true);
+    assert.equal(it.time, 6);
+    it.run(2);
+    assert.equal(it.time, 6.5);
+  });
+
+  test("other keys are only for warming up", () => {
+    const steps = new Steps(momentsOf(melody([C, D]), "R")), it = play(steps);
+    assert.deepEqual(it.press(D), { hand: null, wrong: false, done: null, leap: false });
+    it.press(C);
+    assert.equal(steps.results.get(1000).wrong, 0);
+  });
+
+  test("so it is when the song doesn't wait", () => {
+    const doc = song([[1, C], [1.29, E], [2, D]], [[0, 0, 24], [1, 0, 24], [2, 1, 0]]);
+    const steps = new Steps(momentsOf(doc, "R"), { wait: false }), it = play(steps);
+    it.press(C);
+    assert.equal(it.press(E).leap, true);
+    it.run(1).press(D);
+    it.run(1);
+    assert.deepEqual([1000, 2000].map((ms) => steps.results.get(ms).missed), [0, 0]);
+  });
+
+  test("stopped at the end of a loop, it starts at its beginning", () => {
+    const steps = new Steps(momentsOf(melody([C, D, E, F]), "R"));
+    steps.setLoop([1.49, 2.49], 0);
+    const it = play(steps, { from: 1.49 }).run(1);
+    it.press(D);
+    it.run(1).press(E);
+    steps.stop(0);
+    it.running = false;
+    assert.equal(it.press(D).leap, true);
+    assert.equal(it.time, 1.5);
+    assert.equal(steps.hold, 2);
+  });
+});
+
+describe("what comes next", () => {
+  test("the keys that are still to be pressed, chord by chord", () => {
+    const steps = new Steps(momentsOf(song([[1, C], [1, E], [1.5, D], [2, F]]), "R")), it = play(steps).run(1);
+    assert.deepEqual(steps.ahead(9), [[C, E], [D], [F]]);
+    assert.deepEqual(steps.ahead(2), [[C, E], [D]]);
+    it.press(E);
+    assert.deepEqual(steps.ahead(9), [[C], [D], [F]]);
+    it.press(C);
+    assert.deepEqual(steps.ahead(9), [[D], [F]]);
+  });
+
+  test("a loop goes on with its first notes", () => {
+    const steps = new Steps(momentsOf(melody([C, D, E, F]), "R"));
+    steps.setLoop([1.49, 2.49], 0);
+    assert.deepEqual(steps.ahead(4), [[C], [D], [E], [D]], "once it is reached");
+    steps.seek(1.49);
+    assert.deepEqual(steps.ahead(3), [[D], [E], [D]]);
   });
 });
 
@@ -365,13 +430,23 @@ describe("keeping time", () => {
 
 describe("what is remembered", () => {
   test("how long the song stood still, but not the blink that nobody can help", () => {
-    const steps = new Steps(momentsOf(melody([C, D, E]), "R")), it = play(steps).run(3);     // two seconds late
+    const steps = new Steps(momentsOf(melody([C, D, E, F]), "R")), it = play(steps).run(1.1);
     it.press(C);
-    it.run(0.6).press(D);                      // a tenth late
-    it.run(60).press(E);                       // somebody was at the door
-    const waited = [1000, 1500, 2000].map((ms) => steps.results.get(ms).waited);
+    it.run(2.5).press(D);                      // two seconds late
+    it.run(0.6).press(E);                      // a tenth late
+    it.run(60).press(F);                       // somebody was at the door
+    const waited = [1500, 2000, 2500].map((ms) => steps.results.get(ms).waited);
     near(waited[0], 2, 0.05);
     assert.deepEqual(waited.slice(1), [0, 10]);
+  });
+
+  test("getting one's hands to the keys is no hesitation", () => {
+    const steps = new Steps(momentsOf(melody([C, D, E]), "R")), it = play(steps).run(5);
+    it.press(C);
+    it.run(1).press(D);
+    steps.stop(it.waited);                     // and later on again
+    it.run(5).press(E);
+    assert.deepEqual([1000, 2000].map((ms) => steps.results.get(ms).waited), [0, 0]);
   });
 
   test("the last go is the one that counts", () => {
@@ -385,13 +460,19 @@ describe("what is remembered", () => {
   });
 
   test("a moment somebody gave up on", () => {
-    const steps = new Steps(momentsOf(melody([C, D]), "R")), it = play(steps).run(1.1);
+    const steps = new Steps(momentsOf(melody([C, D]), "R")), it = play(steps).run(4);
     steps.stop(it.waited);
-    assert.equal(steps.results.size, 0, "to stop is not to give up");
-    it.waited = 0;
-    it.run(4);
+    assert.equal(steps.results.size, 0, "to stop before having begun is not to give up");
+    it.press(C);
+    it.run(0.6);
     steps.stop(it.waited);
-    near(steps.results.get(1000).waited, 4.1, 0.05);
+    assert.equal(steps.results.size, 1, "nor is it to stop soon");
+    steps.seek(1);
+    it.time = 1;
+    it.run(0.1).press(C);
+    it.run(4.5);
+    steps.stop(it.waited);
+    near(steps.results.get(1500).waited, 4, 0.05);
   });
 
   test("it can be stored and read again", () => {

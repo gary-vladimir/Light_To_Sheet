@@ -12,7 +12,7 @@ export const HAND_COLOR = { L: "#3da7ff", R: "#ff8a3d" };
 export const HAND_DARK = { L: "#2a78bd", R: "#c9682a" };       // on black keys
 const STANDARD_OFFSET = { 1: -0.08, 3: 0.08, 6: -0.14, 8: 0, 10: 0.14 };
 
-function whiteIndex(midi) {
+export function whiteIndex(midi) {
   // number of white keys below this pitch
   const octave = Math.floor(midi / 12), pc = ((midi % 12) + 12) % 12;
   return octave * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][pc] + (isBlack(midi) ? 0 : 0);

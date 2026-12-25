@@ -81,6 +81,7 @@ export class Steps {
     this.loop = null;
     this.open = [];          // moments being played: the next one first, later ones once they matter
     this.last = null;        // the one before
+    this.fresh = true;       // nothing has been played since the song was started
     this.seek(-Infinity);
   }
 
@@ -90,6 +91,7 @@ export class Steps {
     const next = this._try(i < 0 ? this.moments.length : i, 0);
     this.open = next ? [next] : [];
     this.last = null;
+    this.fresh = true;
   }
 
   /** The song repeats what lies between two times ([start, end]), or (null) nothing any more. */
@@ -134,6 +136,7 @@ export class Steps {
   _advance() {
     this._coming(1);
     this.last = this.open.shift();
+    this.fresh = false;
   }
 
   /** What is to be played next: { moment, due, found }, or null. */
@@ -144,35 +147,62 @@ export class Steps {
     }
   }
 
+  /** The keys still to be pressed for the next moments (so many at most), one after the other: [[midi, …], …]. */
+  ahead(count) {
+    const chords = [];
+    for (let j = 0, one; chords.length < count && (one = this._coming(j)); j++) {
+      const keys = [...one.moment.keys.keys()].filter((midi) => !one.found.has(midi));
+      if (keys.length) chords.push(keys);
+    }
+    return chords;
+  }
+
   /** Where the song has to stand still until the next moment has been played: seconds, or null. */
   get hold() {
     const next = this.wait ? this._coming(0) : null;
     return next && !next.lap ? next.moment.t : null;
   }
 
-  // How long before it is due a key counts for the next moment, in seconds on
-  // the clock. At the beginning any time will do: playing starts the song.
+  // How long before it is due a key counts for the next moment, in seconds on the clock.
   _early(next, rate) {
-    return this.last ? clamp((next.due - this.last.due) / rate * EARLY_SHARE, ...EARLY) : Infinity;
+    return this.last ? clamp((next.due - this.last.due) / rate * EARLY_SHARE, ...EARLY) : EARLY[1];
   }
 
   /**
-   * A key goes down. waited says for how long the song has been standing still.
-   * Returns
+   * A key goes down. waited says for how long the song has been standing still,
+   * running whether it has been started at all: when it hasn't, playing the
+   * next notes starts it. Returns
    *   hand   whose note this is, or null when it wasn't asked for
    *   wrong  whether it counts as a wrong key
    *   done   the moment that is complete with it, or null
    *   leap   whether the song should go on from that moment at once, because it
-   *          was played well ahead of time
+   *          was played well ahead of time, or before the song was started
    */
-  press(midi, now, { rate = 1, waited = 0 } = {}) {
+  press(midi, now, { rate = 1, waited = 0, running = true } = {}) {
     const verdict = { hand: null, wrong: false, done: null, leap: false };
+    if (!running) return { ...verdict, ...this._begin(midi) };
     const hit = this.wait ? this._find(midi, now, rate, waited) : this._hit(midi, now, rate);
     if (hit) return { ...verdict, ...hit };
     const around = ON_TIME * rate;
     const other = this.rest.find((n) => n.midi === midi && n.start < now + around && n.end > now - around);
     if (other) return { ...verdict, hand: other.hand };
     return { ...verdict, wrong: this._isWrong(midi, now, rate) };
+  }
+
+  // The song hasn't been started. Other keys are only a way of warming up.
+  _begin(midi) {
+    const { next } = this;
+    if (!next || !next.moment.keys.has(midi)) return null;
+    const { moment, found } = next;
+    if (next.lap) this.goRound();
+    found.add(midi);
+    const hand = moment.keys.get(midi);
+    if (found.size < moment.keys.size) return { hand };
+    if (this.wait) {
+      this._note(next, 0);
+      this._advance();
+    }
+    return { hand, done: moment, leap: true };
   }
 
   // The song waits: only the next moment counts, its keys in any order.
@@ -184,7 +214,8 @@ export class Steps {
     next.found.add(midi);
     const hand = moment.keys.get(midi);
     if (next.found.size < moment.keys.size) return { hand };
-    this._note(next, waited);
+    // To get one's hands to the keys after starting the song is no hesitation.
+    this._note(next, this.fresh ? 0 : waited);
     this._advance();
     const leap = ahead > FOLLOW;
     if (leap && next.lap) this.goRound();
@@ -197,7 +228,8 @@ export class Steps {
     for (let j = 0, one; (one = this._coming(j)) && one.due <= now + ON_TIME * rate; j++) {
       if (one.found.has(midi)) continue;
       for (const note of one.moment.notes) {
-        const distance = Math.abs(note.start + one.lap - now);
+        // The notes of a rolled chord may also come all at once.
+        const distance = Math.max(one.due - now, now - note.start - one.lap, 0);
         if (note.midi === midi && distance <= off) { best = one; off = distance; }
       }
     }
@@ -234,6 +266,8 @@ export class Steps {
   /** The song is stopped, after standing still for so long. */
   stop(waited = 0) {
     const next = this.wait ? this._coming(0) : null;
+    if (this.fresh) waited = 0;
+    this.fresh = true;
     if (!next) return;
     // To give up on a moment is to be held up by it.
     if (next.wrong || next.waited + waited > 1) this._note(next, waited);
