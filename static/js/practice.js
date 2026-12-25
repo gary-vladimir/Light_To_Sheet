@@ -56,8 +56,7 @@ function open() {
   opener.setAttribute("aria-pressed", "true");
   for (const button of bar.querySelectorAll("[data-part]")) button.disabled = !momentsOf(doc, button.dataset.part).length;
   if ($(`part-${part}`).disabled) part = $("part-R").disabled ? "L" : "R";
-  marked = "";
-  wanted = null;
+  marked = wanted = null;
   choose(part, wait);
 
   // One thing at a time: the video would play the part as well, and a small screen has no room for corrections.
@@ -120,7 +119,7 @@ on("song", (doc) => {
   opener.hidden = !doc.notes.length;
   if (steps) follow();                 // a correction: go on with the notes as they are now
 });
-on("engraved", () => { marked = ""; state.dirty = true; });
+on("engraved", () => { marked = null; state.dirty = true; });
 
 // ============================================================
 // The part, and a go at it
@@ -392,13 +391,14 @@ function moveKeys() {
 }
 
 // ---- in the score: the next notes in the colour of their hand ----
-let marked = "";
-const isCorrecting = () => $("fix-mode").getAttribute("aria-pressed") === "true";      // which has marks of its own
+let marked = null;                     // which ones are marked; null after somebody else has seen to the marks
+const isCorrecting = () => $("fix-mode").getAttribute("aria-pressed") === "true";
 
 function markScore() {
+  if (isCorrecting()) { marked = null; return; }           // that has marks of its own
   const next = wait ? steps.next : null;
   const now = next ? `${next.moment.ms} ${next.found.size}` : "";
-  if (now === marked || isCorrecting()) return;
+  if (now === marked) return;
   marked = now;
   sheet.setMarks(new Map(next ? next.moment.notes.filter((n) => !next.found.has(n.midi)).map((n) => [n.id, n.hand]) : []));
 }
