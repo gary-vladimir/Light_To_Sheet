@@ -1,7 +1,7 @@
 // Where a card goes, and when it stays (static/js/card.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Card, beside, meets } from "../../static/js/card.js";
+import { Card, beside, meets, offLine } from "../../static/js/card.js";
 
 const area = { left: 0, top: 100, right: 650, bottom: 800 }, size = { w: 260, h: 230 };
 const note = (left, top, width = 12, height = 60) => ({ left, top, right: left + width, bottom: top + height });
@@ -21,6 +21,14 @@ test("a card stays inside, also when the note lies at the edge", () => {
   assert.equal(beside(note(100, 100, 12, 5), size, area, 60).top, 108);
   assert.equal(beside(note(100, 790, 12, 10), size, area, 60).top, 562);
   assert.deepEqual(beside(note(40, 60), size, { left: 0, top: 0, right: 200, bottom: 150 }, 20), { left: 8, top: 8 }, "with too little room for it, too");
+});
+
+test("in the score a card leaves the line of its note free: below it, or above, or beside the note", () => {
+  const head = note(300, 300, 12, 10);
+  assert.deepEqual(offLine(head, { top: 250, bottom: 400 }, size, area, 26), { left: 176, top: 408 });
+  assert.deepEqual(offLine(note(300, 700, 12, 10), { top: 600, bottom: 780 }, size, area, 26), { left: 176, top: 362 });
+  assert.deepEqual(offLine(head, { top: 200, bottom: 700 }, size, area, 26), beside(head, size, area, 26), "a line that fills the window");
+  assert.equal(offLine(note(20, 300, 12, 10), { top: 250, bottom: 400 }, size, area, 26).left, 8, "never over the edge");
 });
 
 // ---- a card without a page: an element that can be put somewhere, over a picture that can be moved ----

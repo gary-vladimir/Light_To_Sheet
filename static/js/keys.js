@@ -29,6 +29,19 @@ export function shortcut(keys, label, run, { when = () => true, anywhere = false
   return () => { shortcuts.splice(shortcuts.indexOf(added), 1); };
 }
 
+/**
+ * Escape for something that opens and closes: returns a function to be told whether it is
+ * open. It has the key while it is, and whatever was opened after it is asked first.
+ */
+export function escapeFrom(close) {
+  let takeBack = null;
+  return (open) => {
+    if (open === Boolean(takeBack)) return;
+    if (!open) takeBack();
+    takeBack = open ? shortcut("Escape", null, close, { anywhere: true }) : null;
+  };
+}
+
 function pressed(e) {
   const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
   const held = `${e.metaKey || e.ctrlKey ? "Mod+" : ""}${e.altKey ? "Alt+" : ""}`;

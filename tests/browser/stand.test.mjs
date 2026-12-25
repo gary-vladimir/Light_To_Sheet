@@ -296,29 +296,24 @@ test("bars that are repeated are marked, with the lines they are on, and only as
   await page.size({ width: 1280, height: 800 });
 });
 
-test("notes that are marked for practising are lit, marks of corrections aren't", async () => {
+test("notes that are awaited while practising are lit, corrected ones aren't", async () => {
   const lit = () => page.eval(() => document.querySelectorAll("#stand [data-lit]").length);
-  const mark = async (hand) => {
-    await page.eval((hand) => {
+  const mark = async (count, what) => {
+    await page.eval((count, what) => {
       const { player, sheet, state } = window.video2notes;
-      sheet.setMarks(new Map(player.notes.slice(0, 3).map(({ id }) => [id, hand])));
+      sheet.setMarks(new Map(player.notes.slice(0, count).map(({ id }) => [id, "R"])), what);
       state.dirty = true;
-    }, hand);
+    }, count, what);
     await drawn();
   };
-  const correcting = () => page.eval(() => document.querySelector("#fix-mode").click());
   await page.eval(() => { const { player } = window.video2notes; player.seek(player.start); });
   await open();
-  await mark("R");
+  await mark(3, "awaited");
   assert.ok(await lit() >= 3, "before anything is played");
-  await mark("removed");
+  await mark(0, "awaited");
+  await mark(3, "corrected");
   assert.equal(await lit(), 0);
-  await correcting();
-  await mark("R");
-  assert.equal(await lit(), 0);
-  await correcting();
-  await mark("removed");
-  await page.eval(() => window.video2notes.sheet.setMarks(new Map()));
+  await mark(0, "corrected");
   await close();
 });
 
