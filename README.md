@@ -54,6 +54,8 @@ built-in piano. On a phone, one of them fills the screen.
 - **Correct.** *Add notes* shows the video under the piano roll, and a click puts
   in what was missed. A note that is picked, in the piano roll or in the score, has
   a menu for its pitch, start, length and hand; in the roll it can be dragged, too.
+  A click where the score lacks a note offers *Add a note here*, which leads to that
+  moment in the piano roll and back.
   Where smoke or other effects hid something, the app asks: "Is this a note?" The
   score is engraved again around every change (rests, stems, beams, ties and ledger
   lines included). Every change can be undone, and corrections made on two devices
