@@ -15,6 +15,9 @@ const KEY_NAMES = [
 ];
 for (const [fifths, label] of KEY_NAMES) $("set-key").add(new Option(label, String(fifths)));
 
+// What is written besides the notes: checkbox -> [setting, whether it is on by default].
+const MARKS = { "set-chords": ["chord_names", true], "set-fingering": ["fingering", false], "set-dynamics": ["dynamics", false] };
+
 function fillHands(method) {
   const select = $("set-split");
   select.textContent = "";
@@ -33,7 +36,7 @@ on("song", (doc) => {
   $("octave-out").textContent = (settings.transpose > 0 ? "+" : "") + String((settings.transpose || 0) / 12);
   fillHands(music.hands_method === "fixed" ? "colour" : music.hands_method);
   $("set-split").value = settings.split_point ? String(settings.split_point) : "";
-  $("set-chords").checked = settings.chord_names !== false;
+  for (const [id, [name, usual]] of Object.entries(MARKS)) $(id).checked = settings[name] ?? usual;
   const changed = settings.bpm || settings.time_signature || settings.downbeat_shift || settings.key_fifths != null
     || settings.transpose || settings.split_point;
   $("reset-notation").hidden = !changed;
@@ -90,7 +93,9 @@ $("set-key").addEventListener("change", () => applySettings({ key_fifths: Number
 $("set-split").addEventListener("change", () => {
   applySettings({ split_point: $("set-split").value ? Number($("set-split").value) : null });
 });
-$("set-chords").addEventListener("change", () => applySettings({ chord_names: $("set-chords").checked }));
+for (const [id, [name]] of Object.entries(MARKS)) {
+  $(id).addEventListener("change", () => applySettings({ [name]: $(id).checked }));
+}
 $("reset-notation").addEventListener("click", () => applySettings({}, true));
 $("notation").addEventListener("click", (e) => {
   const button = e.target.closest("button"), doc = currentDoc();

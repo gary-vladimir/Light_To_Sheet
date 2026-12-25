@@ -83,6 +83,8 @@ class Settings:
     transpose: int = 0                       # semitones (wrong-octave fix: ±12)
     split_point: int | None = None           # MIDI note: below = left hand
     chord_names: bool = True                 # write chord names above the staff
+    fingering: bool = False                  # write a finger number at every note
+    dynamics: bool = False                   # write how loud, and where the pedal goes down
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "Settings":
@@ -106,6 +108,7 @@ class Settings:
         elif signature not in TIME_SIGNATURES:
             raise ValueError("Unsupported time signature")
         minor = data.get("key_minor")
+        no, yes = (False, 0, "false", "0"), (True, 1, "true", "1")
         return cls(
             bpm=number("bpm", 20, 400),
             time_signature=signature,
@@ -114,7 +117,9 @@ class Settings:
             key_minor=None if minor in (None, "", "auto") else bool(minor),
             transpose=number("transpose", -48, 48, int) or 0,
             split_point=number("split_point", 21, 108, int),
-            chord_names=data.get("chord_names") not in (False, 0, "false", "0"),
+            chord_names=data.get("chord_names") not in no,
+            fingering=data.get("fingering") in yes,
+            dynamics=data.get("dynamics") in yes,
         )
 
     def to_dict(self) -> dict:
