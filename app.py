@@ -693,6 +693,9 @@ def _fetch(url: str, upload_id: str, uid: str, on_progress) -> None:
     on_progress("download", 0.0, doing)
 
     def arriving(got: int, size: int) -> None:
+        if max(got, size) > MAX_UPLOAD_BYTES:       # more may come than was announced, if anything was
+            raise VideoError(f"That video is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. "
+                             "Download it yourself, cut out the part you need, and upload that.")
         if not got:                                 # now it is known how large it is
             with _uploads_lock:
                 _make_room(size, upload_id)

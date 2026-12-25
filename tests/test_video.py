@@ -12,10 +12,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from src import MAX_UPLOAD_BYTES, video, video_downloader
-from src.errors import DownloadFailedError, NotPianoError, VideoError
+from src import video, video_downloader
+from src.errors import DownloadFailedError, NotPianoError
 from src.turns import Turns
 from src.video import VideoInfo
+from tests.conftest import needs_ffmpeg
 
 
 @pytest.mark.parametrize("size, looked_at", [
@@ -74,16 +75,16 @@ def test_a_program_that_goes_on_giving_is_left_alone():
 # Links
 # ---------------------------------------------------------------------------
 
-class _Proxy:
-    """Stands in for the download proxy's answer: that many megabytes, announced or not."""
+class Proxy:
+    """Stands in for the download proxy's answer: that many megabytes, after it has announced so many (None: it doesn't say)."""
 
     status_code = 200
 
-    def __init__(self, megabytes: int, announced: bool = True):
+    def __init__(self, megabytes: int, announced: int | None):
         self.megabytes, self.given = megabytes, 0
         self.headers = {"X-Video-Title": "A%20song"}
-        if announced:
-            self.headers["Content-Length"] = str(megabytes << 20)
+        if announced is not None:
+            self.headers["Content-Length"] = str(announced << 20)
 
     def __enter__(self):
         return self
@@ -110,32 +111,28 @@ def fetch(tmp_path, monkeypatch):
 
 def test_a_link_is_fetched_and_tells_how_far_it_is(fetch):
     said = []
-    path, title, video_id = fetch(_Proxy(3), arriving=lambda got, size: said.append((got >> 20, size >> 20)))
+    path, title, video_id = fetch(Proxy(3, announced=3), arriving=lambda got, size: said.append((got >> 20, size >> 20)))
     assert (title, video_id, os.path.getsize(path)) == ("A song", "abcdefghijk", 3 << 20)
     assert said == [(0, 3), (1, 3), (2, 3), (3, 3)]
 
 
-@pytest.mark.parametrize("announced", [True, False])
-def test_a_link_to_something_huge_is_refused_like_a_huge_file(fetch, monkeypatch, announced):
-    monkeypatch.setattr(video_downloader, "MAX_UPLOAD_BYTES", 5 << 20)
-    answer = _Proxy(50, announced)
-    with pytest.raises(VideoError, match="larger than 5 MB"):
-        fetch(answer)
-    assert answer.given == (0 if announced else 6) and answer.closed
+def test_there_is_no_limit_but_that_of_whoever_fetches(fetch):
+    """The web app has one (tests/test_api.py). On the command line people read videos on their own computer."""
+    path, *_ = fetch(Proxy(1, announced=5000))
+    assert os.path.getsize(path) == 1 << 20
 
 
 def test_fetching_a_link_can_be_called_off(fetch):
     def stop(got, size):
         if got >= 2 << 20:
             raise InterruptedError
-    answer = _Proxy(50)
+    answer = Proxy(50, announced=50)
     with pytest.raises(InterruptedError):
         fetch(answer, arriving=stop)
     assert answer.given == 2 and answer.closed
 
 
-@pytest.mark.parametrize("size, error", [(MAX_UPLOAD_BYTES + 1, VideoError), (1 << 20, InterruptedError)])
-def test_the_same_goes_for_fetching_without_a_proxy(tmp_path, monkeypatch, size, error):
+def test_the_same_goes_for_fetching_without_a_proxy(tmp_path, monkeypatch):
     """yt-dlp makes errors of its own of whatever is raised while it works. People should hear ours."""
     class Dlp:
         def __init__(self, options):
@@ -150,7 +147,7 @@ def test_the_same_goes_for_fetching_without_a_proxy(tmp_path, monkeypatch, size,
         def extract_info(self, url, download):
             try:
                 for hook in self.hooks:
-                    hook({"status": "downloading", "downloaded_bytes": 1, "total_bytes": size})
+                    hook({"status": "downloading", "downloaded_bytes": 1, "total_bytes": 1 << 20})
             except Exception as e:
                 raise RuntimeError("yt-dlp's own") from e
 
@@ -162,7 +159,7 @@ def test_the_same_goes_for_fetching_without_a_proxy(tmp_path, monkeypatch, size,
 
     monkeypatch.setattr(video_downloader, "_PROXY_URL", "")
     monkeypatch.setattr(video_downloader, "yt_dlp", Module)
-    with pytest.raises(error):
+    with pytest.raises(InterruptedError):
         video_downloader.download_youtube_video("https://youtu.be/abcdefghijk", str(tmp_path), stop)
 
 
@@ -171,16 +168,25 @@ def test_what_is_no_link_to_a_video_is_refused(tmp_path):
         video_downloader.download_youtube_video("https://example.com/watch?v=abcdefghijk", str(tmp_path))
 
 
-@pytest.mark.parametrize("error, says, code", [
-    (VideoError("That video is larger than 500 MB."), "error: That video is larger than 500 MB.", 1),
-    (DownloadFailedError("no answer"), "error: couldn't download the video (no answer).", 2),
-    (NotPianoError(), "error: that doesn't look like a piano video.", 2)])
-def test_the_command_line_says_what_is_wrong_with_a_link(monkeypatch, capsys, error, says, code):
+@pytest.mark.parametrize("error, says", [
+    (DownloadFailedError("no answer"), "error: couldn't download the video (no answer).\n"),
+    (NotPianoError(), "error: that doesn't look like a piano video.\n")])
+def test_the_command_line_says_what_is_wrong_with_a_link(monkeypatch, capsys, error, says):
     from main import main
 
     monkeypatch.setattr(video_downloader, "download_youtube_video", Mock(side_effect=error))
-    assert main(["https://youtu.be/abcdefghijk", "-q"]) == code
-    assert capsys.readouterr().err.strip() == says
+    assert main(["https://youtu.be/abcdefghijk", "-q"]) == 2
+    assert capsys.readouterr().err == says
+
+
+@needs_ffmpeg
+def test_the_command_line_says_when_a_file_is_no_video(tmp_path, capsys):
+    from main import main
+
+    (tmp_path / "x.mp4").write_text("nothing of the kind")
+    for more in ([], ["--keys", "C3-C6"]):              # the keys are looked for before anything else
+        assert main([str(tmp_path / "x.mp4"), "-q", *more]) == 1
+        assert capsys.readouterr().err == "error: This file could not be read as a video.\n"
 
 
 # ---------------------------------------------------------------------------

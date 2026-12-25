@@ -785,6 +785,33 @@ def test_a_video_that_is_being_read_stays_however_long_it_takes(client, reading)
     assert _announce(client, 300).status_code == 200
 
 
+def test_a_link_that_is_too_large_takes_no_room(client, link):
+    link.size = 501 * MEGABYTE
+    link.go.set()
+    left_behind = _announce(client, 400).get_json()["upload_id"]
+    _forget(link.web, left_behind, 30)
+    last = _events(client.post("/api/inspect", json=link.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "bad_video") and "larger than 500 MB" in last["error"]
+    assert not link.fetched
+    _until(lambda: os.listdir(link.web.WORK_DIR) == [left_behind])
+
+
+@pytest.mark.parametrize("announced, taken", [(50, 0), (3, 6), (None, 6)], ids=["said so", "said less", "didn't say"])
+def test_a_link_is_dropped_as_soon_as_it_is_too_large(client, monkeypatch, announced, taken):
+    import app as web
+    from src import video_downloader
+    from tests.test_video import Proxy
+
+    answer = Proxy(50, announced)
+    monkeypatch.setattr(web, "MAX_UPLOAD_BYTES", 5 * MEGABYTE)
+    monkeypatch.setattr(video_downloader, "_PROXY_URL", "https://proxy.example")
+    monkeypatch.setattr(video_downloader.requests, "post", lambda *_, **__: answer)
+    last = _events(client.post("/api/process", json={"youtube_url": "https://youtu.be/abcdefghijk"}))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "bad_video") and "larger than 5 MB" in last["error"]
+    assert answer.given == taken and answer.closed
+    _until(lambda: os.listdir(web.WORK_DIR) == [])
+
+
 def test_a_link_needs_room_too(client, link):
     link.size = 300 * MEGABYTE
     link.go.set()
