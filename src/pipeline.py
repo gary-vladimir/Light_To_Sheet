@@ -31,8 +31,8 @@ import numpy as np
 from . import FORMAT_VERSION, MAX_DURATION_SECONDS
 from .corrections import FIRST_ADDED, Edits
 from .errors import TranscriptionError, VideoError
-from .hands import Track, assign_hands
 from .fingering import finger_notes, write_fingers
+from .hands import Track, assign_hands
 from .harmony import Key, detect_key, key_from_fifths, key_regions
 from .keyboard import Alignment, KeyboardNotFound, alignment_of
 from .listen import find_octave, follow_notes, load_audio
@@ -421,7 +421,8 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
 
     keys = keys or [(0, key)]
 
-    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names)
+    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names,
+                        dynamics=settings.dynamics)
     fingers = finger_notes(notes, key, score) if settings.fingering else {}
     if fingers:
         write_fingers(score, fingers)

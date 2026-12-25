@@ -146,7 +146,7 @@ def _stems(measure: Measure, staff: int) -> tuple[str, str]:
     return {None: ("", ""), True: ("up", "down"), False: ("down", "up")}[measure.moving_on_top(staff)]
 
 
-def _harmony_xml(chord: ChordName, tick: int, key: Key) -> str:
+def _harmony_xml(chord: ChordName, key: Key) -> str:
     """A chord name above the staff."""
     def named(tag: str, pitch_class: int) -> str:
         step, alter, _ = key.spell(60 + pitch_class)
@@ -156,11 +156,17 @@ def _harmony_xml(chord: ChordName, tick: int, key: Key) -> str:
     return ('<harmony print-frame="no">' + named("root", chord.root)
             + f'<kind text="{chord.suffix}">{chord.kind}</kind>'
             + (named("bass", chord.bass) if chord.bass != chord.root else "")
-            + (f"<offset>{tick}</offset>" if tick else "") + "<staff>1</staff></harmony>")
+            + "<staff>1</staff></harmony>")
 
 
 def _key_xml(key: Key) -> str:
     return f"<key><fifths>{key.fifths}</fifths><mode>{'minor' if key.minor else 'major'}</mode></key>"
+
+
+def _direction_xml(mark: str, staff: int, placement: str = "below", sound: str = "") -> str:
+    """A mark above or below a staff, and what it means to a program that plays."""
+    return (f'<direction placement="{placement}"><direction-type>{mark}</direction-type>'
+            f"<staff>{staff}</staff>{sound}</direction>")
 
 
 def _octave_xml(staff: int, shift: int, stop: bool = False) -> str:
@@ -171,16 +177,52 @@ def _octave_xml(staff: int, shift: int, stop: bool = False) -> str:
     stay as they sound.
     """
     kind = "stop" if stop else ("down" if shift > 0 else "up")
-    placement = "above" if shift > 0 else "below"
-    return (f'<direction placement="{placement}"><direction-type>'
-            f'<octave-shift type="{kind}" size="8" number="{staff}"/>'
-            f"</direction-type><staff>{staff}</staff></direction>")
+    return _direction_xml(f'<octave-shift type="{kind}" size="8" number="{staff}"/>', staff,
+                          "above" if shift > 0 else "below")
+
+
+#: How loud programs play each mark, in percent of their usual forte.
+_LOUDNESS = {"p": 54, "mp": 71, "mf": 89, "f": 107}
+
+
+def _marks_by_bar(score: Score) -> dict[tuple[int, int], list[tuple[int, str]]]:
+    """Loudness (between the staves) and pedal (below them): ``{(bar, staff): [(tick, xml), …]}``.
+
+    What ends with a bar belongs to that bar, not to the next.
+    """
+    out: dict[tuple[int, int], list[tuple[int, str]]] = {}
+
+    def add(tick: int, staff: int, mark: str, ends: bool = False, sound: str = "") -> None:
+        bar = (tick - ends) // score.measure_ticks
+        out.setdefault((bar, staff), []).append(
+            (tick - bar * score.measure_ticks, _direction_xml(mark, staff, sound=sound)))
+
+    for start, end, kind in score.marks.hairpins:
+        add(start, TREBLE, f'<wedge type="{kind}"/>')
+        add(end, TREBLE, '<wedge type="stop"/>', ends=True)
+    for tick, name in score.marks.levels:
+        add(tick, TREBLE, f"<dynamics><{name}/></dynamics>", sound=f'<sound dynamics="{_LOUDNESS[name]}"/>')
+    up = None
+    for (down, until), following in zip(score.marks.pedals, score.marks.pedals[1:] + [(None, None)]):
+        add(down, BASS, f'<pedal type="{"change" if down == up else "start"}" line="yes" sign="no"/>')
+        up = until
+        if following[0] != up:
+            add(up, BASS, '<pedal type="stop" line="yes" sign="no"/>', ends=True)
+    return out
 
 
 def _forward_xml(ticks: int, staff: int) -> str:
     """Silence in the second voice, which is left blank rather than written as rests."""
     return (f"<forward><duration>{ticks}</duration><voice>{_VOICE[staff][1]}</voice>"
             f"<staff>{staff}</staff></forward>")
+
+
+def _go_back(ticks: int, mark: str) -> list[str]:
+    """Write something that many ticks before the point that has been reached."""
+    if not ticks:
+        return [mark]
+    return [f"<backup><duration>{ticks}</duration></backup>", mark,
+            f"<forward><duration>{ticks}</duration></forward>"]
 
 
 def _clef_xml(staff: int, sign: str) -> str:
@@ -212,6 +254,7 @@ def score_to_musicxml(score: Score) -> str:
 
     # The metronome mark counts the beat; <sound tempo> is always in quarters.
     quarter_bpm = score.bpm * 1.5 if score.compound else score.bpm
+    marks = _marks_by_bar(score)
     previous = None
     for measure in score.measures:
         key = measure.key or score.key
@@ -230,11 +273,10 @@ def score_to_musicxml(score: Score) -> str:
                 _clef_xml(TREBLE, measure.clefs[TREBLE]),
                 _clef_xml(BASS, measure.clefs[BASS]),
                 "</attributes>",
-                '<direction placement="above"><direction-type><metronome>'
-                "<beat-unit>quarter</beat-unit>"
-                + ("<beat-unit-dot/>" if score.compound else "")
-                + f"<per-minute>{round(score.bpm)}</per-minute></metronome></direction-type>"
-                f'<staff>1</staff><sound tempo="{quarter_bpm:.1f}"/></direction>',
+                _direction_xml("<metronome><beat-unit>quarter</beat-unit>"
+                               + ("<beat-unit-dot/>" if score.compound else "")
+                               + f"<per-minute>{round(score.bpm)}</per-minute></metronome>",
+                               TREBLE, "above", sound=f'<sound tempo="{quarter_bpm:.1f}"/>'),
             ]
         elif previous is not None:
             changed = [staff for staff in (TREBLE, BASS) if measure.clefs[staff] != previous.clefs[staff]]
@@ -256,14 +298,19 @@ def score_to_musicxml(score: Score) -> str:
             # last: OSMD takes what it has read last for the last note under the line.
             ends = shift and following[staff] != shift
             held_last = bool(held) and held[-1].start > moving[-1].start
-            names = list(measure.chords) if staff == TREBLE else []
+            # Chord names and marks stand before the note they belong to.
+            beside = [(tick, _harmony_xml(chord, key)) for tick, chord in measure.chords] if staff == TREBLE else []
+            beside += marks.get((measure.number - 1, staff), [])
             for seg in moving:
-                while names and names[0][0] < seg.start + seg.ticks:
-                    tick, chord = names.pop(0)
-                    lines.append(_harmony_xml(chord, tick - seg.start, key))
+                lines += [mark for tick, mark in beside if tick == seg.start]
                 lines += _note_xml(seg, staff, _VOICE[staff][0], key, printed, clef, stems[0])
             if ends and not held_last:
                 lines.append(_octave_xml(staff, shift, stop=True))
+            # ... or where no note of this line begins, or at its very end.
+            starts = {seg.start for seg in moving}
+            for tick, mark in beside:
+                if tick not in starts:
+                    lines += _go_back(score.measure_ticks - tick, mark)
             if held:
                 lines.append(f"<backup><duration>{score.measure_ticks}</duration></backup>")
                 cursor = 0

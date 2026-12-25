@@ -124,6 +124,17 @@ test("the greatest chord stays within what a loudspeaker gets, and many voices a
   assert.ok(peak <= 1);
 });
 
+test("when there are too many strings, the oldest make room, every one of them", async () => {
+  // Loud strings first, then as many soft ones as may sound at once: it must end up as if the loud ones had never been struck.
+  for (const [loud, apart] of [[1, 0.01], [16, 0.01], [16, 0.0005]]) {
+    const [crowded, soft] = await page.eval(async (loud, apart) => {
+      const strokes = Array.from({ length: 80 }, (_, i) => [24 + i, 0.05 + i * apart, 5, i < 16 ? 1.5 : 0.2]);
+      return [(await window.hear(strokes.slice(16 - loud), 3)).level(2, 3), (await window.hear(strokes.slice(16), 3)).level(2, 3)];
+    }, loud, apart);
+    assert.ok(Math.abs(crowded / soft - 1) < 0.02, `${loud} loud ones, ${apart} s apart: ${crowded} instead of ${soft}`);
+  }
+});
+
 test("stopping everything stops everything, also what was to begin much later and what had to make room", async () => {
   assert.deepEqual(await page.eval(async () => {
     const sound = await window.hear(Array.from({ length: 90 }, (_, i) => [24 + i % 80, 0.05 + i * 0.03, 5, 1]), 4, true);
