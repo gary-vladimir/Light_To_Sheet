@@ -277,7 +277,9 @@ const forPicked = (keys, label, what, when = editing) => shortcut(keys, label, a
 
 /** Pick the next note, or the one before: from the one that is picked, or was until now, or from where the song is. */
 export function pickNext(direction) {
-  const at = paneReady(), all = at.notes(), here = { when: player.time - 0.01 * direction, midi: 64 - 64 * direction };
+  const at = paneReady();
+  if (!at) return;
+  const all = at.notes(), here = { when: player.time - 0.01 * direction, midi: 64 - 64 * direction };
   const from = picked() || (left && left.time === player.time) ? all.find((n) => n.id === left.id) || left : here;
   const next = neighbour(all.filter((n) => !n.gone), from, direction);
   if (!next) return;
