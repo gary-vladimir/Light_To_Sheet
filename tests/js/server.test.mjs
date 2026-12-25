@@ -106,6 +106,13 @@ test("a file that came from elsewhere says nothing about the server", async () =
   assert.ok(!server.awake);
 });
 
+test("an answer that doesn't say where it came from is passed on all the same", async () => {
+  const { server } = make(async () => false);
+  const got = watch(server.patiently(async () => new Response("{}")));
+  await settled();
+  assert.ok(got.done && !got.error && !server.awake);
+});
+
 test("a question that is still open doesn't say that the server sleeps once it has answered another", async () => {
   const { server, told } = make(() => new Promise((r) => setTimeout(() => r(false), 9000)));
   server.wake();
