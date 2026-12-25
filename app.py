@@ -30,7 +30,8 @@ from flask import Flask, Request, Response, abort, jsonify, request, send_from_d
 from werkzeug.security import safe_join
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
-from src.errors import AuthError, DownloadFailedError, NotPianoError, TranscriptionError, VideoError
+from src.errors import (AuthError, DownloadFailedError, LibraryUnavailable, NotPianoError, TranscriptionError,
+                        VideoError)
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
 from src.work import Work, Works
@@ -128,6 +129,8 @@ def api(handler):
             return jsonify({"error_type": "upload_gone", "error": str(e)}), 400
         except ValueError as e:
             return jsonify({"error_type": "validation", "error": str(e)}), 400
+        except LibraryUnavailable as e:
+            return jsonify({"error_type": "unavailable", "error": str(e)}), 503
     wrapper.__name__ = handler.__name__
     return wrapper
 
@@ -937,9 +940,11 @@ def _as_stored(document: dict) -> bytes:
 def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription) -> dict:
     """Store a re-notated transcription; returns its document."""
     store.write(uid, job_id, {
-        "transcription.json": _as_stored(result.document),
         "sheet.musicxml": result.musicxml.encode("utf-8"),
         "song.mid": result.midi,
+        # Last, because it says what the others were made from. If one of them can't be
+        # written, this is still the old one, and all of it is done again the next time.
+        "transcription.json": _as_stored(result.document),
     })
     store.update(uid, job_id, {"summary": _summary_for_card(result.document)})
     return result.document
@@ -960,6 +965,8 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
         # together rather than showing a new document against an old score.
         try:
             document = _save_notation(store, uid, job_id, pipeline.reinterpret(document))
+        except LibraryUnavailable:
+            raise
         except Exception:
             log.exception("Job %s could not be brought up to date", job_id)
     return document
@@ -989,9 +996,15 @@ def api_job_update(user, job_id: str):
     are others by now, the answer is 409 with the song as it is. A page that
     is closed can't wait for the answer to the change before: it sends that
     one's corrections along as ``edits_sent``, and those are fine as well.
+
+    The page forgets what it hasn't saved yet when the answer is
+    ``validation`` (what was asked for makes no sense) or ``not_found`` (the
+    song was deleted). Whatever else goes wrong must not be called that.
     """
     body = request.get_json(silent=True)        # before its turn comes: a connection that is stuck holds up nobody
-    return _update(user, job_id, body if isinstance(body, dict) else {})
+    if not isinstance(body, dict):
+        return jsonify({"error_type": "unreadable", "error": "That request couldn't be read. Please try again."}), 400
+    return _update(user, job_id, body)
 
 
 def _changed_elsewhere(body: dict, edits: pipeline.Edits, document: dict) -> bool:
@@ -1027,8 +1040,8 @@ def _update(user, job_id: str, body: dict):
     document = _load_document(store, uid, job_id)
     renotate = "settings" in body or "edits" in body
     if renotate and document is None:
-        raise ValueError("This song was made with an older version and can't be re-notated. "
-                         "Run the video again to get sheet music.")
+        return jsonify({"error_type": "no_score", "error": "This song was made with an older version and can't be "
+                                                           "re-notated. Run the video again to get sheet music."}), 409
     if document is not None and (renotate or title is not None):
         # A new title alone also goes through here: it is printed on the score.
         settings = pipeline.Settings.from_dict(body["settings"]) if "settings" in body else None
