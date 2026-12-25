@@ -22,7 +22,7 @@ import { HAND_COLOR } from "./roll.js";
 import { SHORTEST, gridOf, guessHand, lengthName, roomAt, snap, usualEnd } from "./snap.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
 import { hideTip, showTip } from "./tip.js";
-import { blockAt, handAt, showRoll, underneath } from "./underneath.js";
+import { blockAt, handAt, underneath } from "./underneath.js";
 import "./scorefix.js";
 
 // How exact a mouse and a finger are, in pixels.
@@ -412,8 +412,9 @@ const addEscape = escapeFrom(() => setAdding(false));
 export const isAdding = () => adding;
 
 $("add-notes").addEventListener("click", () => setAdding(!adding));
-shortcut("n", "Add notes", () => { if (adding && !inSight()) showRoll(); else setAdding(!adding); });
-shortcut("Enter", "Put one at the playhead, while adding", addHere, { when: () => adding && inSight() && roll.selected == null });
+shortcut("n", "Add notes", () => setAdding(!adding));
+on("frame", () => { if (adding && !inSight()) setAdding(false); });              // somebody has gone over to the score
+shortcut("Enter", "Put one at the playhead, while adding", addHere, { when: () => adding && roll.selected == null });
 on("open", () => setAdding(false));
 on("leave", () => setAdding(false));
 

@@ -11,7 +11,7 @@ import { isAdding, setAdding } from "./editor.js";
 import { hint } from "./fixbar.js";
 import { escapeFrom, shortcut } from "./keys.js";
 import { currentView } from "./layout.js";
-import { asSheet, letGo, menuOpen, newCard, rollPane, sound } from "./notemenu.js";
+import { asSheet, inSight, letGo, menuOpen, newCard, rollPane, sound } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { gridOf, placeName } from "./snap.js";
 import { on, player, roll, state } from "./studio.js";
@@ -141,7 +141,10 @@ onCorrected((stepped) => {
   before = now.doubts.map((d) => d.key);
   if (again) go(again); else if (checking) showCard();
 });
-on("frame", () => { if (checking) showCard(); });
+on("frame", () => {
+  if (checking && !inSight()) stopChecking();            // somebody has gone over to the score
+  if (checking) showCard();
+});
 asSheet.addEventListener("change", () => card.place());
 on("open", stopChecking);
 on("leave", stopChecking);
