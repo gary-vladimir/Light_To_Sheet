@@ -2,6 +2,9 @@
 // With "show the video underneath" on, the strip stitched from the video is
 // drawn behind the notes, so every detection can be checked against its source.
 // A note can be picked (click or tap) to correct it; dragging scrubs.
+//
+// Other features draw on the roll through layers and take over the pointer
+// through tools (see addLayer and addTool), so they need not live in here.
 
 import { clamp, isBlack, midiName } from "./util.js";
 
@@ -40,6 +43,9 @@ export class RollView {
     this.measured = new Map();         // black key midi -> position in white units (as in the video)
     this.videoLow = 21;
     this.blackWidth = 0.58;
+    this.layers = [];
+    this.tools = [];
+    this.keyColors = new Map();        // midi -> colour: keys to light up besides the sounding ones
     this._bind();
     new ResizeObserver(() => this.resize()).observe(canvas);
   }
@@ -82,6 +88,61 @@ export class RollView {
     this.draw();
   }
 
+  // ---- for other features ---------------------------------------------
+  /**
+   * Where things are on the canvas at this moment, in CSS pixels: the size
+   * (w, h), the height of the lanes and of the keys (laneH, keysH), the time at
+   * the landing line, pixels per second (pps), and ways to convert.
+   */
+  geometry() {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const keysH = clamp(h * 0.17, 54, 128), laneH = h - keysH;
+    const time = this.player.time, pps = laneH / this.window;
+    return {
+      w, h, laneH, keysH, time, pps,
+      yOf: (t) => laneH - (t - time) * pps,
+      timeAt: (y) => time + (laneH - y) / pps,
+      blockX: (midi) => this._blockX(midi, w),            // [left, width] of a note's block
+      keyX: (midi) => this._keyX(midi, w),                // [left, width] of the key itself
+      midiAt: (x, y = 0) => this._midiAt(x, y, w, laneH, keysH),
+    };
+  }
+
+  /** The key a point belongs to. In the lanes black keys are as wide as their blocks. */
+  _midiAt(x, y, w, laneH, keysH) {
+    const blackReach = y < laneH || y < laneH + keysH * 0.62;
+    let best = null;
+    for (let m = this.low; m <= this.high; m++) {
+      if (isBlack(m) && !blackReach) continue;
+      const [left, width] = this._keyX(m, w);
+      if (x >= left && x < left + width && (best === null || isBlack(m))) best = m;
+    }
+    return best;
+  }
+
+  /**
+   * Draw something of your own with every frame: layer.draw(ctx, geometry, roll)
+   * comes after the notes and before the keys. Returns a function that removes it.
+   */
+  addLayer(layer) {
+    this.layers.push(layer);
+    this.draw();
+    return () => { this.layers.splice(this.layers.indexOf(layer), 1); this.draw(); };
+  }
+
+  /**
+   * Handle the pointer before the roll does. tool.down(point, event) is asked
+   * on every press (the tool added last first); to take the gesture it returns
+   * { move(point, event), up(point, event), cancel() }, each optional, and the
+   * roll neither scrubs nor picks. tool.hover(point, event) may return a CSS
+   * cursor. Points are { x, y } on the canvas. Returns a function that removes it.
+   */
+  addTool(tool) {
+    this.tools.unshift(tool);
+    return () => { this.tools.splice(this.tools.indexOf(tool), 1); this.canvas.style.cursor = ""; };
+  }
+
+  // ---------------------------------------------------------------------
   setImage(image) { this.image = image; this.draw(); }
   setXray(on) { this.xray = on; this.draw(); }
   select(id) { this.selected = id; this.draw(); }
@@ -253,6 +314,14 @@ export class RollView {
         ctx.stroke();
       }
     }
+    if (this.layers.length) {
+      const geometry = this.geometry();
+      for (const layer of this.layers) {
+        ctx.save();
+        layer.draw(ctx, geometry, this);
+        ctx.restore();
+      }
+    }
     ctx.restore();
     ctx.globalAlpha = 1;
 
@@ -268,7 +337,7 @@ export class RollView {
       if (isBlack(m)) continue;
       const [x] = this._keyX(m, w);
       const hand = sounding.get(m);
-      ctx.fillStyle = hand ? HAND_COLOR[hand] : "#d9d7d2";
+      ctx.fillStyle = this.keyColors.get(m) || (hand ? HAND_COLOR[hand] : "#d9d7d2");
       ctx.fillRect(x + 0.5, laneH + 1, ww - 1, keysH - 2);
       if (m % 12 === 0 && ww >= 13) {
         ctx.fillStyle = "rgba(0,0,0,0.5)";
@@ -282,7 +351,7 @@ export class RollView {
       if (!isBlack(m)) continue;
       const [x, kw] = this._keyX(m, w);
       const hand = sounding.get(m);
-      ctx.fillStyle = hand ? HAND_DARK[hand] : "#15151a";
+      ctx.fillStyle = this.keyColors.get(m) || (hand ? HAND_DARK[hand] : "#15151a");
       ctx.fillRect(x, laneH + 1, kw, keysH * 0.62);
     }
   }
@@ -292,9 +361,19 @@ export class RollView {
     const c = this.canvas;
     let dragging = false, moved = false, wasPlaying = false;
     let downX = 0, downY = 0, lastY = 0, downAt = 0;
+    let grip = null;                             // the gesture, when a tool has taken it
     const pps = () => (c.clientHeight - clamp(c.clientHeight * 0.17, 54, 128)) / this.window;
+    const pointOf = (e) => {
+      const box = c.getBoundingClientRect();
+      return { x: e.clientX - box.left, y: e.clientY - box.top };
+    };
 
     c.addEventListener("pointerdown", (e) => {
+      if (grip || dragging) return;              // a second finger
+      for (const tool of this.tools) {
+        grip = (tool.down && tool.down(pointOf(e), e)) || null;
+        if (grip) { c.setPointerCapture(e.pointerId); return; }
+      }
       dragging = true;
       moved = false;
       downX = e.clientX; downY = lastY = e.clientY;
@@ -304,10 +383,14 @@ export class RollView {
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener("pointermove", (e) => {
+      if (grip) { if (grip.move) grip.move(pointOf(e), e); return; }
       if (!dragging) {
         if (e.pointerType === "mouse") {
-          const box = c.getBoundingClientRect();
-          this.onHover(this.noteAt(e.clientX - box.left, e.clientY - box.top), e);
+          const point = pointOf(e);
+          this.onHover(this.noteAt(point.x, point.y), e);
+          let cursor = "";
+          for (const tool of this.tools) if (!cursor && tool.hover) cursor = tool.hover(point, e) || "";
+          c.style.cursor = cursor;
         }
         return;
       }
@@ -318,11 +401,16 @@ export class RollView {
       lastY = e.clientY;
     });
     const release = (e) => {
+      if (grip) {
+        const taken = grip;
+        grip = null;
+        if (e.type === "pointerup") { if (taken.up) taken.up(pointOf(e), e); } else if (taken.cancel) taken.cancel();
+        return;
+      }
       if (!dragging) return;
       dragging = false;
       if (!moved && e.type === "pointerup" && performance.now() - downAt < 700) {
-        const box = c.getBoundingClientRect();
-        const point = { x: e.clientX - box.left, y: e.clientY - box.top };
+        const point = pointOf(e);
         const note = this.noteAt(point.x, point.y);
         this.onPick(note, point);
         if (note) return;                       // stay paused while it is being corrected
