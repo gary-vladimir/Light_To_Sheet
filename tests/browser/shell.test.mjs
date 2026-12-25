@@ -62,8 +62,8 @@ test("what is under /api/ always comes from the server", async () => {
   await visit();
   await page.waitFor(() => navigator.serviceWorker.controller);
   gate.forget();
-  await page.eval(async () => { await fetch("/api/jobs"); await fetch("/api/jobs"); });
-  assert.equal(gate.took("GET /api/jobs").length, 2);
+  await page.eval(async () => { for (let i = 0; i < 2; i++) await fetch("/api/jobs?test"); });         // the page itself may be asking, too
+  assert.equal(gate.took("GET /api/jobs?test").length, 2);
   const stored = await page.eval(async () => {
     const found = [];
     for (const name of await caches.keys()) for (const request of await (await caches.open(name)).keys()) found.push(new URL(request.url).pathname);
