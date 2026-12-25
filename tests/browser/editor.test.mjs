@@ -100,6 +100,16 @@ const headSpot = (on = page) => on.eval(() => {
   }
   return null;
 });
+/** A place on the paper that is in sight, in a bar and with no notehead near it. */
+const freePaper = (on = page) => on.eval(() => {
+  const { sheet } = window.video2notes, [paper, wrap] = ["#paper", "#paper-wrap"].map((s) => document.querySelector(s).getBoundingClientRect());
+  for (const bar of sheet.bars.filter(Boolean)) {
+    const y = bar.y + bar.h / 2, down = paper.top + y;
+    if (down < wrap.top + 20 || down > wrap.bottom - 20) continue;
+    for (let x = bar.x + bar.w - 5; x > bar.x; x -= 3) if (!sheet.headsAt(x, y, 19).length) return { x: paper.left + x, y: down };
+  }
+  return null;
+});
 const rings = (on = page) => on.eval(() => document.querySelectorAll(".note-ring.picked").length);
 
 test("a click puts a note where one was missed, and the score gets it too", async () => {
@@ -236,6 +246,26 @@ test("a note picked in the score has the same menu", async () => {
   for (let i = 0; i < 3; i++) { await page.key("Escape"); states.push(await state()); }
   assert.deepEqual(states, [[true, true, true], [false, true, true], [false, false, true], [false, false, false]]);
   assert.equal(await page.eval(() => document.activeElement.id), "fix-mode");
+});
+
+test("where a note is missing in the score, the way leads to the piano roll and back", async () => {
+  await page.click("#tab-sheet");
+  await page.click("#fix-mode");
+  assert.equal(await shown("#fix-offer"), false);
+  await page.click(await freePaper());
+  assert.ok(await shown("#fix-offer"));
+  const there = await time();
+  await page.click("#fix-add");
+  assert.equal(await page.eval(() => document.querySelector("#add-notes").getAttribute("aria-pressed")), "true");
+  assert.ok(Math.abs(await time() - there) < 0.01, "at the same place");
+  await page.click(await emptySpot());
+  assert.equal((await added()).length, 1);
+  for (let i = 0; i < 3 && await shown("#roll"); i++) await page.key("Escape");             // its menu, the note, adding
+  assert.equal(await shown("#roll"), false, "back in the score");
+  await page.key("z", { meta: true });
+  await saved((doc) => doc.edits.added.length === 0);
+  await page.click("#fix-done");
+  await page.click("#tab-both");
 });
 
 test("the notes of the score can be reached without a pointer", async () => {
@@ -505,6 +535,12 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   assert.equal(await phone.eval(() => document.querySelector("#transport").inert), true);
   await phone.tap("#note-done");
   assert.equal(await phone.eval(() => document.querySelector("#transport").inert), false);
+  // Away to add one, and back to correcting.
+  await phone.tap(await freePaper(phone));
+  await phone.tap("#fix-add");
+  assert.ok(await shown("#roll", phone));
+  await phone.tap("#add-notes");
+  await phone.waitFor(() => document.querySelector("#fix-bar").getClientRects().length);
   assert.deepEqual(phone.problems, []);
   await phone.close();
 });
