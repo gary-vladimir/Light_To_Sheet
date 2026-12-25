@@ -611,7 +611,7 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
     not_a_number = client.patch(f"/api/jobs/{job_id}", data='{"edits": {"changed": {"3": {"start": NaN}}}}',
                                 content_type="application/json")
     assert not_a_number.status_code == 400
-    for nothing_we_know in ('["deleted", 1]', '{"title": ', "[" * 100_000, b"\xff"):
+    for nothing_we_know in ('["deleted", 1]', '{"title": ', "null", b"\xff"):
         assert client.patch(f"/api/jobs/{job_id}", data=nothing_we_know, content_type="application/json").status_code == 200
     assert _open(client, job_id) == before
 
@@ -658,6 +658,16 @@ def test_a_change_may_not_be_as_large_as_a_video(client, announced):        # no
     assert send(1.9).status_code == 200 and client.get(f"/api/jobs/{job_id}").get_json()["title"] == "New"
     refused = send(2.2)
     assert refused.status_code == 413 and refused.get_json()["error"] == "That request is too large."
+
+
+def test_nothing_but_a_piece_of_a_video_may_be_large(client):               # noqa: F811
+    """Read as JSON, 32 MB of empty lists would take 800 MB: that is almost half of what the server has."""
+    lists = b'{"size": [' + b"[]," * 800_000 + b"0]}"
+    for path in ("/api/uploads", "/api/inspect", "/api/process"):
+        assert client.post(path, data=lists, content_type="application/json").status_code == 413
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 3_000_000}).get_json()
+    piece = client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=b"\0" * 3_000_000)
+    assert piece.status_code == 200 and piece.get_json()["received"] == 3_000_000
 
 
 def test_a_second_device_does_not_wipe_out_the_corrections_of_the_first(client):       # noqa: F811

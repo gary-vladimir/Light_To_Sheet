@@ -27,9 +27,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
 
-from flask import Flask, Response, abort, jsonify, request, send_from_directory, stream_with_context
+from flask import Flask, Request, Response, abort, jsonify, request, send_from_directory, stream_with_context
 from werkzeug.security import safe_join
-from werkzeug.wsgi import get_input_stream
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
 from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
@@ -55,12 +54,23 @@ app = Flask(__name__, static_folder=None)        # "Pages" below serves the file
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
 app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
+MAX_JSON_BYTES = 2 * 1024 * 1024        # as many corrections as a song may have are 1.5 MB
+
+
+class _Request(Request):
+    """Only pieces of a video may be large: 32 MB of JSON could fill 800 MB of memory once they are read."""
+
+    @property
+    def max_content_length(self) -> int | None:
+        return MAX_JSON_BYTES if self.is_json else super().max_content_length
+
+
+app.request_class = _Request
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
-MAX_CHANGE_BYTES = 2 * 1024 * 1024      # a change to a song; as many corrections as there may be are 1.5 MB
 
 # Two videos at a time is what a 2-CPU instance decodes comfortably.
 _decoding = threading.BoundedSemaphore(2)
@@ -907,16 +917,6 @@ def api_job(user, job_id: str):
     return jsonify(_job_payload(job, _load_document(store, user["uid"], job_id)))
 
 
-def _change() -> dict:
-    """What a PATCH says. It must be far smaller than a piece of a video: 32 MB of JSON could fill 800 MB of memory."""
-    text = get_input_stream(request.environ, max_content_length=MAX_CHANGE_BYTES).read()
-    try:
-        body = json.loads(text)
-    except (ValueError, RecursionError):
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
 @app.route("/api/jobs/<job_id>", methods=["PATCH"])
 @api
 def api_job_update(user, job_id: str):
@@ -930,8 +930,8 @@ def api_job_update(user, job_id: str):
     is closed can't wait for the answer to the change before: it sends that
     one's corrections along as ``edits_sent``, and those are fine as well.
     """
-    # Read before its turn comes: a connection that is stuck holds up nobody else.
-    return _update(user, job_id, _change())
+    body = request.get_json(silent=True)        # before its turn comes: a connection that is stuck holds up nobody
+    return _update(user, job_id, body if isinstance(body, dict) else {})
 
 
 def _changed_elsewhere(body: dict, edits: pipeline.Edits, document: dict) -> bool:
