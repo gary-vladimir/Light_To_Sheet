@@ -5,7 +5,8 @@
 // size, air between them, and systems that share the page from top to foot.
 
 /** Mend the library itself, once, as soon as it is there. */
-export function mend({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
+export function mend(library) {
+  const { AccidentalCalculator, ClefEnum, MusicSheetCalculator, VexFlowConverter } = library;
   // Rests stand where the score says. The library would push them on, taking the first voice for the upper one.
   const staveNote = VexFlowConverter.StaveNote;
   VexFlowConverter.StaveNote = (entry) => {
@@ -29,6 +30,36 @@ export function mend({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
     }
     return found;
   };
+  MusicSheetCalculator.prototype.calculateFingerings = function () {
+    for (const staff of this.musicSystems.flatMap((system) => system.StaffLines)) {
+      for (const bar of staff.Measures) for (const entry of bar.staffEntries) placeFingers(entry, bar, staff, library);
+    }
+  };
+}
+
+/**
+ * Finger numbers stand above the right hand and below the left one, in the
+ * order of the keys, whichever voices these belong to. They keep clear of the
+ * stems: beside one, a 1 would look like two.
+ */
+function placeFingers(entry, bar, staff, { GraphicalLabel, Label, TextAlignmentEnum }) {
+  const rules = bar.rules, edge = staff.SkyBottomLineCalculator, above = bar.isUpperStaffOfInstrument();
+  const x = bar.PositionAndShape.RelativePosition.x + entry.PositionAndShape.RelativePosition.x;
+  const side = above ? TextAlignmentEnum.CenterBottom : TextAlignmentEnum.CenterTop;
+  const fingers = entry.graphicalVoiceEntries.flatMap((voice) => voice.parentVoiceEntry.TechnicalInstructions);
+  fingers.sort((a, b) => (a.sourceNote.Pitch.getHalfTone() - b.sourceNote.Pitch.getHalfTone()) * (above ? 1 : -1));
+  entry.FingeringEntries = fingers.map(({ value }, i) => {
+    const label = new GraphicalLabel(new Label(value, side), rules.FingeringTextSize, side, rules, staff.PositionAndShape);
+    const place = label.PositionAndShape, gap = i ? rules.FingeringPaddingY : 0.1;
+    label.setLabelPositionAndShapeBorders();
+    place.RelativePosition.x = x;
+    place.RelativePosition.y = above ? edge.getSkyLineMinInRange(x - 1, x + 1) - gap : edge.getBottomLineMaxInRange(x - 1, x + 1) + gap;
+    place.calculateBoundingBox();
+    const from = x + place.BorderLeft, to = x + place.BorderRight;
+    if (above) edge.updateSkyLineInRange(from, to, place.RelativePosition.y + place.BorderTop);
+    else edge.updateBottomLineInRange(from, to, place.RelativePosition.y + place.BorderBottom);
+    return label;
+  });
 }
 
 // Distances are in staff spaces, the unit of an engraver and of the library.
