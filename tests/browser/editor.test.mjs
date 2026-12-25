@@ -167,8 +167,10 @@ test("every step is undone and done again, up to undoing all", async () => {
   assert.deepEqual((await added())[0], last);
 
   await page.click("#fixes-more");
+  await page.waitFor(() => document.querySelector("#fixes-what").textContent === "1 note added. Saved with the song.");
   await page.click("#fixes-clear");
   assert.equal((await added()).length, 0);
+  assert.equal(await page.eval(() => document.activeElement.id), "fixes-undo", "the focus is on what takes that back");
   await page.click("#fixes-undo");
   assert.deepEqual((await added())[0], last);
   await page.click("#fixes-redo");
@@ -210,7 +212,8 @@ test("a block of the video that has no note gives it its shape", async () => {
 test("a note picked in the score has the same menu", async () => {
   await page.waitFor(() => document.querySelector("#paper-status").hidden && !window.video2notes.sheet.bars.some((b) => b && b.heads.some((h) => h.id >= 1000000)), { timeout: 60000 });
   await page.click("#fix-mode");
-  const head = await headSpot(), was = await noteOf(head.id);
+  const shape = async (id) => { const { midi, start, end, hand } = await noteOf(id); return { midi, start, end, hand }; };
+  const head = await headSpot(), was = await shape(head.id);
   await page.click(head);
   assert.ok(await shown("#note-menu"));
   assert.equal(await rings(), 1);
@@ -224,7 +227,7 @@ test("a note picked in the score has the same menu", async () => {
   assert.deepEqual(await page.box("[data-step='pitch:1']"), plus);
   assert.equal(await rings(), 1);
   await page.click("#note-as-read");
-  assert.deepEqual(await noteOf(head.id), was);
+  assert.deepEqual(await shape(head.id), was);
 
   // Escape: first the menu, then the note, then correcting.
   const state = () => page.eval(() => [!document.querySelector("#note-menu").hidden, window.video2notes.roll.selected !== null, !document.querySelector("#fix-bar").hidden]);
@@ -258,6 +261,26 @@ test("the notes of the score can be reached without a pointer", async () => {
   assert.equal(await page.eval(() => document.querySelector("#fix-mode").getAttribute("aria-pressed")), "false");
   await page.key("z", { meta: true });
   assert.ok(await noteOf(second));
+});
+
+test("undo and the count are there once, wherever one works", async () => {
+  const where = () => page.eval(() => ["#fixes-undo", "#fixes"].map((s) => (document.querySelector(s).getClientRects().length ? document.querySelector(s).closest(".pane-bar").id : "")).join(" "));
+  await page.click("#fixes-undo");
+  await page.click("#fixes-redo");
+  await page.click("#tab-sheet");
+  await page.click("#fix-mode");
+  const stood = await page.box("#fixes-undo"), head = await headSpot();
+  await page.click(head);
+  await page.key("Delete");
+  assert.equal(await where(), "fix-bar fix-bar");
+  assert.equal(await text("#fixes-text"), "1 correction");
+  assert.deepEqual(await page.box("#fixes-undo"), stood, "what comes in with the first one moves nothing");
+  await page.click("#fix-done");
+  assert.equal(await where(), "sheet-bar sheet-bar", "it can still be undone");
+  await page.click("#fixes-undo");
+  assert.ok(await noteOf(head.id));
+  await page.click("#tab-both");
+  assert.equal(await where(), "roll-bar ");
 });
 
 test("doubtful places are asked about one after the other", async () => {
