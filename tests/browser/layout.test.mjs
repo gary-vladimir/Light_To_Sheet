@@ -296,6 +296,12 @@ describe("on a phone", () => {
     await engraved();
   });
 
+  test("no field has letters so small that an iPhone would enlarge the page for it", async () => {
+    const small = await page.eval(() => [...document.querySelectorAll('select, textarea, input:not([type="checkbox"], [type="range"], [type="file"]), [contenteditable]')]
+      .map((el) => `${el.id} ${getComputedStyle(el).fontSize}`).filter((line) => parseFloat(line.split(" ")[1]) < 16));
+    assert.deepEqual(small, []);
+  });
+
   test("the menu begins with practising and ends with the help", async () => {
     await page.tap("#song-more");
     const rows = await buttons("#song-panel");

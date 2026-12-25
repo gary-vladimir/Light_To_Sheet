@@ -862,6 +862,10 @@ kbd {
   .home { min-width: 40px; justify-content: center; }
   .sheet-dialog .quiet-btn { min-height: 40px; }
 }
+/* For a field with smaller letters than these an iPhone enlarges the whole page, and leaves it like that. */
+@media (pointer: coarse) and (max-width: 500px), (pointer: coarse) and (max-height: 500px) {
+  .field select, .field input[type="number"], .loop-range input { font-size: 16px; }
+}
 /* The bar at the bottom: what isn't needed all the time folds away behind a button. */
 @media (max-width: 1160px) {
   .transport-more { display: inline-grid; position: relative; }
