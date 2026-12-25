@@ -31,6 +31,7 @@ function settle() {
   const { activeElement } = document;
   places[at]();
   if (document.activeElement !== activeElement) activeElement.focus({ preventScroll: true });       // it was on one of them
+  makeRoom();
   show();
 }
 const watch = new MutationObserver(settle);
@@ -49,7 +50,7 @@ function usual() {
 /** What can be done just now; null goes back to the usual. */
 export function hint(words) {
   advice = words;
-  showLine();
+  makeRoom();
 }
 
 /** The note that is picked, in words; null when none is. */
@@ -58,17 +59,22 @@ export function tellOf(words) {
   showLine();
 }
 
+function showLine() {
+  const words = about ?? advice ?? usual();
+  if (text.textContent !== words) text.textContent = words;              // it is read out whenever it changes
+}
+
 // What is usual is left out where there is no room for it. What can be done just now gets
 // a row of its own then, above the notes and never on them, and keeps it while a note is told of.
-function showLine() {
+function makeRoom() {
   rollBar.classList.remove("two-rows");
   if (advice) {
     text.textContent = advice;
     rollBar.classList.toggle("two-rows", text.offsetTop >= line.offsetTop + line.offsetHeight);
   }
-  text.textContent = about ?? advice ?? usual();
+  showLine();
 }
-const room = new ResizeObserver(() => { if (advice) showLine(); });
+const room = new ResizeObserver(() => { if (advice) makeRoom(); });
 for (const el of [$("roll-pane"), $("doubts-open"), fixes, steps]) room.observe(el);
 
 // ---- how many there are, back and forth -------------------------------------------
