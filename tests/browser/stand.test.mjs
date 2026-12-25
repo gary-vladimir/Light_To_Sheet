@@ -277,11 +277,15 @@ test("bars that are repeated are marked, with the lines they are on, and only as
   });
   await page.eval((bar) => { const { player, sheet } = window.video2notes; player.seek(sheet.measureTimes[bar - 1] + 0.1); }, last);
   await page.key("p");
-  await page.waitFor(() => [...document.querySelectorAll(".stand-leaf")].some((leaf) => leaf.style.zIndex === "2"));
-  const seen = await page.eval(() => [...document.querySelectorAll(".stand-leaf")].filter((leaf) => leaf.querySelector("svg")).map((leaf) => ({
-    lines: [...leaf.querySelectorAll(".stand-face > svg")].filter((el) => el.style.visibility !== "hidden").length,
-    marks: leaf.querySelectorAll(".loop-mark:not([hidden])").length, hidden: leaf.querySelectorAll(".loop-mark[hidden]").length })));
-  await page.key("p");
+  const seen = await page.eval(async () => {
+    const sheets = () => [...document.querySelectorAll(".stand-leaf")].filter((leaf) => leaf.querySelector("svg"));
+    const end = performance.now() + 10000;
+    while (!sheets().some((leaf) => leaf.style.zIndex === "2") && performance.now() < end) await new Promise(requestAnimationFrame);
+    window.video2notes.player.pause();                           // at once, or the rest of the page follows
+    return sheets().map((leaf) => ({
+      lines: [...leaf.querySelectorAll(".stand-face > svg")].filter((el) => el.style.visibility !== "hidden").length,
+      marks: leaf.querySelectorAll(".loop-mark:not([hidden])").length, hidden: leaf.querySelectorAll(".loop-mark[hidden]").length }));
+  });
   assert.ok(seen.some(({ hidden }) => hidden), "half a page is turned, the rest of the next one can't be seen yet");
   for (const { lines, marks } of seen) assert.equal(marks, lines, JSON.stringify(seen));
 
