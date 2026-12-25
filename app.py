@@ -12,6 +12,7 @@ Production:   sh start.sh                  (gunicorn, Firebase sign-in; see DEPL
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -22,13 +23,15 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
 
 from flask import Flask, Response, abort, jsonify, request, send_from_directory, stream_with_context
 from werkzeug.security import safe_join
+from werkzeug.wsgi import get_input_stream
 
-from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, storage
+from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
 from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
@@ -57,6 +60,7 @@ WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
+MAX_CHANGE_BYTES = 2 * 1024 * 1024      # a change to a song; as many corrections as there may be are 1.5 MB
 
 # Two videos at a time is what a 2-CPU instance decodes comfortably.
 _decoding = threading.BoundedSemaphore(2)
@@ -122,10 +126,17 @@ def valid_id(value: str) -> str:
         raise ValueError("Invalid ID")
 
 
-# A few locks for all songs: two songs that share one wait for each other now
-# and then, and nothing has to be tidied up.
-_turns = [threading.Lock() for _ in range(64)]
+@dataclass
+class _Line:
+    """Those who want something of the same song: one has the lock, the others wait for it."""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    length: int = 0
+
+
+_lines: dict[tuple[str, str], _Line] = {}       # by song, for as long as anybody is there
+_joining = threading.Lock()
 PATIENCE_SECONDS = 20
+LONGEST_LINE = 3                # one at work and two waiting: there are eight threads for everybody
 
 
 def in_turn(handler):
@@ -135,17 +146,29 @@ def in_turn(handler):
     changes overlapped, such as a correction and a setting made within the
     same second, each would write back the song without the other. That is
     a matter of a second or two. Whatever takes much longer is stuck, and must
-    not lock everybody else out: then they go ahead.
+    not lock everybody else out: then they go ahead. And because everyone who
+    waits keeps a thread from doing something else, only a few may.
     """
-    def wrapper(user, job_id: str):
-        job_id = valid_id(job_id)
-        turn = _turns[hash((user["uid"], job_id)) % len(_turns)]
-        mine = turn.acquire(timeout=PATIENCE_SECONDS)
+    def wrapper(user, job_id: str, *args):
+        song = user["uid"], valid_id(job_id)
+        with _joining:
+            line = _lines.setdefault(song, _Line())
+            if line.length >= LONGEST_LINE:
+                return jsonify({
+                    "error_type": "busy",
+                    "error": "Several changes to this song are still under way. Try again in a moment.",
+                }), 429
+            line.length += 1
+        mine = line.lock.acquire(timeout=PATIENCE_SECONDS)
         try:
-            return handler(user, job_id)
+            return handler(user, song[1], *args)
         finally:
             if mine:
-                turn.release()
+                line.lock.release()
+            with _joining:
+                line.length -= 1
+                if not line.length:
+                    del _lines[song]
     wrapper.__name__ = handler.__name__
     return wrapper
 
@@ -651,9 +674,17 @@ def api_upload_detect(user, upload_id: str):
 # ---------------------------------------------------------------------------
 
 
+def _version_of(edits: dict | None) -> str:
+    """A short text that differs whenever the corrections do. With it a device notices that another was faster."""
+    said = {part: what for part, what in (edits or {}).items() if what}
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def _job_payload(job: dict, document: dict | None) -> dict:
     """What the frontend receives for one job."""
     files = list((job.get("files") or {}).keys())
+    if document is not None:
+        document = {**document, "edits_version": _version_of(document.get("edits"))}
     return {
         "job_id": job["job_id"],
         "title": job.get("title", ""),
@@ -783,8 +814,7 @@ def api_process(user):
 
         on_progress("save", 0.0, "Saving to your library")
         files = {
-            "transcription.json": json.dumps(result.document, ensure_ascii=False,
-                                             separators=(",", ":")).encode("utf-8"),
+            "transcription.json": _as_stored(result.document),
             "sheet.musicxml": result.musicxml.encode("utf-8"),
             "song.mid": result.midi,
         }
@@ -823,11 +853,21 @@ def api_jobs(user):
     })
 
 
+def _as_stored(document: dict) -> bytes:
+    """A song's document as text that every browser can read."""
+    try:
+        text = json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError as e:
+        # Python would write NaN and never complain, and the song could not be opened
+        # any more. That is a mistake of the engine: don't blame what was asked for.
+        raise RuntimeError(f"This song can't be stored: {e}") from e
+    return text.encode("utf-8")
+
+
 def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription) -> dict:
     """Store a re-notated transcription; returns its document."""
     store.write(uid, job_id, {
-        "transcription.json": json.dumps(result.document, ensure_ascii=False,
-                                         separators=(",", ":")).encode("utf-8"),
+        "transcription.json": _as_stored(result.document),
         "sheet.musicxml": result.musicxml.encode("utf-8"),
         "song.mid": result.midi,
     })
@@ -840,7 +880,8 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
     if raw is None:
         return None
     try:
-        document = json.loads(raw)
+        # A few songs were stored with NaN where it says how sure their key is.
+        document = json.loads(raw, parse_constant=lambda _: 0.0)
     except json.JSONDecodeError:
         return None
     if is_outdated(document):
@@ -866,28 +907,58 @@ def api_job(user, job_id: str):
     return jsonify(_job_payload(job, _load_document(store, user["uid"], job_id)))
 
 
+def _change() -> dict:
+    """What a PATCH says. It has to be far smaller than a piece of a video: 32 MB of JSON can take 800 to read."""
+    text = get_input_stream(request.environ, max_content_length=MAX_CHANGE_BYTES).read()
+    try:
+        body = json.loads(text)
+    except (ValueError, RecursionError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 @app.route("/api/jobs/<job_id>", methods=["PATCH"])
 @api
-@in_turn
 def api_job_update(user, job_id: str):
     """Rename a job, re-notate it with different settings, or correct its notes.
 
     Body: ``{"title": "...", "settings": {...}, "edits": {...}}`` — all
     optional. ``settings`` and ``edits`` each replace what was there before.
+    So that nobody wipes out what somebody did on another device, ``edits``
+    may come with the ``edits_version`` it is based on. When the corrections
+    are others by now, the answer is 409 with the song as it is. A page that
+    is closed can't wait for the answer to the change before: it sends that
+    one's corrections along as ``edits_sent``, and those are fine as well.
     """
-    job_id = valid_id(job_id)
+    # Read before its turn comes: a connection that is stuck holds up nobody else.
+    return _update(user, job_id, _change())
+
+
+def _changed_elsewhere(body: dict, edits: pipeline.Edits, document: dict) -> bool:
+    """Whether the stored corrections are none that the sender of these knows about."""
+    if body.get("edits_version") is None:
+        return False
+    # The same ones once more are fine: then only the answer had got lost.
+    known = [body["edits_version"], _version_of(edits.to_dict())]
+    if body.get("edits_sent") is not None:
+        try:
+            known.append(_version_of(pipeline.Edits.from_dict(body["edits_sent"], document).to_dict()))
+        except ValueError:
+            pass                                # those were refused, so they aren't what is stored
+    return _version_of(document.get("edits")) not in known
+
+
+@in_turn
+def _update(user, job_id: str, body: dict):
     uid = user["uid"]
     store = storage.get_store()
     job = store.get(uid, job_id)
     if not job:
         return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
 
-    body = request.get_json(silent=True)
-    if not isinstance(body, dict):
-        body = {}
     title = body.get("title")
     if title is not None:
-        title = str(title).strip()
+        title = one_line(str(title))
         if not title:
             raise ValueError("The title can't be empty.")
         if len(title) > MAX_TITLE_LEN:
@@ -902,6 +973,13 @@ def api_job_update(user, job_id: str):
         # A new title alone also goes through here: it is printed on the score.
         settings = pipeline.Settings.from_dict(body["settings"]) if "settings" in body else None
         edits = pipeline.Edits.from_dict(body["edits"], document) if "edits" in body else None
+        if edits is not None and _changed_elsewhere(body, edits, document):
+            return jsonify({
+                "error_type": "changed_elsewhere",
+                "error": "This song has been corrected on another device in the meantime. "
+                         "Reload the page to see it as it is now.",
+                "job": _job_payload(job, document),
+            }), 409
         try:
             result = pipeline.reinterpret(document, settings, title or job.get("title"), edits)
         except TranscriptionError as e:

@@ -6,6 +6,8 @@ key, a score (MusicXML) and a performance (MIDI). See ``pipeline`` for the
 whole journey and the README for how each step works.
 """
 
+import re
+
 __version__ = "2.0.0"
 
 # These are here rather than in ``pipeline`` because the page and the library need
@@ -28,3 +30,11 @@ def is_outdated(document: dict) -> bool:
         return int(document.get("version", 0)) < FORMAT_VERSION and bool(document.get("detected"))
     except (TypeError, ValueError):
         return False
+
+
+_UNPRINTABLE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]+")
+
+
+def one_line(title: str) -> str:
+    """A title without what can't be printed. (With some of these characters in it, no program could open the score.)"""
+    return _UNPRINTABLE.sub(" ", title).strip()

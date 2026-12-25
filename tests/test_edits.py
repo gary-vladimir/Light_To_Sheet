@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import json
 import random
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+import tracemalloc
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
+from itertools import islice
 from types import SimpleNamespace
 
 import numpy as np
@@ -283,6 +288,29 @@ def test_the_old_bars_go_on_for_notes_outside_them():
     assert [round(float(meter.beats[h]), 3) for h in meter.holds] == [20.5, 40.0]
 
 
+@pytest.mark.parametrize("shift", [-48, 36, 0])
+def test_bars_stay_where_they_are_when_notes_fall_off_the_end(shift):
+    """Transposed that far, a song loses its lowest notes or its highest. A correction must not count them again."""
+    for song in (as_notes(demo_song(seconds=40, seed=3)), as_notes(waltz(100, bars=30)), as_notes(alberti(100, bars=12)),
+                 as_notes(stride(120, bars=14))):
+        settings = {"transpose": shift}
+        plain = _corrected(song, settings)["music"]
+        there = next(i for i, n in enumerate(song) if 48 <= n.midi <= 91)
+        for one in ({"hands": {str(there): "R"}}, {"deleted": [there]}, {"changed": {str(there): {"midi": song[there].midi + 1}}}):
+            music = _corrected(song, settings, **one)["music"]
+            assert music["time_signature_name"] == plain["time_signature_name"]
+            assert music["measure_times"] == pytest.approx(plain["measure_times"], abs=0.05)
+
+
+def test_the_bars_of_a_very_long_song_are_compared_without_much_memory():
+    half_an_hour = _counted(*np.arange(0, 1800.1, 0.3), bars=2)
+    tracemalloc.start()
+    assert len(_kept(half_an_hour, half_an_hour, [5.0], end=1800.0)) == 6001
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 20e6
+
+
 def _freely(truth, seed) -> list[Note]:
     """These notes from somebody who takes their time: the tempo wanders, and now and then it stands still."""
     rng = random.Random(seed)
@@ -421,6 +449,23 @@ def test_nonsense_is_refused_in_plain_words(edits, says):
         Edits.from_dict(edits, _document(_song()))
 
 
+def test_corrections_cannot_make_a_song_endless():
+    """Every bar a note lasts for is written out: 2,500 notes of a minute each made a score of 130 MB."""
+    song = _song()
+    document = _document(song)
+    minutes = [_note(A + k, 21 + k % 88, 5.0, 65.0) for k in range(12)]     # the video has one minute, and ten fingers play
+    assert len(Edits.from_dict({"added": minutes[:11]}, document).added) == 11
+    with pytest.raises(ValueError, match="too long altogether"):
+        Edits.from_dict({"added": minutes}, document)
+    # The same for notes that are there already, but only for what they gain.
+    held = {str(i): {"end": round(n.start + 50, 3)} for i, n in enumerate(song[:20])}
+    with pytest.raises(ValueError, match="too long altogether"):
+        Edits.from_dict({"changed": held}, document)
+    assert not Edits.from_dict({"changed": held, "deleted": list(range(20))}, document).changed
+    long_ones = _document([replace(n, end=n.start + 50) for n in song])
+    assert len(Edits.from_dict({"changed": {str(i): {"midi": 60 + i % 9} for i in range(len(song))}}, long_ones).changed) > 20
+
+
 def test_corrections_are_kept_in_their_shortest_form():
     song = _song()
     document = _document(song)
@@ -524,8 +569,12 @@ def _open(client, job_id):                                                  # no
     return client.get(f"/api/jobs/{job_id}").get_json()["transcription"]
 
 
+def _change(client, job_id, **body):                                        # noqa: F811
+    return client.patch(f"/api/jobs/{job_id}", json=body)
+
+
 def _correct(client, job_id, **body):                                       # noqa: F811
-    return client.patch(f"/api/jobs/{job_id}", json=body).get_json()["transcription"]
+    return _change(client, job_id, **body).get_json()["transcription"]
 
 
 def test_notes_are_added_and_changed_through_the_api(client):               # noqa: F811
@@ -562,8 +611,165 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
     not_a_number = client.patch(f"/api/jobs/{job_id}", data='{"edits": {"changed": {"3": {"start": NaN}}}}',
                                 content_type="application/json")
     assert not_a_number.status_code == 400
-    assert client.patch(f"/api/jobs/{job_id}", json=["deleted", 1]).status_code == 200      # says nothing we know
+    for nothing_we_know in ('["deleted", 1]', '{"title": ', "[" * 100_000, b"\xff"):
+        assert client.patch(f"/api/jobs/{job_id}", data=nothing_we_know, content_type="application/json").status_code == 200
     assert _open(client, job_id) == before
+
+
+@pytest.mark.parametrize("settings", [
+    [1], "3/4", 7, {"time_signature": [3, 4]}, {"time_signature": {"beats": 3}}, {"time_signature": 34}, {"bpm": [120]}, {"bpm": 10 ** 400},
+    {"transpose": float("inf")}, {"downbeat_shift": float("-inf")}, {"split_point": float("nan")}, {"key_fifths": {}}],
+    ids=lambda settings: repr(settings)[:40])
+def test_settings_that_make_no_sense_are_refused(client, settings):         # noqa: F811
+    job_id = _saved_song()
+    before = _open(client, job_id)
+    answer = _change(client, job_id, settings=settings)
+    assert answer.status_code == 400 and answer.get_json()["error_type"] == "validation"
+    assert _open(client, job_id) == before
+
+
+def test_whatever_the_title_the_score_can_be_opened(client, tmp_path):      # noqa: F811
+    job_id = _saved_song()
+
+    def printed() -> str:
+        return ET.fromstring(client.get(f"/api/jobs/{job_id}/files/sheet.musicxml").get_data()).find("work/work-title").text
+
+    song = _change(client, job_id, title="\x07Für\x01\u2028\ud800Elise & <Co> \U0001f3b9\n").get_json()
+    assert song["title"] == song["transcription"]["title"] == printed() == "Für Elise & <Co> \U0001f3b9"
+    assert _change(client, job_id, title="\x00\n").status_code == 400        # nothing is left of it
+
+    # One that was stored like this before is put right when it is worked on.
+    [stored] = tmp_path.rglob("transcription.json")
+    stored.write_text(json.dumps({**json.loads(stored.read_text()), "version": 6, "title": "Moon\x0blight"}))
+    assert _open(client, job_id)["title"] == printed() == "Moon light"
+
+
+@pytest.mark.parametrize("announced", [True, False])
+def test_a_change_may_not_be_as_large_as_a_video(client, announced):        # noqa: F811
+    job_id = _saved_song()
+
+    def send(megabytes: float):
+        text = b'{"title": "New", "nothing": "' + b"x" * int(megabytes * 1e6) + b'"}'
+        # A sender need not say how much is coming (the server behind us then says where it ends).
+        how = {"data": text} if announced else {
+            "input_stream": io.BytesIO(text), "environ_overrides": {"wsgi.input_terminated": True}}
+        return client.patch(f"/api/jobs/{job_id}", content_type="application/json", **how)
+
+    assert send(1.9).status_code == 200 and client.get(f"/api/jobs/{job_id}").get_json()["title"] == "New"
+    refused = send(2.2)
+    assert refused.status_code == 413 and refused.get_json()["error"] == "That request is too large."
+
+
+def test_a_second_device_does_not_wipe_out_the_corrections_of_the_first(client):       # noqa: F811
+    job_id = _saved_song()
+    opened = _open(client, job_id)["edits_version"]                         # by both, before either did anything
+    phone = _correct(client, job_id, edits_version=opened,
+                     edits={"deleted": [0, 1], "added": [_note(A, 72, 3.0, 3.5)]})
+    before = client.get(f"/api/jobs/{job_id}").get_json()
+    assert before["transcription"]["edits_version"] == phone["edits_version"] != opened
+
+    laptop = _change(client, job_id, edits_version=opened, edits={"hands": {"5": "L"}},
+                     settings={"transpose": 2}, title="Mine")
+    assert laptop.status_code == 409
+    answer = laptop.get_json()
+    assert answer["error_type"] == "changed_elsewhere" and "another device" in answer["error"]
+    assert answer["job"] == before == client.get(f"/api/jobs/{job_id}").get_json()      # nothing at all has changed
+
+    now = answer["job"]["transcription"]
+    both = {**now["edits"], "hands": {"5": "L"}}
+    assert _correct(client, job_id, edits_version=now["edits_version"], edits=both)["edits"] == both
+
+
+def _as_a_browser(response) -> dict:
+    """What a browser reads in an answer. It is stricter than Python: to it, NaN is no number."""
+    def refuse(name):
+        raise AssertionError(f"{name} in an answer")
+    return json.loads(response.get_data(as_text=True), parse_constant=refuse)
+
+
+def test_a_song_in_no_key_at_all_can_still_be_opened(client, tmp_path):     # noqa: F811
+    job_id = _saved_song()
+    detected = _open(client, job_id)["detected"]
+    # Nothing but a chromatic scale, each key held for just as long.
+    scale = [_note(A + k, 60 + k, 1.0 + k, 2.0 + k) for k in range(12)]
+    changed = _change(client, job_id, edits={"deleted": list(range(len(detected))), "added": scale})
+    assert _as_a_browser(changed)["transcription"]["music"]["key"]["confidence"] == 0.0
+    song = client.get(f"/api/jobs/{job_id}")
+    assert _as_a_browser(song) == changed.get_json()
+
+    # One that was stored with NaN in this place opens again.
+    [stored] = tmp_path.rglob("transcription.json")
+    document = json.loads(stored.read_text())
+    document["music"]["key"]["confidence"] = float("nan")
+    stored.write_text(json.dumps(document))
+    assert "NaN" in stored.read_text()
+    assert _as_a_browser(client.get(f"/api/jobs/{job_id}")) == song.get_json()
+
+
+def test_what_no_browser_could_read_is_not_stored(client, monkeypatch):     # noqa: F811
+    from src import pipeline
+    job_id, really = _saved_song(), pipeline.reinterpret
+    before = _open(client, job_id)
+
+    def mistaken(*args, **kwargs):
+        result = really(*args, **kwargs)
+        result.document["music"]["bpm"] = float("nan")
+        return result
+
+    monkeypatch.setattr(pipeline, "reinterpret", mistaken)
+    answer = _change(client, job_id, edits={"deleted": [1]})
+    assert answer.status_code == 500 and answer.get_json()["error"].startswith("Something went wrong on the server")
+    assert _open(client, job_id) == before
+
+
+def test_corrections_whose_answer_got_lost_can_be_sent_again(client):       # noqa: F811
+    job_id = _saved_song()
+    sent = {"edits": {"hands": {"5": "L"}, "deleted": [2, 1]}, "edits_version": _open(client, job_id)["edits_version"]}
+    assert [_change(client, job_id, **sent).status_code for _ in range(2)] == [200, 200]
+    assert _change(client, job_id, **{**sent, "edits": {}}).status_code == 409
+
+
+def test_the_last_change_of_a_page_that_is_closed_is_kept(client):          # noqa: F811
+    """It goes out right behind the one before, whose answer nobody waits for any more."""
+    job_id = _saved_song()
+    based = _open(client, job_id)["edits_version"]
+    first = {"edits_version": based, "edits": {"deleted": [1]}}
+    last = {"edits_version": based, "edits": {"deleted": [1, 2]}, "edits_sent": first["edits"]}
+
+    def after(before: dict, *changes) -> tuple:
+        _correct(client, job_id, edits=before)
+        return [_change(client, job_id, **change).status_code for change in changes], _open(client, job_id)["edits"]["deleted"]
+
+    assert after({}, first, last) == ([200, 200], [1, 2])
+    assert after({}, last, first) == ([200, 409], [1, 2])                   # one overtook the other: the newer one stays
+    assert after({"deleted": [7]}, last) == ([409], [7])                    # this was done on another device
+    # The one before may have been refused. That is no reason to refuse this one, nor to let it through.
+    unlucky = {**last, "edits_sent": {"deleted": [10 ** 6]}}
+    assert after({}, unlucky) == ([200], [1, 2]) and after({"deleted": [7]}, unlucky) == ([409], [7])
+    # Without it nothing is taken for granted, not even that there are no corrections.
+    elsewhere = {"edits_version": "of another day", "edits": {"deleted": [3]}, "edits_sent": None}
+    assert after({}, elsewhere) == ([409], [])
+
+
+def test_the_version_of_corrections_differs_when_they_do_and_only_then(client, tmp_path):    # noqa: F811
+    job_id = _saved_song()
+
+    def version(**body) -> str:
+        sent = _correct(client, job_id, **body)["edits_version"]
+        assert sent == _open(client, job_id)["edits_version"]
+        return sent
+
+    none = version()
+    assert isinstance(none, str) and none
+    seen = [none] + [version(edits=edits) for edits in (
+        {"deleted": [1]}, {"deleted": [2]}, {"kept": [1]}, {"hands": {"1": "L"}}, {"hands": {"1": "R"}}, {"deleted": [1, 2]},
+        {"changed": {"1": {"end": 9.0}}}, {"added": [_note(A, 60, 1.0, 2.0)]}, {"added": [_note(A, 60, 1.0, 2.1)]})]
+    assert len(set(seen)) == len(seen)
+    assert version(settings={"transpose": 12}, title="Other") == seen[-1]   # these are no corrections
+    assert version(edits={"deleted": [2, "1", 2]}) == seen[6]               # the same, said in another way
+    assert version(edits={}) == none                                        # all taken back
+    stored = [path.read_text() for path in tmp_path.rglob("transcription.json")]
+    assert stored and not any("edits_version" in text for text in stored)   # it is worked out when it is sent
 
 
 @pytest.fixture()
@@ -611,6 +817,40 @@ def test_a_song_can_be_deleted_while_it_is_being_corrected(busy, tmp_path):
     assert correction.result()[0] == 200 and deletion.result() == (200, {"ok": True})
     assert busy.ask("PATCH", edits={})[0] == busy.ask("GET")[0] == 404
     assert not [path for path in tmp_path.rglob("*") if path.is_file()]     # and nothing is left behind
+
+
+def test_only_a_few_wait_for_the_same_song(busy):
+    """Everyone who waits keeps the server, which does eight things at a time, from doing something else."""
+    changes = [busy.meanwhile("PATCH", edits={"deleted": [k]}) for k in range(8)]
+    refused = [change.result() for change in islice(as_completed(changes, timeout=30), 5)]
+    for status, answer in refused:
+        assert (status, answer["error_type"]) == (429, "busy") and "Try again in a moment" in answer["error"]
+    other = f"/api/jobs/{_saved_song()}"
+    assert busy.web.app.test_client().get(other).status_code == 200         # it is only this song that is busy
+    busy.finish.set()
+    assert sorted(change.result()[0] for change in changes) == [200] * 3 + [429] * 5
+    assert busy.ask("GET")[0] == 200 and not busy.web._lines                # and nobody is left standing in line
+
+
+def test_a_slow_connection_holds_up_nobody(client):                         # noqa: F811
+    job, asked, here = f"/api/jobs/{_saved_song()}", threading.Event(), threading.Event()
+
+    class Slow(io.BytesIO):
+        def readinto(self, buffer):
+            asked.set()
+            assert here.wait(30)
+            return super().readinto(buffer)
+
+    text = b'{"title": "Through at last"}'
+    with ThreadPoolExecutor() as pool:
+        change = pool.submit(client.patch, job, input_stream=Slow(text), content_length=len(text),
+                             content_type="application/json")
+        assert asked.wait(30)
+        try:
+            assert pool.submit(client.get, job).result(timeout=10).get_json()["title"] == "Demo"
+        finally:
+            here.set()
+        assert change.result().get_json()["title"] == "Through at last"
 
 
 def test_nobody_waits_for_ever(busy, monkeypatch):
