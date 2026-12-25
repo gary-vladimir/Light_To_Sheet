@@ -130,6 +130,7 @@ def valid_id(value: str) -> str:
 # A few locks for all songs: two songs that share one wait for each other now
 # and then, and nothing has to be tidied up.
 _turns = [threading.Lock() for _ in range(64)]
+PATIENCE_SECONDS = 20
 
 
 def in_turn(handler):
@@ -137,12 +138,19 @@ def in_turn(handler):
 
     A song is read, worked on for a moment and written back as a whole. If two
     changes overlapped, such as a correction and a setting made within the
-    same second, each would write back the song without the other.
+    same second, each would write back the song without the other. That is
+    a matter of a second or two. Whatever takes much longer is stuck, and must
+    not lock everybody else out: then they go ahead.
     """
     def wrapper(user, job_id: str):
         job_id = valid_id(job_id)
-        with _turns[hash((user["uid"], job_id)) % len(_turns)]:
+        turn = _turns[hash((user["uid"], job_id)) % len(_turns)]
+        mine = turn.acquire(timeout=PATIENCE_SECONDS)
+        try:
             return handler(user, job_id)
+        finally:
+            if mine:
+                turn.release()
     wrapper.__name__ = handler.__name__
     return wrapper
 

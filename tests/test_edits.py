@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import random
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -151,7 +153,7 @@ def test_added_notes_have_no_say_in_which_hand_plays_the_others(colours):
         assert len(color) == 2 and all(notes[n["id"]]["color"] == color[n["hand"]] for n in crossed)
 
 
-def test_a_changed_note_keeps_its_loudness_and_rings_until_the_same_moment():
+def test_a_changed_note_keeps_its_loudness_and_the_moment_it_falls_silent():
     song = [Note(midi=60 + i % 5, start=i * 0.5, end=i * 0.5 + 0.4, velocity=50 + i) for i in range(16)]
     song[6].ring = 1.0                                                      # from 3.0 to 3.4, heard until 4.4
 
@@ -160,12 +162,13 @@ def test_a_changed_note_keeps_its_loudness_and_rings_until_the_same_moment():
         assert note["velocity"] == 56
         return note.get("ring", 0)
 
-    assert ring_when(end=3.2) == pytest.approx(1.2)
     assert ring_when(end=3.9) == pytest.approx(0.5)
     assert ring_when(end=4.6) == 0
-    assert ring_when(start=3.3, end=3.6) == pytest.approx(0.8)
-    assert ring_when(midi=72) == pytest.approx(1.0)
-    assert ring_when(start=1.0, end=1.4) == 0                               # it was over before the sound began
+    assert ring_when(start=3.2) == ring_when(midi=72) == pytest.approx(1.0)
+    assert ring_when(start=2.7, end=3.1) == pytest.approx(1.3)              # moved, as long as it was
+    assert ring_when(start=1.0, end=1.4) == 0                               # over before the sound had begun
+    # Who makes a note shorter wants it to be over there.
+    assert ring_when(end=3.2) == ring_when(start=2.9, end=3.1) == 0
 
 
 def test_an_added_note_is_as_loud_as_its_hand_is_there():
@@ -466,20 +469,59 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
     assert _open(client, job_id) == before
 
 
-def test_changes_made_at_the_same_moment_are_all_kept(client, monkeypatch):    # noqa: F811
+@pytest.fixture()
+def busy(client, monkeypatch):                                              # noqa: F811
+    """A song on whose notes the server works until it is told to ``finish``; ``started`` says that it has begun."""
     import app as web
 
-    job_id = _saved_song()
-    reinterpret = web.reinterpret
+    work = SimpleNamespace(web=web, job=f"/api/jobs/{_saved_song()}", started=threading.Event(), finish=threading.Event())
 
     def slowly(*args):
-        time.sleep(0.2)                                                     # so that the changes overlap for sure
+        work.started.set()
+        assert work.finish.wait(30)
         return reinterpret(*args)
 
+    def ask(method, **body):
+        answer = web.app.test_client().open(work.job, method=method, json=body or None)
+        return answer.status_code, answer.get_json()
+
     monkeypatch.setattr(web, "reinterpret", slowly)
-    changes = [{"edits": {"deleted": [1]}}, {"settings": {"transpose": 3}}, {"title": "Both"}]
+    work.ask = ask
     with ThreadPoolExecutor() as pool:
-        answers = list(pool.map(lambda body: web.app.test_client().patch(f"/api/jobs/{job_id}", json=body), changes))
-    assert [answer.status_code for answer in answers] == [200, 200, 200]
-    after = _open(client, job_id)
+        work.meanwhile = lambda *args, **body: pool.submit(ask, *args, **body)
+        yield work
+        work.finish.set()
+
+
+def test_changes_made_at_the_same_moment_are_all_kept(busy):
+    changes = [busy.meanwhile("PATCH", **body) for body in (
+        {"edits": {"deleted": [1]}}, {"settings": {"transpose": 3}}, {"title": "Both"})]
+    time.sleep(0.2)                                                         # they are all there by now
+    busy.finish.set()
+    assert [change.result()[0] for change in changes] == [200, 200, 200]
+    after = busy.ask("GET")[1]["transcription"]
     assert (after["edits"]["deleted"], after["settings"]["transpose"], after["title"]) == ([1], 3, "Both")
+
+
+def test_a_song_can_be_deleted_while_it_is_being_corrected(busy, tmp_path):
+    correction = busy.meanwhile("PATCH", edits={"deleted": [1]})
+    assert busy.started.wait(30)
+    deletion = busy.meanwhile("DELETE")
+    time.sleep(0.2)
+    assert not deletion.done()                                              # one after the other
+    busy.finish.set()
+    assert correction.result()[0] == 200 and deletion.result() == (200, {"ok": True})
+    assert busy.ask("PATCH", edits={})[0] == busy.ask("GET")[0] == 404
+    assert not [path for path in tmp_path.rglob("*") if path.is_file()]     # and nothing is left behind
+
+
+def test_nobody_waits_for_ever(busy, monkeypatch):
+    monkeypatch.setattr(busy.web, "PATIENCE_SECONDS", 0.1)
+    stuck = busy.meanwhile("PATCH", edits={"deleted": [1]})
+    assert busy.started.wait(30)
+    status, job = busy.ask("GET")
+    assert status == 200 and job["transcription"]["edits"]["deleted"] == []
+    assert not stuck.done()
+    busy.finish.set()
+    assert stuck.result()[0] == 200
+    assert busy.ask("GET")[1]["transcription"]["edits"]["deleted"] == [1]   # and all is well again
