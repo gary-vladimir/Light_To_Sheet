@@ -93,12 +93,14 @@ export function openMenu() {
   if (!picked()) return;
   menu.hidden = false;
   fill();
+  if (roll.covered) roll.reveal(picked());
 }
 
 export function closeMenu() {
   if (menu.hidden) return;
   const inside = menu.contains(document.activeElement);
   menu.hidden = true;
+  roll.covered = 0;
   if (inside) $("roll").focus({ preventScroll: true });
 }
 
@@ -125,8 +127,14 @@ function fill() {
 
 /** Put a card beside a note, on the side with more room, so that the note itself stays free. */
 export function putBeside(card, note) {
-  if (asSheet.matches) { card.style.left = card.style.top = ""; return; }
   const g = roll.geometry(), box = roll.canvas.getBoundingClientRect(), [left, width] = g.blockX(note.midi);
+  if (asSheet.matches) {
+    card.style.left = card.style.top = "";
+    const over = box.top + g.laneH - card.getBoundingClientRect().top;
+    roll.covered = over > 20 ? over : 0;                 // a little of it doesn't matter
+    return;
+  }
+  roll.covered = 0;
   const w = card.offsetWidth, h = card.offsetHeight, gap = 26;
   const right = left + width + gap, room = g.w - 8 - w;
   const x = right <= room || g.w - left - width >= left ? right : left - gap - w;

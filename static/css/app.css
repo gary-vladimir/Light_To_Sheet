@@ -868,7 +868,7 @@ kbd {
     padding: 4px 4px 4px max(4px, env(safe-area-inset-left));
     border: 0; border-right: 1px solid var(--line);
   }
-  .in-force { flex-direction: column; gap: 0; width: 40px; height: auto; margin: 0; padding: 6px 0 2px; }
+  .sheet-bar .in-force { flex-direction: column; gap: 0; width: 40px; height: auto; margin: 0; padding: 6px 0 2px; }
   .in-force-words, #fix-mode .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .time-sign {
     display: grid; font-family: var(--display); font-size: 20px; font-weight: 600; line-height: 0.88;

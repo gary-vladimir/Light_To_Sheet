@@ -38,6 +38,7 @@ function stop() {
   const { putBack } = checking;
   checking = null;
   $("check-card").hidden = true;
+  roll.covered = 0;
   $("doubts-open").setAttribute("aria-pressed", "false");
   showButton();
   hint(null);
@@ -47,9 +48,9 @@ function stop() {
 
 function go(doubt) {
   checking.at = doubt.key;
+  showCard();
   roll.reveal(doubt, true);
   sound(doubt.midi);
-  showCard();
 }
 
 /** On to the next one that is open, round and round until there is none. */

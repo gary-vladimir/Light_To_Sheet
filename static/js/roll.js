@@ -35,6 +35,7 @@ export class RollView {
     this.notes = [];
     this.removed = [];                 // notes taken out by hand; drawn only over the video
     this.selected = null;              // id of the note being corrected
+    this.covered = 0;                  // pixels at the lower end of the lanes that something lies over
     this.bars = [];
     this.window = USUAL_WINDOW;
     this.xray = false;
@@ -160,14 +161,14 @@ export class RollView {
    * Says whether anything had to move.
    */
   reveal(note, centre = false) {
-    const g = this.geometry(), [left, width] = g.blockX(note.midi);
-    const away = centre || g.yOf(note.start) < 12 || g.yOf(note.end) > g.laneH - 6;
+    const g = this.geometry(), [left, width] = g.blockX(note.midi), floor = g.laneH - this.covered;
+    const away = centre || g.yOf(note.start) < 12 || g.yOf(note.end) > floor - 6 || (this.covered > 0 && g.yOf(note.start) > floor);
     const aside = Boolean(this.view) && (centre || left < 0 || left + width > g.w);
     if (aside) {
       this.view.from = whiteIndex(note.midi) + 0.5 - this.view.span / 2;
       this._lay();
     }
-    if (away) this.glide(note.start - this.window * 0.35);
+    if (away) this.glide(note.start - this.window * (1 - 0.65 * floor / g.laneH));
     return away || aside;
   }
 
