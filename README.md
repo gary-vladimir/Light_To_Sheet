@@ -33,7 +33,7 @@ In the web app the result opens in a studio: the piano roll and the score, side
 by side or one of them alone (<kbd>V</kbd>), with one playhead through both and a
 built-in piano. On a phone, one of them fills the screen.
 
-- **Practise.** Connect a MIDI keyboard or tap the keys on the screen, choose a
+- **Practise.** Connect a digital piano or tap the keys on the screen, choose a
   hand, and the song waits at every chord until you have found it. Afterwards it
   says which bars held you up and repeats them more slowly. Or play along: slow
   it down, mute a hand, loop a few bars, switch on a metronome that ticks on the
@@ -306,7 +306,7 @@ All endpoints except `/api/config` and `/api/ready` need `Authorization: Bearer 
 | `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Closing the connection stops the work. |
 | `GET /api/jobs` | Your songs, newest first. |
 | `GET /api/jobs/<id>` | One song with its full transcription. |
-| `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, with or without chord names, fingering and dynamics, and/or correct notes. `settings` and `edits` each replace what was there. `edits` is `{deleted: [ids], hands: {id: "L" \| "R"}, changed: {id: {midi?, start?, end?}}, added: [{id, midi, start, end, hand}], dismissed: [positions in maybe], kept: [ids]}`, every part optional. Ids are positions in `detected`; added notes count from 1,000,000. Times are seconds of the video, pitches as detected (before transposition). |
+| `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, with or without chord names, fingering and dynamics, and/or correct notes. `settings` and `edits` each replace what was there. `edits` is `{deleted: [ids], hands: {id: "L" \| "R"}, changed: {id: {midi?, start?, end?}}, added: [{id, midi, start, end, hand}], dismissed: [positions in maybe], kept: [ids]}`, every part optional. Ids are positions in `detected`; added notes count from 1,000,000. Times are seconds of the video, pitches as detected (before transposition). Send `edits_version` (from the song as opened) with `edits`: if the corrections have changed since, on another device say, nothing is stored and the answer is 409 `changed_elsewhere` with the song as `job`. `edits_sent` holds corrections that were sent just before and are not yet answered. 429 `busy` when two requests already wait for this song. |
 | `DELETE /api/jobs/<id>` | Delete a song. |
 | `GET /api/jobs/<id>/files/<name>` | One of the files above (`?download=1` to save it under the song's name). |
 

@@ -1,5 +1,5 @@
 // Practising: the song waits at every chord until its keys have been found, on
-// a MIDI keyboard or on the keys drawn under the piano roll. What there is to
+// a digital piano or on the keys drawn under the piano roll. What there is to
 // play and how it goes is worked out in practice-steps.js; here that meets the
 // player, the keys, the score and the page.
 //
@@ -17,6 +17,7 @@ import { currentView, showView, small } from "./layout.js";
 import { Keys } from "./practice-keys.js";
 import { barsOf, describeBar, momentsOf, nameBars, pack, recapOf, Steps, summaryOf, unpack } from "./practice-steps.js";
 import { drawBars, drawKeysToPress, drawNext } from "./practice-view.js";
+import { howToBegin, howToGoOn, howToStart, listOf } from "./practice-words.js";
 import { currentDoc, on, overview, player, roll, sheet, state } from "./studio.js";
 import { endLoop, loopBars, setSpeed } from "./transport.js";
 
@@ -24,7 +25,8 @@ const opener = $("practice-open"), bar = $("practice-bar"), says = $("practice-s
 const touch = window.matchMedia("(pointer: coarse)");
 
 const FINGER = 36, MOUSE = 18;         // how wide a white key has to be, in pixels, to be hit with these
-const LOST = 0.8;                      // seconds of waiting after which the notes are named as well
+const LOST = 0.8;                      // seconds of waiting after which the notes are named as well …
+const STUCK = 8;                       // … and after which somebody may not know that the page can't hear their piano
 const SETTLED = 350;                   // ms after which a pause is one, and not the beginning of a drag
 const SONGS = 20;                      // so many songs are remembered
 
@@ -42,6 +44,8 @@ let summary = null, summed = false;    // what is said about a go (at first the 
 let intro = "";                        // what to say before the song starts
 let detour = null;                     // the passage repeated from here, and the speed to go back to afterwards
 let timer = 0;
+let lively = 0, alarm = 0;             // when something happened last, and a timer for when nothing does
+let stuck = false;                     // the song waits, and nothing comes
 let undo = [];                         // what has to be put back when practising ends
 
 // ============================================================
@@ -67,6 +71,9 @@ function open() {
   roll.showKeys(null);                 // however close somebody has been looking
   const { window: seconds } = roll, view = currentView();
   if (!small.matches && view === "sheet") showView("both");
+  // Whoever chooses a hand here chooses the one to play; the app plays the other.
+  const muted = [$("hand-L"), $("hand-R")].filter((button) => button.getAttribute("aria-pressed") === "false");
+  for (const button of muted) button.click();
   sheet.jump();                        // wherever the score has been scrolled to
   sizes.observe($("roll"));
   overview.lane = lane;
@@ -76,6 +83,7 @@ function open() {
     overview.lane = null;
     overview.canvas.removeEventListener("pointermove", tellBar);
     overview.canvas.title = "";
+    for (const button of muted) button.click();
     if (!small.matches && view === "sheet" && currentView() === "both") showView(view);
     roll.keysHeight = 0;
     roll.showKeys(null);
@@ -88,6 +96,8 @@ function close() {
   if (!steps) return;
   if (player.waiting) player.pause();  // the silence lasts, instead of the song running off
   clearTimeout(timer);
+  clearTimeout(alarm);
+  stuck = false;
   steps.stop(waited);
   save();
   if (detour) backToWhole();
@@ -191,6 +201,21 @@ function noted(ms) {
 /** After whatever has changed: how far the song may go now, and what the page shows. */
 function refresh() {
   player.setHold(steps.hold);
+  lively = performance.now();
+  clearTimeout(alarm);
+  if (ready) alarm = setTimeout(() => { state.dirty = true; }, STUCK * 1000 + 50);
+  offer();
+  state.dirty = true;
+}
+
+/** Nothing comes for a while, though the song waits: does somebody play a piano that can't be heard? */
+function isStuck() {
+  const waits = player.playing ? player.waited > STUCK : ready && !summary && !intro;
+  return wait && waits && keys.untried && performance.now() - lively > STUCK * 1000;
+}
+
+/** The buttons beside the words. */
+function offer() {
   const stopped = !player.playing;
   const act = $("practice-act");
   act.hidden = !(stopped && summary && summary.from !== null);
@@ -199,8 +224,7 @@ function refresh() {
     act.textContent = `Repeat ${summary.from === summary.to ? "it" : "them"}${slower}`;
   }
   $("practice-whole").hidden = !(stopped && detour);
-  $("practice-midi").hidden = !(ready && keys.offered && !detour);
-  state.dirty = true;
+  $("practice-midi").hidden = !(keys.askable && (stuck || (ready && !detour)));
 }
 
 player.addEventListener("state", () => {
@@ -251,6 +275,7 @@ on("frame", () => {
   }
   moveKeys();
   markScore();
+  if (stuck !== isStuck()) { stuck = !stuck; offer(); }
   const text = words();
   if (says.textContent !== text) says.textContent = text;
 });
@@ -287,7 +312,7 @@ function backToWhole() {
 }
 $("practice-whole").addEventListener("click", () => {
   summary = null;
-  intro = "The whole song again. Play the marked keys to go on from here.";
+  intro = `The whole song again. ${howToStart(keys, wait)} to go on from here.`;
   backToWhole();
 });
 
@@ -311,6 +336,7 @@ const keys = new Keys({
   /** A key goes down: whose note that is, and what comes of it. */
   press(midi) {
     const running = player.playing;
+    lively = performance.now();
     if (!running && !ready) return {};           // while the song is paused somebody may play what they like
     if (!running) startGoIfRepeated();
     const { hand, note, done, leap } = steps.press(midi, player.time, { rate: player.rate, waited: player.waited, running });
@@ -406,17 +432,18 @@ function markScore() {
 }
 
 // ---- in words ----
-const list = (words) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}` : words[0]);
-
 function words() {
   if (summary) return summary.text;
   const { next } = steps;
   if (!next) return player.loop ? "There is nothing for you to play in these bars." : "";
+  if (stuck) return howToGoOn(keys);
   const comesLater = (next.due - player.time) / player.rate > 4 ? `You come in at bar ${next.moment.bar + 1}.` : "";
   if (player.playing) {
     if (player.waited < LOST) return comesLater;
-    return `Waiting for ${list(next.moment.notes.filter((n) => !next.found.has(n.midi)).map((n) => n.name || midiName(n.midi)))}`;
+    if (keys.lost.length) return howToGoOn(keys);
+    return `Waiting for ${listOf(next.moment.notes.filter((n) => !next.found.has(n.midi)).map((n) => n.name || midiName(n.midi)))}`;
   }
   if (!ready) return "Press play to go on.";
-  return [intro || keys.news, wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
+  if (!intro) return [howToBegin(keys, wait), comesLater].filter(Boolean).join(" ");
+  return [intro, wait ? "" : "The song won't wait.", comesLater].filter(Boolean).join(" ");
 }

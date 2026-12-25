@@ -80,6 +80,7 @@ class Key:
 _MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
 _MINOR_SCALE = (0, 2, 3, 5, 7, 8, 9, 10, 11)
 _FOREIGN_NOTE_COST = 1.0
+_EVEN = 0.25                 # in music with a key, some of the twelve notes are hardly ever played
 
 
 def detect_key(notes: list[Note], fifths: int | None = None) -> Key:
@@ -92,13 +93,12 @@ def detect_key(notes: list[Note], fifths: int | None = None) -> Key:
     much like A major, but its G naturals do not belong there. With
     ``fifths`` the signature is given and only major or minor is decided.
     """
-    if not notes:
-        return Key(0, False, 0.0)
     weight = np.zeros(12)
     for n in notes:
         weight[n.midi % 12] += min(max(n.duration, 0.05), 2.0)
-    if weight.sum() <= 0:
-        return Key(0, False, 0.0)
+    if np.ptp(weight) <= _EVEN * weight.max():
+        # No notes, or a chromatic scale: no key fits it any better than the others.
+        return Key(fifths or 0, False, 0.0)
     share = weight / weight.sum()
 
     scores = []
