@@ -30,10 +30,15 @@ function pressed(e) {
   return e.shiftKey ? [`${held}Shift+${key}`, `${held}${key}`] : [`${held}${key}`];
 }
 
+// A button that was clicked keeps the focus without showing it: nobody means it when
+// they press the space bar. (Asked as the focus comes; with a key it would show.)
+let quiet = null;
+document.addEventListener("focusin", (e) => { quiet = e.target.matches(":focus-visible") ? null : e.target; });
+
 // Whether what has the focus wants this key for itself. A button and a tick box
-// only want to be pressed; the arrows and letters still work after a click on one.
+// only want to be pressed; the arrows and letters still work while they have it.
 function wanted(el, key) {
-  if (el.tagName === "BUTTON" || el.type === "checkbox") return key === " " || key === "Enter";
+  if (el.tagName === "BUTTON" || el.type === "checkbox") return el !== quiet && (key === " " || key === "Enter");
   return el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName);
 }
 
