@@ -27,6 +27,11 @@ const look = () => page.eval(() => {
   return { time: player.time, playing: player.playing, waiting: player.waiting, hold: player.holdAt, loop: player.loop,
     rate: player.rate, lit: [...roll.keyColors], shown: roll.shown, says: document.querySelector("#practice-say").textContent };
 });
+/** What practising puts on the page and has to take away again. */
+const extras = () => page.eval(() => {
+  const { player, roll, overview, sheet } = window.video2notes;
+  return [{ ...player.mine }, roll.layers.length, roll.tools.length, roll.shown, overview.lane, sheet.marks.size];
+});
 const says = (pattern) => page.waitFor((p) => new RegExp(p).test(document.querySelector("#practice-say").textContent), { args: [pattern.source] });
 const isShown = (selector) => page.eval((s) => Boolean(document.querySelector(s).offsetParent), selector);
 
@@ -50,7 +55,9 @@ const play = (list, { slowBar = -1, pause = 0 } = {}) => page.eval(async (list, 
 
 const space = async () => { await page.eval(() => document.activeElement.blur()); await page.key(" "); };
 
+let bare;
 test("the first notes start the song, and it waits for the next ones", async () => {
+  bare = await extras();
   await page.click("#practice-open");
   await says(/Listening to Test Piano/);
   const [first, second, third] = await moments();
@@ -121,10 +128,7 @@ test("without waiting, the song runs on and what was hit is counted", async () =
 test("switched off, nothing of it stays", async () => {
   await page.click("#practice-done");
   assert.deepEqual([(await look()).hold, await isShown("#practice-bar")], [null, false]);
-  assert.deepEqual(await page.eval(() => {
-    const { player, roll, overview, sheet } = window.video2notes;
-    return [player.mine, roll.layers.length, roll.tools.length, roll.shown, overview.lane, sheet.marks.size];
-  }), [{ L: false, R: false }, 0, 0, null, null, 0]);
+  assert.deepEqual(await extras(), bare);
 });
 
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
