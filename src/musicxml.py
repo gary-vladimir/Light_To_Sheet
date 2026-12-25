@@ -32,6 +32,13 @@ def _rest_xml(seg: Segment, clef: str) -> str:
             f"<display-octave>{octave}</display-octave></rest>")
 
 
+def _tuplet_xml(seg: Segment) -> str:
+    """The figure over a triplet; under a beam it needs no bracket."""
+    if seg.tuplet == "stop":
+        return '<tuplet type="stop"/>'
+    return f'<tuplet type="start" bracket="{"yes" if seg.bracket else "no"}"/>'
+
+
 def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
               clef: str, stem: str = "") -> list[str]:
     """XML for one segment (all pitches of a chord, or one rest).
@@ -54,8 +61,7 @@ def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
                            "<normal-notes>2</normal-notes></time-modification>")
         out.append(f"<staff>{staff}</staff>")
         if seg.tuplet:
-            out.append(f'<notations><tuplet type="{seg.tuplet}"'
-                       + (' bracket="yes"' if seg.tuplet == "start" else "") + "/></notations>")
+            out.append("<notations>" + _tuplet_xml(seg) + "</notations>")
         out.append("</note>")
         return out
 
@@ -99,8 +105,7 @@ def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
         if tie_out:
             notations.append('<tied type="start"/>')
         if seg.tuplet and index == 0:
-            notations.append(f'<tuplet type="{seg.tuplet}"'
-                             + (' bracket="yes"' if seg.tuplet == "start" else "") + "/>")
+            notations.append(_tuplet_xml(seg))
         if seg.fermata and index == 0:
             notations.append("<fermata/>")
         if seg.rolled:
@@ -244,12 +249,18 @@ def score_to_musicxml(score: Score) -> str:
             shift = measure.octaves[staff]
             if shift and before[staff] != shift:
                 lines.append(_octave_xml(staff, shift))                 # the line begins with this bar
+            # ... and ends with it. The end is written behind the voice that strikes
+            # last: OSMD takes what it has read last for the last note under the line.
+            ends = shift and following[staff] != shift
+            held_last = bool(held) and held[-1].start > moving[-1].start
             names = list(measure.chords) if staff == TREBLE else []
             for seg in moving:
                 while names and names[0][0] < seg.start + seg.ticks:
                     tick, chord = names.pop(0)
                     lines.append(_harmony_xml(chord, tick - seg.start, key))
                 lines += _note_xml(seg, staff, _VOICE[staff][0], key, printed, clef, stems[0])
+            if ends and not held_last:
+                lines.append(_octave_xml(staff, shift, stop=True))
             if held:
                 lines.append(f"<backup><duration>{score.measure_ticks}</duration></backup>")
                 cursor = 0
@@ -260,8 +271,8 @@ def score_to_musicxml(score: Score) -> str:
                     cursor = seg.start + seg.ticks
                 if cursor < score.measure_ticks:
                     lines.append(_forward_xml(score.measure_ticks - cursor, staff))
-            if shift and following[staff] != shift:
-                lines.append(_octave_xml(staff, shift, stop=True))      # ... and ends with it
+            if ends and held_last:
+                lines.append(_octave_xml(staff, shift, stop=True))
             if staff == TREBLE:
                 lines.append(f"<backup><duration>{score.measure_ticks}</duration></backup>")
         if measure.number == len(score.measures):

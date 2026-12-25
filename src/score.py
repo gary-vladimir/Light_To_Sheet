@@ -53,6 +53,7 @@ class Segment:
     tie_in: bool = False                    # every pitch continues from the symbol before
     tied_out: tuple[int, ...] = ()          # the pitches that continue into the next symbol
     tuplet: str = ""                        # "start" | "stop" | ""
+    bracket: bool = False                   # on the first note of a triplet no beam holds together
     beams: tuple[str, ...] = ()             # one entry per beam level
     full_bar_rest: bool = False
     covered: bool = False                   # a rest while the staff's other voice sounds
@@ -311,8 +312,8 @@ def _voice(quantised: list[_Quantised], beat_ticks: int, measure_ticks: int,
            triplets: set[int] = frozenset(), beside: list[_Chord] = ()) -> list[_Chord]:
     """One hand as a line of ``(start, end, pitches, ids, held)`` chords, in tick order.
 
-    ``beside`` are the chords the same hand holds meanwhile. To strike one it
-    lets go of this line, unless a key clearly stays down.
+    ``beside`` are the chords the same hand holds meanwhile. Where it strikes
+    one, this line ends as well, unless its key stays down.
     """
     chords: dict[int, list[_Quantised]] = {}
     for q in quantised:
@@ -325,7 +326,7 @@ def _voice(quantised: list[_Quantised], beat_ticks: int, measure_ticks: int,
         end = max(q.off for q in members)
         nxt = starts[i + 1] if i + 1 < len(starts) else None
         strike = next((s for s in strikes if s > start), None)
-        if strike is not None and end < strike + EIGHTH and (nxt is None or strike < nxt):
+        if strike is not None and end <= strike and (nxt is None or strike < nxt):
             nxt = strike
         if nxt is not None:
             if end > nxt:
@@ -641,7 +642,8 @@ def _engrave_staff(
         silence(cursor, n_measures * measure_ticks)
 
     for segments in bars:
-        # Triplet brackets, one per beat.
+        _beam(segments, beat_ticks, measure_ticks)
+        # Triplets, one per beat.
         by_beat: dict[int, list[Segment]] = {}
         for seg in segments:
             if seg.triplet:
@@ -650,7 +652,7 @@ def _engrave_staff(
             if len(group) >= 2:
                 group[0].tuplet = "start"
                 group[-1].tuplet = "stop"
-        _beam(segments, beat_ticks, measure_ticks)
+                group[0].bracket = not all(seg.beams for seg in group)
     return bars
 
 
