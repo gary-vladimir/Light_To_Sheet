@@ -402,12 +402,16 @@ function point(place) {
   playhead.style.height = barCursor.style.height = `${bar.h * scale + 16}px`;
 }
 
-/** The notes that sound take the colour of their hand. */
+/** The notes that sound take the colour of their hand, and so do those to be played next when somebody practises. */
 function light(time) {
   const sounding = new Map();
   for (const note of player.notes) {
     if (note.start > time) break;
     if (note.end > time) sounding.set(note.id, note.hand);
+  }
+  // Practising marks them in the studio's score. While notes are corrected, the marks there mean something else.
+  if ($("fix-mode").getAttribute("aria-pressed") !== "true") {
+    for (const [id, hand] of sheet.marks) if (hand !== "removed") sounding.set(id, hand);
   }
   for (const [id, heads] of lit) {
     if (sounding.has(id)) continue;

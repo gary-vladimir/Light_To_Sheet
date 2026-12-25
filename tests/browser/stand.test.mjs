@@ -132,6 +132,32 @@ test("while the song plays, the pages turn by themselves", async () => {
   await close();
 });
 
+test("notes that are marked for practising are lit, marks of corrections aren't", async () => {
+  const lit = () => page.eval(() => document.querySelectorAll("#stand [data-lit]").length);
+  const mark = async (hand) => {
+    await page.eval((hand) => {
+      const { player, sheet, state } = window.video2notes;
+      sheet.setMarks(new Map(player.notes.slice(0, 3).map(({ id }) => [id, hand])));
+      state.dirty = true;
+    }, hand);
+    await page.sleep(100);
+  };
+  const correcting = () => page.eval(() => document.querySelector("#fix-mode").click());
+  await page.eval(() => { const { player } = window.video2notes; player.seek(player.start); });
+  await open();
+  await mark("R");
+  assert.ok(await lit() >= 3, "before anything is played");
+  await mark("removed");
+  assert.equal(await lit(), 0);
+  await correcting();
+  await mark("R");
+  assert.equal(await lit(), 0);
+  await correcting();
+  await mark("removed");
+  await page.eval(() => window.video2notes.sheet.setMarks(new Map()));
+  await close();
+});
+
 test("afterwards the studio is as it was", async () => {
   await page.size({ width: 1280, height: 800 });
   await page.click("#tab-sheet");
