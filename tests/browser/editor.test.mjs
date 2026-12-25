@@ -65,14 +65,14 @@ const place = (midi, t, on = page) => on.eval((midi, t) => {
   const { roll } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry(), [left, width] = g.blockX(midi);
   return { x: box.left + left + width / 2, y: box.top + g.yOf(t) };
 }, midi, t);
-/** A white key and a moment in sight, with nothing near them. There are some keys above it, also where a video shows only part of a keyboard. */
+/** A white key and a moment in sight, with nothing near them and room for a few keys more on its right. */
 const emptySpot = (on = page) => on.eval(() => {
   const { roll } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry();
   const near = (n, midi, t) => Math.abs(n.midi - midi) < 3 && n.end > t - 0.4 && n.start < t + 1.6;
   for (let y = g.laneH * 0.7; y > g.laneH * 0.4; y -= 5) {
-    for (let midi = Math.min(84, roll.high - 8); midi > 40; midi--) {
+    for (let midi = 84; midi > 40; midi--) {
       const t = g.timeAt(y), [left, width] = g.blockX(midi);
-      if (![1, 3, 6, 8, 10].includes(midi % 12) && left > 40 && left < g.w - 40 && !roll.notes.some((n) => near(n, midi, t))) return { x: box.left + left + width / 2, y: box.top + y, midi, t };
+      if (![1, 3, 6, 8, 10].includes(midi % 12) && left > 40 && g.blockX(midi + 6)[0] < g.w - 20 && !roll.notes.some((n) => near(n, midi, t))) return { x: box.left + left + width / 2, y: box.top + y, midi, t };
     }
   }
   return null;
