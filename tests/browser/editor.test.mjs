@@ -29,7 +29,8 @@ function doubtful() {
     const response = await fetch(address, options);
     if (!response.ok) return response;
     const job = await response.json(), doc = job.transcription, [a, b] = [doc.detected[2], doc.detected[8]];
-    doc.maybe = [{ midi: 96, start: a.start, end: a.start + 0.5, hand: "R", why: "Smoke hides most of it." },
+    const highest = Math.min(12 * Math.floor(doc.keyboard.midi_high / 12), 96);       // the last C of its keyboard
+    doc.maybe = [{ midi: highest, start: a.start, end: a.start + 0.5, hand: "R", why: "Smoke hides most of it." },
       { midi: 33, start: b.start, end: b.start + 0.5, hand: "L", why: "faint" }];
     doc.edits = { ...doc.edits, dismissed, kept };
     doc.detected.forEach((n, i) => { n.unsure = i === 4; });
@@ -204,9 +205,9 @@ test("doubtful places are asked about one after the other", async () => {
   assert.equal(await text("#doubts-count"), "3 places to check");
   await page.key("Home");
   await page.click("#doubts-open");
-  assert.match(await text("#check-what"), /^C7, right hand.*Smoke hides most of it\.$/);
+  assert.match(await text("#check-what"), /^C\d, right hand.*Smoke hides most of it\.$/);
   await page.key("y");
-  assert.deepEqual((await added()).map((n) => n.midi), [96]);
+  assert.deepEqual((await added()).map((n) => n.midi), [await page.eval(() => window.video2notes.state.job.transcription.maybe[0].midi)]);
   await page.key("y");                                  // the note that isn't sure stays
   assert.match(await text("#check-what"), /^A1, left hand, bar \d+\.$/);
   await page.key("n");
@@ -288,7 +289,7 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   await phone.eval(() => window.video2notes.player.seek(window.video2notes.player.start));
   await phone.tap("#doubts-open");
   await phone.sleep(700);
-  assert.match(await text("#check-what", phone), /^C7/);
+  assert.match(await text("#check-what", phone), /^C\d/);
   const seen = await phone.eval(() => {
     const { roll, state } = window.video2notes, [{ midi, start }] = state.job.transcription.maybe, g = roll.geometry(), [left, width] = g.blockX(midi);
     return { left, right: g.w - left - width, above: g.yOf(start), below: document.querySelector("#check-card").getBoundingClientRect().top - roll.canvas.getBoundingClientRect().top - g.yOf(start) };
