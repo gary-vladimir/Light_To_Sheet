@@ -794,8 +794,7 @@ def api_process(user):
 
         on_progress("save", 0.0, "Saving to your library")
         files = {
-            "transcription.json": json.dumps(result.document, ensure_ascii=False,
-                                             separators=(",", ":")).encode("utf-8"),
+            "transcription.json": _as_stored(result.document),
             "sheet.musicxml": result.musicxml.encode("utf-8"),
             "song.mid": result.midi,
         }
@@ -834,11 +833,21 @@ def api_jobs(user):
     })
 
 
+def _as_stored(document: dict) -> bytes:
+    """A song's document as text that every browser can read."""
+    try:
+        text = json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError as e:
+        # Python would write NaN and never complain, and the song could not be opened
+        # any more. That is a mistake of the engine: don't blame what was asked for.
+        raise RuntimeError(f"This song can't be stored: {e}") from e
+    return text.encode("utf-8")
+
+
 def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription) -> dict:
     """Store a re-notated transcription; returns its document."""
     store.write(uid, job_id, {
-        "transcription.json": json.dumps(result.document, ensure_ascii=False,
-                                         separators=(",", ":")).encode("utf-8"),
+        "transcription.json": _as_stored(result.document),
         "sheet.musicxml": result.musicxml.encode("utf-8"),
         "song.mid": result.midi,
     })
@@ -851,7 +860,8 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
     if raw is None:
         return None
     try:
-        document = json.loads(raw)
+        # A few songs were stored with NaN where it says how sure their key is.
+        document = json.loads(raw, parse_constant=lambda _: 0.0)
     except json.JSONDecodeError:
         return None
     if is_outdated(document):

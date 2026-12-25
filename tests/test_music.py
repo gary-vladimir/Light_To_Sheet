@@ -14,7 +14,7 @@ from src.musicxml import score_to_musicxml
 from src.pipeline import Settings, interpret
 from src.rhythm import analyse_meter
 from src.score import build_score
-from tests.synth import as_notes, demo_song, six_eight, waltz
+from tests.synth import TruthNote, as_notes, demo_song, six_eight, waltz
 
 
 @pytest.mark.parametrize("bpm", [90, 100, 120, 140])
@@ -63,6 +63,14 @@ def test_key_detection():
     # naturals say otherwise.
     from tools.make_sample import song
     assert detect_key(as_notes(song())).fifths == 2
+
+
+def test_a_chromatic_scale_is_in_no_key():
+    for octaves, jitter in ((1, 0.0), (2, 0.0), (1, 0.008), (3, 0.008)):
+        keys = [TruthNote(36 + k, k * 0.5, k * 0.5 + 0.45, "R") for k in range(12 * octaves)]
+        scale = as_notes(keys, jitter=jitter)
+        assert detect_key(scale) == Key(0, False, 0.0) == detect_key([])
+        assert detect_key(scale, fifths=3) == Key(3, False, 0.0)
 
 
 def test_spelling_follows_the_key():

@@ -636,6 +636,48 @@ def test_a_second_device_does_not_wipe_out_the_corrections_of_the_first(client):
     assert _correct(client, job_id, edits_version=now["edits_version"], edits=both)["edits"] == both
 
 
+def _as_a_browser(response) -> dict:
+    """What a browser reads in an answer. It is stricter than Python: to it, NaN is no number."""
+    def refuse(name):
+        raise AssertionError(f"{name} in an answer")
+    return json.loads(response.get_data(as_text=True), parse_constant=refuse)
+
+
+def test_a_song_in_no_key_at_all_can_still_be_opened(client, tmp_path):     # noqa: F811
+    job_id = _saved_song()
+    detected = _open(client, job_id)["detected"]
+    # Nothing but a chromatic scale, each key held for just as long.
+    scale = [_note(A + k, 60 + k, 1.0 + k, 2.0 + k) for k in range(12)]
+    changed = _change(client, job_id, edits={"deleted": list(range(len(detected))), "added": scale})
+    assert _as_a_browser(changed)["transcription"]["music"]["key"]["confidence"] == 0.0
+    song = client.get(f"/api/jobs/{job_id}")
+    assert _as_a_browser(song) == changed.get_json()
+
+    # One that was stored with NaN in this place opens again.
+    [stored] = tmp_path.rglob("transcription.json")
+    document = json.loads(stored.read_text())
+    document["music"]["key"]["confidence"] = float("nan")
+    stored.write_text(json.dumps(document))
+    assert "NaN" in stored.read_text()
+    assert _as_a_browser(client.get(f"/api/jobs/{job_id}")) == song.get_json()
+
+
+def test_what_no_browser_could_read_is_not_stored(client, monkeypatch):     # noqa: F811
+    from src import pipeline
+    job_id, really = _saved_song(), pipeline.reinterpret
+    before = _open(client, job_id)
+
+    def mistaken(*args, **kwargs):
+        result = really(*args, **kwargs)
+        result.document["music"]["bpm"] = float("nan")
+        return result
+
+    monkeypatch.setattr(pipeline, "reinterpret", mistaken)
+    answer = _change(client, job_id, edits={"deleted": [1]})
+    assert answer.status_code == 500 and answer.get_json()["error"].startswith("Something went wrong on the server")
+    assert _open(client, job_id) == before
+
+
 def test_corrections_whose_answer_got_lost_can_be_sent_again(client):       # noqa: F811
     job_id = _saved_song()
     sent = {"edits": {"hands": {"5": "L"}, "deleted": [2, 1]}, "edits_version": _open(client, job_id)["edits_version"]}
