@@ -108,10 +108,10 @@ class Picture:
         self.dark_after = np.minimum.reduce([_over(e, False, 1, FAR - 1) for e in looks])
         self.rise = agreed(cv2.subtract(_over(e, True, 0, NEAR - 1), _over(e, False, -FAR, -2)) for e in looks)
         self.fall = agreed(cv2.subtract(_over(e, True, -NEAR, -1), _over(e, False, 1, FAR - 1)) for e in looks)
-        self.dips = [_over(cv2.morphologyEx(e, cv2.MORPH_BLACKHAT, np.ones((2 * SEAM + 1, 1), np.uint8)), True, -SLACK, SLACK)
-                     for e in looks]
+        seam, gap = np.ones((SEAM, 1), np.uint8), np.ones((2 * SEAM + 1, 1), np.uint8)
+        self.dips = [_over(cv2.morphologyEx(e, cv2.MORPH_BLACKHAT, gap), True, -SLACK, SLACK) for e in looks]
         both = np.minimum.reduce([looks[0]] + [_over(e, True, -1, 1) for e in looks[1:]])
-        self.light = cv2.morphologyEx(both, cv2.MORPH_CLOSE, np.ones((SEAM, 1), np.uint8))  # seams, names filled in
+        self.light = cv2.morphologyEx(both, cv2.MORPH_CLOSE, seam)      # seams and thin letters filled in
 
         self.outlines = self._outlines()
         self.reach = {midi: _wider(shape) for midi, shape in self.outlines.items()}
@@ -163,8 +163,9 @@ class Picture:
                 shape = np.median(np.array(seen), axis=0)
             else:
                 half = 0.3 if key.is_black else 0.5
-                edge = np.arange(3 * s) / s - 1 + key.index
-                shape = np.clip(np.minimum(key.center + half, edge + 1 / s) - np.maximum(key.center - half, edge), 0, 1 / s) * s
+                left = np.arange(3 * s) / s - 1 + key.index         # of every column, in white keys
+                inside = np.minimum(key.center + half, left + 1 / s) - np.maximum(key.center - half, left)
+                shape = np.clip(inside * s, 0, 1)
             whole = np.zeros(cols + 2 * s, np.float32)          # a key's width of room on both sides
             whole[key.index * s:key.index * s + 3 * s] = shape
             out[midi] = whole[s:-s]

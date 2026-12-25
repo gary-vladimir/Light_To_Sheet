@@ -210,8 +210,8 @@ def _cell(picture: blocks.Picture, notes: list[Block], place: Block, instead: Bl
     outline(place, WHITE)
     title = np.full((18, 2 * cols * ACROSS + 4, 3), GREY, np.uint8)
     seconds, key, length = _place(place)
-    cv2.putText(title, f"{key}  at {seconds:.2f} s  for {length:.2f} s", (4, 13), cv2.FONT_HERSHEY_SIMPLEX, 0.42, WHITE, 1,
-                cv2.LINE_AA)
+    cv2.putText(title, f"{key}  at {seconds:.2f} s  for {length:.2f} s", (4, 13),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.42, WHITE, 1, cv2.LINE_AA)
     cell = np.vstack([title, np.hstack([plain, np.full((height, 4, 3), GREY, np.uint8), lined])])
     return cv2.copyMakeBorder(cell, 0, 8, 0, 8, cv2.BORDER_CONSTANT, value=GREY)
 
@@ -265,6 +265,7 @@ NUMBERS = (
     Number("bars", lambda r: r["bars"]),
     Number("tempo", lambda r: r["tempo"]),
     Number("steady", lambda r: r["steady"], 1, 0.1, "{:.2f}"),
+    Number("warnings", lambda r: len(r["warnings"])),
     Number("seconds", lambda r: r["seconds"], form="{:.0f}"),
 )
 SHEET_NUMBERS = (
@@ -313,13 +314,13 @@ def table(numbers: tuple[Number, ...], results: dict[str, dict], saved: dict[str
     """One line per song, each number with what became of it since it was saved."""
     lines = [["song"] + [number.title + "  " for number in numbers]]
     for name, now in results.items():
-        line = [name if len(name) <= 32 else name[:31] + "…"]
+        line = [name if len(name) <= 26 else name[:25] + "…"]
         before = saved.get(name)
         if before and "error" in before:
             before = None
         lines.append(line + [number.show(now, before) for number in numbers])
-    widths = [max(len(line[i]) for line in lines) for i in range(len(lines[0]))]
-    return "\n".join("  ".join([line[0].ljust(widths[0])] + [cell.rjust(w) for cell, w in zip(line[1:], widths[1:])]).rstrip()
+    first, *others = [max(map(len, column)) for column in zip(*lines)]
+    return "\n".join(" ".join([line[0].ljust(first)] + [cell.rjust(w) for cell, w in zip(line[1:], others)]).rstrip()
                      for line in lines)
 
 
