@@ -236,8 +236,9 @@ their blocks; each note keeps the colour it was drawn in.
 What is on screen says which key and when, exactly. The sound track adds what
 can't be seen: which **octave** a cut-off keyboard is in (the detected notes are
 compared with the spectrum, an octave up and down), how long the **pedal** keeps
-a note ringing after its key is released, and how **loud** each note is. No
-sound track, no problem: then this step is skipped.
+a note ringing after its key is released, and how **loud** each note is. In many
+videos the sound comes a little after the picture, so how much is measured first.
+No sound track, no problem: then this step is skipped.
 
 ### 5. Music — `src/hands.py`, `src/rhythm.py`, `src/harmony.py`, `src/score.py`
 
@@ -365,6 +366,8 @@ src/
   storage.py            Library (cloud or local)
   signin.py             Who is asking (Firebase)
   work.py               Work that goes on when nobody is listening
+  turns.py              Two videos at a time, in the order in which they came
+  patience.py           Connections that have gone dead
   later.py, headstart.py  Load the slow libraries when they are needed
   page.py               The page with its settings, versions and headers
   errors.py             What can go wrong, in plain words
