@@ -7,8 +7,8 @@ const page = (status) => new Response("<h1>Error</h1>", { status, headers: { "Co
 const json = (status, body = {}) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const settled = () => new Promise((r) => setImmediate(r));
 /** Let time go by, with everything that happens meanwhile. */
-async function pass(ms) {
-  for (let t = 0; t < ms; t += 50) { mock.timers.tick(50); await settled(); }
+async function pass(ms, step = 50) {
+  for (let t = 0; t < ms; t += step) { mock.timers.tick(step); await settled(); }
 }
 
 beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1e12 }));
@@ -18,7 +18,7 @@ afterEach(() => mock.timers.reset());
 function make(ask, more = {}) {
   const server = new Server({ ask, ...more });
   const told = [];
-  server.follow((state) => told.push(state));
+  server.follow((state) => { if (state !== (told.at(-1) || "unknown")) told.push(state); });
   return { server, told };
 }
 /** What became of a promise so far. */
@@ -56,7 +56,7 @@ test("errors of the platform are not the server's answer", async () => {
   assert.ok(notOurs(page(503)) && notOurs(page(429)) && notOurs(page(500)));
   assert.ok(!notOurs(json(500)) && !notOurs(json(429)) && !notOurs(page(404)) && !notOurs(json(200)));
 
-  const { server } = make(() => new Promise(() => {}));
+  const { server } = make(() => new Promise(() => {}));     // the question itself hangs
   const answers = [page(503), page(429), page(500), json(200, { jobs: [] })];
   let sent = 0;
   const got = watch(server.patiently(async () => answers[sent++]));
@@ -93,33 +93,85 @@ test("as soon as anyone gets through, everyone tries again at once", async () =>
 });
 
 test("without a connection it waits for it, however long that takes", async () => {
-  let online = false, asked = 0;
-  const { server, told } = make(async () => { asked++; return true; }, { online: () => online });
-  const ready = watch(server.ready());
-  const read = watch(server.patiently(async () => { if (!online) throw new TypeError("Failed to fetch"); return json(200); }));
-  await pass(120000);
+  let online = false;
+  const send = async () => { if (!online) throw new TypeError("Failed to fetch"); return json(200); };
+  const { server, told } = make(async () => (await send()).ok, { online: () => online });
+  const ready = watch(server.ready()), read = watch(server.patiently(send));
+  await pass(100);
+  assert.deepEqual(told, ["offline"], "that is known at once");
+  await pass(120000, 1000);
   assert.deepEqual(told, ["offline"]);
-  assert.equal(asked, 0);
   assert.ok(!ready.done && !read.done);
   online = true;
   server.nudge();
   await pass(100);
   assert.ok(ready.done && read.value.status === 200);
+  assert.deepEqual(told, ["offline", "awake"]);
+});
+
+test("back online, the server gets its time to wake up", async () => {
+  let online = false, there = false;
+  const { server, told } = make(async () => { if (!online) throw new TypeError("Failed to fetch"); return there; }, { online: () => online });
+  server.wake();
+  await pass(60000, 1000);
+  online = true;
+  server.nudge();
+  await pass(1000);
+  assert.deepEqual(told, ["offline", "unknown"]);
+  await pass(1000);
+  assert.equal(told.at(-1), "waking");
+  there = true;
+  await pass(5000);
   assert.equal(told.at(-1), "awake");
+});
+
+test("an app on this very computer needs no network", async () => {
+  const { server, told } = make(async () => true, { online: () => false });
+  await server.ready();
+  assert.equal((await server.patiently(async () => json(200))).status, 200);
+  assert.deepEqual(told, ["awake"]);
+});
+
+test("a page left open for days doesn't pester a server that is gone", async () => {
+  let asked = 0, there = false;
+  const { server } = make(async () => { asked++; return there; });
+  server.wake();
+  await pass(5 * 60 * 1000, 1000);
+  assert.ok(asked < 30, `asked ${asked} times in the first minutes`);
+  asked = 0;
+  await pass(60 * 60 * 1000, 10000);
+  assert.ok(asked <= 60, `asked ${asked} times in an hour`);
+  // But somebody who presses something doesn't wait for the next turn.
+  there = true;
+  const ready = watch(server.ready());
+  await settled();
+  await settled();
+  assert.ok(ready.done);
 });
 
 test("a server that stays away is called lost, and still asked", async () => {
   let there = false;
   const { server, told } = make(async () => there);
   const ready = watch(server.ready());
-  const read = watch(server.patiently(async () => page(503)));
+  const read = watch(server.patiently(async () => (there ? json(200) : page(503))));
   await pass(60000);
   assert.deepEqual(told, ["waking", "lost"]);
-  assert.equal(read.value.status, 503, "a request gives up in the end");
-  assert.ok(!ready.done);
+  assert.ok(!ready.done && !read.done);
   there = true;
   await pass(6000);
-  assert.ok(ready.done);
+  assert.ok(ready.done && read.value.status === 200);
+});
+
+test("whoever tells people about it knows whether something is waiting", async () => {
+  const { server } = make(() => new Promise((r) => setTimeout(() => r(true), 5000)));
+  const seen = [];
+  server.follow((state, held) => seen.push(`${state}${held ? ", held up" : ""}`));
+  server.wake();                                            // somebody moved the mouse
+  await pass(2000);
+  assert.deepEqual(seen, ["waking"]);
+  server.ready();                                           // now they have pressed something
+  await pass(4000);
+  assert.deepEqual(seen, ["waking", "waking, held up", "awake, held up", "awake"]);
 });
 
 test("with a server that is known to be awake, a failure shows after two more tries", async () => {
@@ -151,10 +203,10 @@ test("after a long silence the server is asked again before something is sent", 
   let asked = 0;
   const { server } = make(async () => { asked++; return true; });
   await server.ready();
-  await pass(5 * 60 * 1000);
+  await pass(5 * 60 * 1000, 5000);
   await server.ready();
   assert.equal(asked, 1);
-  await pass(6 * 60 * 1000);
+  await pass(6 * 60 * 1000, 5000);
   await server.ready();
   assert.equal(asked, 2);
 });

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import struct
 
 import pytest
 
@@ -63,6 +64,20 @@ def test_modules_and_stylesheets_find_each_other_relatively():
                 text = f.read()
             # (The sample video is only fetched on request and works with any version.)
             assert not re.search(r"""["'(]/static/(?!sample/)""", text), name
+
+
+def test_nothing_is_left_to_be_fetched_later():
+    """A tab may stay open for longer than its version is on the server, so the page starts with everything it needs.
+
+    (A worker is a file of its own that is fetched when it starts. It is kept
+    like the others, and whoever starts one has to get by without it anyway.)
+    """
+    for folder in ("js", "css"):
+        for name in os.listdir(os.path.join(ROOT, "static", folder)):
+            with open(os.path.join(ROOT, "static", folder, name), encoding="utf-8") as f:
+                text = f.read()
+            assert not re.search(r"""\bimport\(\s*["'`]\.""", text), f"{name}: import it at the top"
+            assert not re.search(r"""\burl\(\s*["']?(?!data:|#)""", text), f"{name}: put the picture into the page or the stylesheet"
 
 
 def test_the_files_of_another_version_are_gone_rather_than_mixed_in(client):
@@ -129,6 +144,74 @@ def test_what_was_worked_out_with_the_container_saves_reading_the_files(root, mo
 
 
 # ---------------------------------------------------------------------------
+# The service worker
+# ---------------------------------------------------------------------------
+
+def _told(script: str) -> dict:
+    """What the server writes at the top of the worker."""
+    return json.loads(re.match(r"self\.PAGE = (\{.*\});\n", script).group(1))
+
+
+def test_the_worker_keeps_what_the_page_needs(client):
+    answer = client.get("/sw.js")
+    assert answer.status_code == 200 and answer.mimetype == "text/javascript"
+    assert answer.headers["Cache-Control"] == "no-cache"
+    told = _told(answer.get_data(as_text=True))
+
+    html = client.get("/").get_data(as_text=True)
+    needed = [a for a in _addresses(html) if a.startswith("/static/")]
+    assert {f"/static/{told['version']}/{name}" for name in told["files"]} >= set(needed)
+    assert not any(name.startswith("sample/") for name in told["files"])
+    # All of them have to arrive, or the worker isn't installed at all.
+    for name in told["files"]:
+        assert client.get(f"/static/{told['version']}/{name}").status_code == 200, name
+
+
+def test_a_new_version_of_the_page_is_a_new_worker(root):
+    before = Page(SETTINGS, str(root)).worker
+    assert Page(SETTINGS, str(root)).worker == before
+    with open(root / "static" / "css" / "app.css", "a", encoding="utf-8") as f:
+        f.write("\n")
+    assert Page(SETTINGS, str(root)).worker != before
+
+
+def test_the_worker_can_be_called_back(client, monkeypatch):
+    import app as web
+
+    monkeypatch.setattr(web, "page", Page({**SETTINGS, "worker": "off"}))
+    script = client.get("/sw.js").get_data(as_text=True)
+    assert "unregister()" in script and "respondWith" not in script
+
+
+# ---------------------------------------------------------------------------
+# Installing it
+# ---------------------------------------------------------------------------
+
+def _png_size(data: bytes) -> str:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", data[16:24])
+    return f"{width}x{height}"
+
+
+def test_it_can_be_installed(client):
+    html = client.get("/").get_data(as_text=True)
+    assert '<link rel="manifest" href="/manifest.webmanifest">' in html
+    answer = client.get("/manifest.webmanifest")
+    assert answer.status_code == 200 and answer.mimetype == "application/manifest+json"
+    told = answer.get_json()
+    assert (told["name"], told["display"], told["start_url"], told["scope"]) == ("video2notes", "standalone", "/", "/")
+    assert f'<meta name="theme-color" content="{told["theme_color"]}">' in html
+    shapes = set()
+    for icon in told["icons"]:
+        picture = client.get(icon["src"])
+        assert picture.mimetype == icon["type"] and _png_size(picture.data) == icon["sizes"]
+        shapes.add((icon["sizes"], icon.get("purpose", "any")))
+    assert shapes == {("192x192", "any"), ("512x512", "any"), ("512x512", "maskable")}
+    touch = re.search(r'<link rel="apple-touch-icon" href="([^"]+)">', html).group(1)
+    assert _png_size(client.get(touch).data) == "180x180"
+
+
+# ---------------------------------------------------------------------------
 # What is in the page
 # ---------------------------------------------------------------------------
 
@@ -138,6 +221,14 @@ def test_the_page_knows_the_settings_without_asking(client):
     assert json.loads(told) == SETTINGS
     tricky = Page({"title": "</script><b>"}).html
     assert "</script><b>" not in tricky
+
+
+def test_the_page_names_the_limits_there_are(client):
+    """It says so in plain text, so that nothing has to be filled in, and nothing moves, once the page is showing."""
+    import app as web
+
+    html = client.get("/").get_data(as_text=True)
+    assert f"up to {web.MAX_DURATION_SECONDS // 60} minutes and {web.MAX_UPLOAD_BYTES // 1024 // 1024} MB" in html
 
 
 def test_modules_are_announced_so_that_they_load_side_by_side(client):
@@ -165,3 +256,24 @@ def test_texts_travel_compressed_when_the_browser_takes_it(client):
         assert client.get(address, headers={"Accept-Encoding": "gzip", "If-None-Match": packed.headers["ETag"]}).status_code == 304
     refused = client.get("/", headers={"Accept-Encoding": "gzip;q=0"})
     assert "Content-Encoding" not in refused.headers
+
+
+# ---------------------------------------------------------------------------
+# What the page makes of answers under /api/
+# ---------------------------------------------------------------------------
+
+def test_answers_are_never_stored_unless_they_say_so(client):
+    assert client.get("/api/config").headers["Cache-Control"] == "no-store"
+    assert client.get("/api/nothing").headers["Cache-Control"] == "no-store"
+
+
+def test_our_own_errors_are_json(client, monkeypatch):
+    """The page repeats a request that was answered with a web page: that is Google, while our server isn't there."""
+    import app as web
+
+    def broken():
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(web.storage, "get_store", broken)
+    answer = client.get("/api/jobs")
+    assert answer.status_code == 500 and answer.get_json()["error"]

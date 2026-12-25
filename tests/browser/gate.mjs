@@ -24,7 +24,7 @@ export async function openGate(target) {
   const inner = (await (await fetch(target)).text()).match(/\/static\/([0-9a-f]{10})\//)[1];
   const log = [];
   let version = inner;
-  let asleep = 0, wakes = null;                    // how long waking up takes; the promise of it
+  let asleep = 0, wakes = null, wake = () => {};   // how long waking up takes; the promise of it; ends it
   let failures = 0, status = 503, gone = false;
   let only = () => true;                           // which requests all this applies to
   const settings = {};                             // written over those in the page
@@ -35,7 +35,10 @@ export async function openGate(target) {
     if (only(path)) {
       if (gone) { request.socket.destroy(); return; }
       if (asleep) {
-        wakes ||= new Promise((r) => setTimeout(() => { asleep = 0; wakes = null; r(); }, asleep));
+        wakes ||= new Promise((there) => {
+          const timer = setTimeout(() => wake(), asleep);
+          wake = () => { clearTimeout(timer); asleep = 0; wakes = null; wake = () => {}; there(); };
+        });
         await wakes;
       }
       if (failures > 0) {
@@ -44,6 +47,7 @@ export async function openGate(target) {
         return;
       }
     }
+    if (request.destroyed) return;                 // nobody is waiting for this any more
     const [, asked, file] = path.match(/^\/static\/([0-9a-f]{10})\/(.*)$/) || [];
     if (asked && asked !== version) {
       answer.writeHead(404, { "Cache-Control": "no-store" }).end("This version is gone.");
@@ -68,6 +72,7 @@ export async function openGate(target) {
         let text = Buffer.concat(parts).toString().replaceAll(inner, version);
         if (asked && kind.includes("javascript")) text = `(globalThis.editions ||= []).push("${version} ${file}");\n${text}`;
         if (kind.includes("html")) {
+          text = text.replace(/<link[^>]*fonts\.g[^>]*>/g, "");      // these tests get by without the internet
           text = text.replace(/id="settings">(\{.*?\})</, (_, told) => `id="settings">${JSON.stringify({ ...JSON.parse(told), ...settings })}<`);
         }
         kept["content-length"] = Buffer.byteLength(text);
@@ -81,7 +86,7 @@ export async function openGate(target) {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
 
-  const calm = () => { asleep = 0; failures = 0; gone = false; only = () => true; };
+  const calm = () => { wake(); asleep = 0; failures = 0; gone = false; only = () => true; };
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     settings,

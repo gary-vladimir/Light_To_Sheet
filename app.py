@@ -131,6 +131,8 @@ def _security_headers(response):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
@@ -139,9 +141,20 @@ def _too_large(_):
     return jsonify({"error_type": "validation", "error": "That request is too large."}), 413
 
 
+@app.errorhandler(500)
+def _broken(_):
+    # JSON like every answer of ours: a web page with this number is Google's, sent
+    # while the server isn't there, and the browser then asks again (server.js).
+    return jsonify({"error_type": "unknown", "error": "Something went wrong on the server. Please try again."}), 500
+
+
 # ---------------------------------------------------------------------------
 # Pages
 # ---------------------------------------------------------------------------
+
+# Whether browsers keep the page (static/sw.js). SERVICE_WORKER=off is the emergency
+# exit. While developing, a kept page would only confuse: there it takes /?sw=1.
+_WORKER = "off" if os.environ.get("SERVICE_WORKER", "").lower() == "off" else "ask" if DEBUG else "on"
 
 # What the page knows from its first moment, without having to ask: a server that
 # is still waking up would keep it waiting.
@@ -150,6 +163,7 @@ page = Page({
     "max_upload_bytes": MAX_UPLOAD_BYTES,
     "chunk_bytes": CHUNK_BYTES,
     "max_minutes": MAX_DURATION_SECONDS // 60,
+    "worker": _WORKER,
 }, watch=DEBUG)
 
 _VERSIONED = re.compile(rf"([0-9a-f]{{{VERSION_LENGTH}}})/(.+)")
@@ -175,6 +189,17 @@ def _text(text: bytes, mimetype: str, keep: str) -> Response:
 @app.route("/")
 def index():
     return _text(page.html.encode(), "text/html", "no-cache")
+
+
+@app.route("/sw.js")
+def service_worker():
+    return _text(page.worker.encode(), "text/javascript", "no-cache")
+
+
+@app.route("/manifest.webmanifest")
+def manifest():
+    """What an installed app is called and looks like. Its address belongs to the installation, so it never changes."""
+    return static_file("manifest.webmanifest")
 
 
 @app.route("/static/<path:name>")

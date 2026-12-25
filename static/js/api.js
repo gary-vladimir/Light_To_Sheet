@@ -1,4 +1,8 @@
-// Everything that talks to the server.
+// Everything that talks to the server. It may be asleep (see server.js):
+// requests that only read are repeated until it answers, the others wait for it
+// and are then sent once.
+
+import { notOurs, server } from "./server.js";
 
 let tokenProvider = async () => null;
 
@@ -24,15 +28,18 @@ async function authHeaders(extra = {}) {
 }
 
 async function request(path, options = {}) {
-  const headers = await authHeaders(options.headers);
-  let response;
+  const { method = "GET", signal } = options;
+  const send = async () => fetch(path, { ...options, headers: await authHeaders(options.headers) });
   try {
-    response = await fetch(path, { ...options, headers });
+    if (method === "GET") return await server.patiently(send, signal);
+    await server.ready(signal);
+    const response = await send();
+    if (!notOurs(response)) server.answered();
+    return response;
   } catch (err) {
-    if (err.name === "AbortError") throw err;
+    if (!(err instanceof TypeError)) throw err;              // called off, or no sign-in
     throw new ApiError(0, { error: "Couldn't reach the server. Check your connection and try again.", error_type: "network" });
   }
-  return response;
 }
 
 async function json(path, options) {
@@ -43,9 +50,8 @@ async function json(path, options) {
   return body;
 }
 
-export const getConfig = () => json("/api/config");
 export const listJobs = () => json("/api/jobs");
-export const getJob = (id) => json(`/api/jobs/${id}`);
+export const getJob = (id, signal) => json(`/api/jobs/${id}`, { signal });
 export const deleteJob = (id) => json(`/api/jobs/${id}`, { method: "DELETE" });
 export const updateJob = (id, body) => json(`/api/jobs/${id}`, {
   method: "PATCH",

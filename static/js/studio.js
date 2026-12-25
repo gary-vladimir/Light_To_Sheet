@@ -42,6 +42,7 @@ function emit(type, detail) { for (const fn of listeners.get(type) || []) fn(det
 export const currentDoc = () => (state.job && state.job.transcription) || null;
 
 onScene((name) => {
+  if (name !== "opening") onItsWay?.abort();
   if (name === "studio") {
     roll.resize();
     overview.resize();
@@ -54,11 +55,19 @@ onScene((name) => {
 // ============================================================
 // Opening a song
 // ============================================================
+let onItsWay = null;                     // calls off the song that is being fetched
+
+/** Fetch a song and show it, unless something else is opened or begun meanwhile. */
 export async function openJobById(id) {
+  onItsWay?.abort();
+  const { signal } = onItsWay = new AbortController();
   try {
-    openJob(await api.getJob(id));
+    const job = await api.getJob(id, signal);
+    onItsWay = null;
+    openJob(job);
   } catch (err) {
-    history.replaceState(null, "", location.pathname);
+    if (signal.aborted) return;
+    if (err.type !== "network") history.replaceState(null, "", location.pathname);
     setScene("idle");
     showMessage(...explain(err));
   }
