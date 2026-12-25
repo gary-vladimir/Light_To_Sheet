@@ -13,7 +13,7 @@ import pytest
 
 os.environ["DEBUG"] = "1"           # no sign-in, local library
 
-from src.page import ROOT, STAMP, Page, stamp  # noqa: E402
+from src.page import ROOT, STAMP, Page, page_settings, stamp  # noqa: E402
 
 SETTINGS = {"auth": True, "max_upload_bytes": 1000, "chunk_bytes": 10, "max_minutes": 30}
 
@@ -178,7 +178,10 @@ def test_a_new_version_of_the_page_is_a_new_worker(root):
 def test_the_worker_can_be_called_back(client, monkeypatch):
     import app as web
 
-    monkeypatch.setattr(web, "page", Page({**SETTINGS, "worker": "off"}))
+    assert page_settings()["worker"] == "on"
+    assert page_settings(auth=False)["worker"] == "ask", "not while developing, unless asked for"
+    monkeypatch.setenv("SERVICE_WORKER", "off")
+    monkeypatch.setattr(web, "page", Page(page_settings()))
     script = client.get("/sw.js").get_data(as_text=True)
     assert "unregister()" in script and "respondWith" not in script
 
@@ -225,10 +228,9 @@ def test_the_page_knows_the_settings_without_asking(client):
 
 def test_the_page_names_the_limits_there_are(client):
     """It says so in plain text, so that nothing has to be filled in, and nothing moves, once the page is showing."""
-    import app as web
-
+    limits = page_settings()
     html = client.get("/").get_data(as_text=True)
-    assert f"up to {web.MAX_DURATION_SECONDS // 60} minutes and {web.MAX_UPLOAD_BYTES // 1024 // 1024} MB" in html
+    assert f"up to {limits['max_minutes']} minutes and {limits['max_upload_bytes'] // 1024 // 1024} MB" in html
 
 
 def test_modules_are_announced_so_that_they_load_side_by_side(client):
@@ -277,3 +279,27 @@ def test_our_own_errors_are_json(client, monkeypatch):
     monkeypatch.setattr(web.storage, "get_store", broken)
     answer = client.get("/api/jobs")
     assert answer.status_code == 500 and answer.get_json()["error"]
+
+
+# ---------------------------------------------------------------------------
+# The same page from the edge
+# ---------------------------------------------------------------------------
+
+def test_the_edge_gives_out_what_the_app_does(client, monkeypatch, tmp_path):
+    """Files, texts and headers alike, so it makes no difference to a browser who answers."""
+    import app as web
+    from edge.build import build
+
+    version = build(str(tmp_path)).version
+    monkeypatch.setattr(web, "page", Page(page_settings(), watch=True))
+    monkeypatch.setattr(web.page, "watch", False)
+    page = client.get("/")
+    for address in ("/", "/sw.js", "/robots.txt", "/static/js/main.js", *_addresses(page.get_data(as_text=True))):
+        copy = tmp_path / (address.lstrip("/") or "index.html")
+        assert copy.read_bytes() == client.get(address).data, address
+
+    rules = (tmp_path / "_headers").read_text()
+    for name in ("X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy"):
+        assert f"  {name}: {page.headers[name]}\n" in rules
+    kept = client.get(f"/static/{version}/js/main.js").headers["Cache-Control"]
+    assert f"/static/{version}/*\n  Cache-Control: {kept}\n" in rules
