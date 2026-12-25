@@ -338,17 +338,17 @@ $("xray").addEventListener("change", () => roll.setXray($("xray").checked));
 $("how-read").addEventListener("click", async () => {
   const job = state.job, doc = currentDoc();
   if (!doc) return;
-  const kb = doc.keyboard || {}, engine = doc.engine || {};
-  const ignored = engine.not_scrolling
-    ? ` ${engine.not_scrolling} things on screen that looked like notes but didn't scroll — titles, logos, sparkles — were left out.`
-    : "";
+  const kb = doc.keyboard || {}, things = (doc.engine || {}).not_scrolling;
+  const ignored = !things ? ""
+    : things === 1 ? " One thing on screen that looked like a note but didn't scroll, such as a title or a logo, was left out."
+    : ` ${things} things on screen that looked like notes but didn't scroll — titles, logos, sparkles — were left out.`;
   $("keyboard-text").textContent =
     `Found ${kb.n_keys} keys, ${kb.range}. Notes are read as they cross the lower green line and `
     + `confirmed on the upper one; anything that doesn't travel between the two isn't a note.${ignored}`;
-  try {
-    const blob = await api.getFile(job.job_id, "keyboard.jpg");
-    $("keyboard-img").src = URL.createObjectURL(blob);
-  } catch { $("keyboard-img").removeAttribute("src"); }
+  const picture = await api.getFile(job.job_id, "keyboard.jpg").catch(() => null), img = $("keyboard-img");
+  if (!isOpen(job)) return;
+  URL.revokeObjectURL(img.src);
+  if (picture) img.src = URL.createObjectURL(picture); else img.removeAttribute("src");
   $("keyboard-dialog").showModal();
 });
 

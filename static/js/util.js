@@ -85,7 +85,7 @@ export function factsOf({ summary, music, keyboard }, seconds) {
   const keys = music.keys || [], size = (keyboard && keyboard.n_keys) || 88;
   return [
     duration(seconds),
-    `${summary.notes} notes`,
+    `${summary.notes} ${summary.notes === 1 ? "note" : "notes"}`,
     keys.length > 1 && keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then "),
     size < 88 && `read from a keyboard of ${size} keys`,
   ].filter(Boolean).join(", ");

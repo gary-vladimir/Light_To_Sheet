@@ -93,4 +93,33 @@ test("settings changed in quick succession build on each other", async () => {
   await engraved();
 });
 
+test("how it was read is told in the studio, and nowhere else", async () => {
+  await page.eval(() => {                                // the picture for it takes its time
+    const { fetch } = window;
+    window.fetch = async (address, options) => {
+      const answer = await fetch(address, options);
+      if (String(address).endsWith("/keyboard.jpg")) await new Promise((done) => { window.arrive = done; });
+      return answer;
+    };
+  });
+  const ask = async () => {
+    await page.click("#song-more");
+    await page.click("#how-read");
+    await page.waitFor(() => window.arrive);
+  };
+  const told = () => page.eval(() => document.querySelector("#keyboard-dialog").open);
+  await ask();
+  await page.eval(() => { window.arrive(); window.arrive = null; });
+  await page.waitFor(() => document.querySelector("#keyboard-dialog").open && document.querySelector("#keyboard-img").naturalWidth);
+  assert.match(await text("#keyboard-text"), /^Found \d+ keys, /);
+  await page.key("Escape");
+  assert.equal(await told(), false);
+
+  await ask();
+  await page.click("#new-video");
+  await page.eval(() => window.arrive());
+  await page.sleep(300);
+  assert.equal(await told(), false, "the song isn't open any more");
+});
+
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
