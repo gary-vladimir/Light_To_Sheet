@@ -5,7 +5,7 @@
 //
 // What isn't on the server yet is kept on this device as well, so neither a
 // lost connection nor a closed page loses it. Only what the server refuses is
-// taken back, and the bar above the roll says why.
+// taken back, and a line over the roll says why.
 //
 // Whoever corrects something looks up what is in force (now), makes a new set
 // of corrections from it with edits.js, and hands that to correct().

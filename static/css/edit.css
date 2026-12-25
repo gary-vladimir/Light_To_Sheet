@@ -41,7 +41,7 @@
   position: absolute; grid-area: 1 / 1 / 2 / 2; z-index: 6; top: 56px; left: 50%; transform: translateX(-50%);
   width: max-content; max-width: min(460px, 100% - 24px); margin: 0; padding: 9px 16px;
   background: var(--night-3); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 9px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); font-size: 14px; line-height: 1.4; text-wrap: balance; pointer-events: none;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); font-size: 14px; line-height: 1.4; text-align: center; text-wrap: balance; pointer-events: none;
   transition: opacity 0.15s;
 }
 .said:empty { opacity: 0; }
