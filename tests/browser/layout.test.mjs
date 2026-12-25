@@ -390,6 +390,16 @@ describe("on every screen", () => {
     assert.deepEqual(shown, [3, 3, 2, 0, 0]);
   });
 
+  test("a tool keeps the focus when the window gets another shape, and its menu has it when there is no room", async () => {
+    await page.size({ width: 1180, height: 820 });                    // a tablet, before it is turned
+    await page.eval(() => document.querySelector("#stand-open").focus());
+    for (const [width, height, has] of [[820, 1180, "stand-open"], [1180, 820, "stand-open"], [375, 812, "song-more"]]) {
+      await page.size({ width, height });
+      await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await page.eval(() => document.activeElement.id), has, `${width}×${height}`);
+    }
+  });
+
   test("Loop stays where it is when it is pressed, and nothing else moves", async () => {
     // The overview gives way, and on a phone lying on its side nobody minds the volume.
     const places = () => page.eval(() => [...document.querySelectorAll("#transport :is(button, select)")].filter((el) => el.offsetWidth)
