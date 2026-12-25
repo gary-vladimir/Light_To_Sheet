@@ -114,6 +114,26 @@ test("a link to a song waits for the sign-in and then opens", async () => {
   assert.deepEqual(page.problems, []);
 });
 
+test("whoever is signed in stays so when the server can't check it for a moment", async () => {
+  const failing = (times) => gate.fail(503, times, { of: (path) => path.startsWith("/api/jobs"),
+    says: { error_type: "unavailable", error: "Your sign-in can't be checked at the moment. Please try again in a minute." } });
+  await google({ user: "ada" });
+  await page.before(() => localStorage.removeItem("video2notes.library"));      // so that the songs come from the server
+  failing(2);
+  await page.goto(gate.url);
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  assert.equal(await messages(), "", "nobody has to know");
+  failing(Infinity);
+  await page.click(".song-open");
+  await page.waitFor(() => !document.querySelector("#start-error").hidden);
+  assert.match(await messages(), /^Your sign-in can't be checked at the moment/);
+  assert.equal(await visible("#sign-in"), false);
+  assert.ok(await songs() > 0);
+  gate.awake();
+  await page.click(".song-open");
+  await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
+});
+
 test("what goes wrong with signing in is said in plain words", async () => {
   await google({ popup: "auth/popup-blocked" });
   await page.goto(gate.url);

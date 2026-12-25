@@ -8,6 +8,7 @@
 //   gate.sleep(7000);                  // the next request wakes the app up; all wait until it is there
 //   gate.sleep();                      // the same, until gate.awake()
 //   gate.fail(503, 4);                 // the next four requests are answered by the platform
+//   gate.fail(503, 4, { says: {…} });  // … or by the app, whose errors are JSON
 //   gate.away();                       // no connection at all
 //   gate.awake();                      // back to normal
 //   gate.deploy("aaaaaaaaaa");         // from now on the page is served as this version
@@ -29,7 +30,7 @@ export async function openGate(target) {
   const log = [];
   let version = inner;
   let asleep = 0, wakes = null, wake = () => {};   // how long waking up takes; the promise of it; ends it
-  let failures = 0, status = 503, gone = false;
+  let failures = 0, status = 503, words = null, gone = false;
   let only = () => true;                           // which requests all this applies to
   const settings = {};                             // written over those in the page
 
@@ -47,7 +48,8 @@ export async function openGate(target) {
       }
       if (failures > 0) {
         failures--;
-        answer.writeHead(status, { "Content-Type": "text/html; charset=UTF-8" }).end(PLATFORM(status));
+        answer.writeHead(status, { "Content-Type": words ? "application/json" : "text/html; charset=UTF-8" });
+        answer.end(words ? JSON.stringify(words) : PLATFORM(status));
         return;
       }
     }
@@ -107,7 +109,7 @@ export async function openGate(target) {
     url: `http://127.0.0.1:${server.address().port}`,
     settings,
     sleep(ms = Infinity, { of = () => true } = {}) { calm(); asleep = ms; only = of; },
-    fail(code, times = Infinity, { of = () => true } = {}) { calm(); status = code; failures = times; only = of; },
+    fail(code, times = Infinity, { of = () => true, says = null } = {}) { calm(); status = code; words = says; failures = times; only = of; },
     away({ of = () => true } = {}) { calm(); gone = true; only = of; server.closeAllConnections(); },
     awake: calm,
     deploy(next) { version = next; },
