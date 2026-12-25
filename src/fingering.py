@@ -30,27 +30,28 @@ from .score import BASS, TREBLE
 
 COSTS = {
     # The thumb reaches outwards easily, up to three keys further than it lies ...
-    "out": .04, "far_out": .5,
+    "out": .036, "far_out": .3,
     # ... and under the hand, by this many white keys:
-    "under": (.13, .14, .17, .34, .35, 2.0, 4.0),
+    "under": (.129, .145, .173, .343, .348, 2.0, 4.0),
     # The other fingers, towards the thumb and away from it, by the square of the distance.
-    "in2": .22, "in3": .36, "in4": .53, "in5": .59,
-    "off2": .68, "off3": .25, "off4": .3, "off5": .14,
-    "weak4": .05,                                  # whenever the fourth finger plays
+    "in2": .219, "in3": .36, "in4": .527, "in5": .586,
+    "off2": .676, "off3": .246, "off4": .298, "off5": .136,
+    "weak4": .046,                                  # whenever the fourth finger plays
     # Alone on a black key the short fingers pull the hand forward, and next to a white key back again.
-    "thumb_black": .29, "fifth_black": .07, "thumb_forward": .5, "fifth_forward": .21,
+    "thumb_black": .29, "fifth_black": .071, "thumb_forward": .5, "fifth_forward": .211,
     # Moving the hand, per white key, while a finger keeps in touch: it holds on by the share
     # of its spring, but no more than a turn of the hand when the thumb passes ...
-    "move": .04, "pivot": .96, "turn": .25,
+    "move": .04, "pivot": .958, "turn": .5,
     # ... or letting go of the keys, and per white key then.
-    "let_go": 1.0, "leap": .14,
-    "hidden": .45,                                 # the share of that which each further note of a chord leaves
+    "let_go": .8, "leap": .138,
+    "loose": .5,                                  # the share of that which each further note of a chord leaves
     # The thumb passing a finger: easier under a long one up on a black key, harder the further it goes,
     # and past a black key.
-    "cross": .2, "cross_black": .48, "cross_wide": .06, "cross_whole": .06, "cross5": 2.0,
+    "cross": .201, "cross_black": .479, "cross_wide": .06, "cross_whole": .056, "cross5": 2.0,
     "change": .9,                                  # another finger on the key just played
     "hop": .4,                                     # the same finger on another key
     "no_thumb": .15,                               # a chord of three notes or more without the thumb
+    "regrip": .15,                                 # another grip for the same chord further on, per white key it is wide
     # Chords wider than an octave, by the distance from an eighth to an eleventh.
     "ninth": .8, "tenth": 3.0, "eleventh": 7.0,
     # Notes still held: easier on the hand than striking. They can be let go early or change fingers.
@@ -64,13 +65,14 @@ COSTS = {
 
 STRUCK, ENDING, HELD = 0, 1, 2                     # a key goes down now, or is still down for a little, or for long
 
-# The keys of an octave: where they lie, in sixths of a white key (F sharp and B flat
-# are not quite in the middle), and their kind. C and F are close to the white key
-# below them, with no black one in between.
+# The keys of an octave: where they lie, in twelfths of a white key (the black ones are not
+# quite in the middle: C sharp and E flat are further apart than two white keys, F sharp and
+# B flat too), and their kind. C and F are close to the white key below them, with no black
+# one in between.
 WHITE, BLACK, CLOSE = 0, 1, 2
-_PLACES = (0, 3, 6, 9, 12, 18, 20, 24, 27, 30, 34, 36)
+_PLACES = (0, 5, 12, 19, 24, 36, 40, 48, 54, 60, 68, 72)
 _KINDS = (CLOSE, BLACK, WHITE, BLACK, WHITE, CLOSE, BLACK, WHITE, BLACK, WHITE, BLACK, WHITE)
-_KEY, _OCTAVE = 6, 42
+_KEY, _OCTAVE = 12, 84
 _REST = _KEY * np.arange(5)                        # where the five fingers lie, seen from the thumb
 _FIVE = np.arange(5)
 
@@ -238,18 +240,21 @@ class Player:
         name = (a.keys, b.keys, b.origin - a.origin)
         if name not in self.moves:
             self.moves[name] = self._move(self.shape(a.keys), self.shape(b.keys), b.origin - a.origin)
-        in_touch, let_go, distance, always = self.moves[name]
+        in_touch, let_go, leap, always = self.moves[name]
         hurry = 1 / (1 + max(b.gap, 0) / c["gap"] + ((b.time - a.time) / c["slow"]) ** 2)
-        return np.minimum(in_touch, let_go * hurry + distance * c["leap"] * (.3 + .7 * hurry)) + always
+        return np.minimum(in_touch, let_go * hurry + leap * (.3 + .7 * hurry)) + always
 
     def _move(self, a: Shape, b: Shape, shift: int) -> tuple:
         c = self.costs
         distance = np.abs(b.hand + shift - a.hand[:, None]) / _KEY
 
-        # What depends on the fingers alone.
+        # Notes struck together can't all be joined to the next ones: the more there are, the less letting go matters.
+        loose = c["loose"] ** (sum(key[2] == STRUCK for key in (*a.keys, *b.keys)) - 2)
+
+        # What depends on the fingers alone. One finger can't be on two keys in a row and stay in touch.
         pairs = (len(a.ways), len(b.ways))
-        always, let_go, same = np.zeros(pairs), np.full(pairs, c["let_go"]), np.ones(pairs, bool)
-        elsewhere = hops = (a.strikes[:, None] & b.strikes & (a.at[:, None] != b.at + shift)).any(2)
+        hops = (a.strikes[:, None] & b.strikes & (a.at[:, None] != b.at + shift)).any(2)
+        let_go, always, same = loose * (c["let_go"] + c["hop"] * hops), np.zeros(pairs), np.ones(pairs, bool)
         before = {key[0]: i for i, key in enumerate(a.keys)}
         for j, (place, _, how) in enumerate(b.keys):
             if place + shift not in before:
@@ -263,7 +268,7 @@ class Player:
             same &= ~other
             if len(b.keys) == 1:
                 let_go = np.where(other, c["change"], let_go)
-                elsewhere = elsewhere | other
+                hops = hops | other
             else:
                 always += other * c["change"] / 2
 
@@ -276,16 +281,15 @@ class Player:
         in_touch = np.where(crossing > 0, np.minimum(in_touch, c["turn"]), in_touch) + distance * c["move"]
         in_touch[(distance == 0) & same[both]] = 0
         in_touch += crossing
-        # One finger can't be on two keys in a row and stay in touch, but every further note hides some of that.
-        others = sum(key[2] == STRUCK for key in (*a.keys, *b.keys)) - 2
-        if others:
-            in_touch += elsewhere[both] * c["let_go"] * c["hidden"] ** others
-        else:
-            in_touch[elsewhere[both]] = _NEVER
-            let_go = let_go + c["hop"] * hops
+        in_touch[hops[both]] = _NEVER
         if len(a.keys) == len(b.keys) == 1:
             always += self._forward(a, b) + self._forward(b, a).T
-        return tuple(m.astype(np.float32) for m in (in_touch, let_go[both], distance, always[both]))
+        elif not any(key[2] for key in (*a.keys, *b.keys)) and len(a.keys) == len(b.keys):
+            # The same grip goes on along the keyboard, the wider the more so.
+            grips = [np.diff([key[0] for key in s.keys]) for s in (a, b)]
+            if np.abs(grips[0] - grips[1]).max() <= _KEY / 2:
+                always += c["regrip"] * max(grips[1].sum() / _KEY - 2, 0) * (a.ways[:, None] != b.ways).any(2)
+        return tuple(m.astype(np.float32) for m in (in_touch, let_go[both], distance * loose * c["leap"], always[both]))
 
     def _forward(self, one: Shape, two: Shape) -> np.ndarray:
         """The thumb or the little finger of one alone on a black key, with the other on a white one."""
