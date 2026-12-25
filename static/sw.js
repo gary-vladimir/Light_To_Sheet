@@ -107,7 +107,7 @@ async function openPage(event) {
 /** The server's answer, or null when there is none or only an error of the platform. */
 async function askServer(event) {
   try {
-    const answer = (await event.preloadResponse) || (await fetch(event.request));
+    const answer = (await sentAhead(event)) || (await fetch(event.request));
     if (answer.status === 429 || answer.status >= 500) return null;
     const copy = answer.clone();
     event.waitUntil(copy.text().then((html) => isMine(html) || (answer.ok && follow())).catch(() => {}));
@@ -116,6 +116,13 @@ async function askServer(event) {
     return null;
   }
 }
+
+/**
+ * What came of the request that the browser had sent ahead, if that is known soon.
+ * Once the kept page shows, Safari never says so any more (WebKit bug 258196).
+ * This worker would wait for ever then, and the one of a new version for this one.
+ */
+const sentAhead = (event) => Promise.race([event.preloadResponse, new Promise((r) => setTimeout(r, PATIENCE))]);
 
 /**
  * The server has another version of the page, and so another worker. The browser

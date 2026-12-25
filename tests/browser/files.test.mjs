@@ -79,6 +79,16 @@ test("so is a setting, and pressing twice prints once", async () => {
   await engraved();
 });
 
+test("where nothing gets printed the score is as it was before", async () => {
+  const strip = () => page.eval(() => [document.querySelectorAll("#osmd svg").length, document.querySelector("#osmd").offsetWidth, document.documentElement.className]);
+  const before = await strip();
+  await page.eval(() => { window.prints = window.print; window.print = () => { window.asked = true; }; });      // as in an app that can't
+  await press("Print");
+  await page.waitFor(() => window.asked, { timeout: 30000 });
+  assert.deepEqual(await strip(), before);
+  await page.eval(() => { window.print = window.prints; });
+});
+
 test("so is a correction, and a file has it too", async () => {
   const pitches = (xml) => xml.split("<pitch>").length;
   const before = await page.eval(() => { window.printed = []; window.slow = 800; return window.video2notes.sheet.xml; });

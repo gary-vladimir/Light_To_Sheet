@@ -188,7 +188,7 @@ on("drawn", markSizes);
 // the song and the help are in the menu, and the way back to the detected
 // notation is where it can be changed.
 function place() {
-  const menu = small.matches;
+  const menu = small.matches, focused = document.activeElement;
   for (const tool of ["practice-open", "stand-open", "original-open"]) {
     const inHead = !menu || (!phone.matches && tool !== "original-open");
     $(inHead ? "studio-tools" : "menu-tools").append($(tool));
@@ -196,6 +196,9 @@ function place() {
   if (menu) $("song-about").prepend($("song-facts")); else $("song").append($("song-facts"));
   $(menu ? "song-about" : "head-end").append($("help-open"));
   if (menu) $("notation").append($("reset-notation")); else $("notation-more").after($("reset-notation"));
+  // What is moved loses the focus, even if it ends up where it was. It may be in the closed menu now.
+  if (document.activeElement !== focused) focused.focus({ preventScroll: true });
+  if (document.activeElement !== focused) $("song-more").focus({ preventScroll: true });
   arrange();
 }
 for (const query of [small, phone, upright]) query.addEventListener("change", () => { place(); markExtras(); });

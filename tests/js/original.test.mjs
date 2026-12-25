@@ -13,11 +13,13 @@ const YOUTUBE_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 /**
  * A video that takes its time: `starts` and `jumps` are how long that takes,
  * `tells` how often it says where it is (0: always), `delay` how long a word
- * from it or to it is on its way, at times `uneven` longer.
+ * from it or to it is on its way, at times `uneven` longer. And with every new
+ * speed it `stumbles` for so many seconds, unless it is just jumping.
  */
 class MadeUpVideo {
-  constructor(world, { starts = 0.08, jumps = 0.06, tells = 0, delay = 0, uneven = 0, extrapolates = false, rates = null, runs = 1 } = {}) {
-    Object.assign(this, { world, starts, jumps, tells, delay, uneven, extrapolates, rates, runs });
+  constructor(world, { starts = 0.08, jumps = 0.06, tells = 0, delay = 0, uneven = 0, extrapolates = false, rates = null, runs = 1, stumbles = 0 } = {}) {
+    Object.assign(this, { world, starts, jumps, tells, delay, uneven, extrapolates, rates, runs, stumbles });
+    this.stands = 0;                 // for how long it stands still, although it says that it plays
     this.exact = !tells;
     this.duration = 200;
     this.rate = 1;
@@ -46,12 +48,18 @@ class MadeUpVideo {
     this.log.push(["seek", t]);
     this.target = t;
     const go = () => {
+      this.stands = 0;
       this._become("loading");
       this._later(this.jumps, () => { if (this.target === t) { this.at = t; this._become(this.playing ? "playing" : "paused"); } });
     };
     if (this.delay) this._later(this.delay, go); else go();
   }
-  setRate(rate) { if (rate !== this.rate) { this.log.push(["rate", rate]); this.rate = rate; } }
+  setRate(rate) {
+    if (rate === this.rate) return;
+    this.log.push(["rate", rate]);
+    this.rate = rate;
+    if (this.real === "playing") this.stands = this.stumbles;
+  }
   /** Stop to load for so many seconds. */
   load(seconds) { this._become("loading"); this._later(seconds, () => this._become(this.playing ? "playing" : "paused")); }
   _become(state) {
@@ -64,7 +72,8 @@ class MadeUpVideo {
     this.world.duet?.videoChanged();
   }
   step(dt) {
-    if (this.real === "playing") this.at += dt * this.rate * this.runs;
+    if (this.stands > 0) this.stands -= dt;
+    else if (this.real === "playing") this.at += dt * this.rate * this.runs;
     const due = this.queue.filter(([when]) => when <= this.world.now + 1e-9);
     this.queue = this.queue.filter(([when]) => when > this.world.now + 1e-9);
     for (const [, fn] of due) fn();
@@ -129,6 +138,7 @@ function world({ videoLeads = false, notes = 400, ...habits } = {}) {
 const KINDS = {
   "a file": {},
   "a file on a clock of its own": { runs: 1.004 },
+  "a file in Safari": { stumbles: 0.6, jumps: 0.12 },
   "YouTube": { tells: 0.25, delay: 0.03, uneven: 0.1, extrapolates: true, starts: 0.25, jumps: 0.2, rates: YOUTUBE_RATES },
   "a player that only takes steps, some late": { tells: 0.25, delay: 0.01, uneven: 0.06, starts: 0.25, jumps: 0.2, rates: YOUTUBE_RATES },
 };
@@ -272,6 +282,26 @@ test("a silent video that lands late has soon caught up", () => {
   }
   const changes = w.video.log.filter(([what]) => what === "rate").length;
   assert.ok(changes < 40, `${changes} changes of speed`);
+});
+
+test("a video that stumbles with every new speed isn't hurried, but moved until it is there", () => {
+  const w = world({ stumbles: 0.6 });
+  const rates = () => w.video.log.filter(([what]) => what === "rate").map(([, rate]) => rate);
+  w.song.play();
+  w.run(3);
+  for (const jumps of [0.05, 0.45, 0.1, 0.35, 0.05, 0.3]) {
+    w.video.jumps = jumps;
+    w.song.seek(w.song.time > 30 ? 5 : w.song.time + 9);
+    w.run(2.5);
+    assert.ok(w.apart(0.5) < 0.08, `${w.apart(0.5).toFixed(3)} s apart 2 s after a jump that took ${jumps} s`);
+  }
+  assert.deepEqual(rates(), []);
+  for (const rate of [0.5, 1.25, 1]) {
+    w.song.setRate(rate);
+    w.run(2.5);
+    assert.ok(w.apart(1) < 0.08, `${w.apart(1).toFixed(3)} s apart at ${rate} times the speed`);
+  }
+  assert.deepEqual(rates(), [0.5, 1.25, 1], "every speed of the song once, and no other");
 });
 
 test("a video that runs unevenly isn't told a new speed all the time", () => {

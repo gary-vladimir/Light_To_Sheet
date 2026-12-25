@@ -21,7 +21,7 @@ const MARKS = { "set-chords": ["chord_names", true], "set-fingering": ["fingerin
 function fillHands(method) {
   const select = $("set-split");
   select.textContent = "";
-  select.add(new Option(method === "colour" ? "As coloured in the video" : "By what a hand can reach", ""));
+  select.add(new Option(method === "colour" ? "By colour in the video" : "By a hand's reach", ""));       // longer ones have no room on a phone
   for (const midi of [48, 52, 55, 57, 60, 62, 64, 67, 72]) {
     select.add(new Option(`Left hand below ${midiName(midi)}`, String(midi)));
   }

@@ -209,6 +209,20 @@ test("a request the browser has already sent ahead is used", async () => {
   assert.deepEqual(worker.asked, []);
 });
 
+test("when nothing is ever heard of it, as in Safari, the server is asked again, and a new version still gets through", async () => {
+  const worker = await installed();
+  worker.network(server(NEXT));
+  const visit = worker.send("fetch", { request: { url: `${HERE}/`, method: "GET", mode: "navigate" }, preloadResponse: new Promise(() => {}) });
+  await settled();
+  mock.timers.tick(400);
+  assert.match(await (await visit.answer).text(), new RegExp(OURS));
+  let over = false;
+  visit.done().then(() => { over = true; });
+  for (let i = 0; i < 10; i++) await settled();
+  assert.ok(over, "until then the next worker has to wait");
+  assert.equal(worker.did.updates, 1);
+});
+
 test("files come from their own version, and only from there", async () => {
   const worker = await installed();
   assert.equal(await (await worker.get(`/static/${OURS}/js/main.js`).answer).text(), `file of ${OURS}`);
