@@ -221,6 +221,28 @@ test("a hiccup of a silent video doesn't interrupt the music", () => {
   assert.ok(w.apart(1) < 0.05);
 });
 
+test("it learns how long the jumps of a silent video take", () => {
+  const w = world({ jumps: 0.45 });
+  w.song.play();
+  w.run(2);
+  const hurried = () => w.video.log.filter(([what]) => what === "rate").length;
+  for (const t of [20, 30, 40, 50, 60]) { w.song.seek(t); w.run(2.5); }
+  const before = hurried();
+  w.song.seek(70);
+  w.run(2.5);
+  assert.equal(hurried(), before, "it lands where the song is by then");
+  assert.ok(w.apart(1.9) < 0.05, `${w.apart(1.9).toFixed(3)} s apart`);
+});
+
+test("a video that runs unevenly isn't told a new speed all the time", () => {
+  const w = world({ ...KINDS.YouTube, runs: 0.97 });
+  w.song.play();
+  w.run(31);
+  assert.ok(w.apart(29) < 0.075, `${w.apart(29).toFixed(3)} s apart`);
+  const changes = w.video.log.filter(([what]) => what === "rate").length;
+  assert.ok(changes < 60, `${changes} changes`);
+});
+
 test("every note of the piano sounds once, at its moment in the video", () => {
   const w = world({ videoLeads: true, ...KINDS.YouTube });
   w.song.play();
