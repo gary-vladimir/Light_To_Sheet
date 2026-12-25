@@ -65,6 +65,7 @@ def test_whole_journey(client, videos):
     assert job["title"] == "My Song"
     assert set(job["files"]) == {"transcription.json", "sheet.musicxml", "song.mid", "roll.jpg", "keyboard.jpg"}
     assert abs(job["transcription"]["summary"]["notes"] - len(truth)) <= 2
+    assert client.get(f"/api/jobs/{job_id}").get_json()["transcription"] == job["transcription"]
 
     # It is in the library, with what a list row needs.
     listed = client.get("/api/jobs").get_json()["jobs"]
