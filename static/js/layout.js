@@ -41,6 +41,9 @@ function arrange() {
   }
   setShare(recall(shareName(), SHARE.usual));
   state.dirty = true;
+  // The focus doesn't go away with a pane that does.
+  const { activeElement } = document;
+  if (benches.contains(activeElement) && !activeElement.getClientRects().length) $(view === "sheet" ? "paper-wrap" : "roll").focus({ preventScroll: true });
 }
 
 for (const button of $("view-switch").children) button.addEventListener("click", () => showView(button.dataset.view));

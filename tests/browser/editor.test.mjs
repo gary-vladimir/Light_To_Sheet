@@ -317,9 +317,13 @@ test("whoever sees only the score hears of them, and nothing goes on out of sigh
   await page.key("y");
   assert.equal((await added()).length, 0, "nobody was asked any more");
 
-  await page.click("#tab-both");
   await page.key("n");
   assert.equal(await on("#add-notes"), "true");
+  assert.ok(await shown("#roll"));
+  await page.key("n");
+  assert.equal(await shown("#roll"), false, "as it was before");
+  assert.equal(await page.eval(() => document.activeElement.id), "paper-wrap");
+  await page.key("n");
   await page.click("#tab-sheet");
   await page.waitFor(() => document.querySelector("#add-notes").getAttribute("aria-pressed") === "false");
   await page.click("#places-later");
