@@ -124,8 +124,8 @@ need no packages. GitHub Actions runs everything on every push
 
 ### Checking the engine on real songs
 
-The tests draw their own clean videos. Real ones have smoke, glow and printed note names, so check a change to the
-engine on them too:
+The tests draw their own videos. Real ones have more to them (printed note names, filmed keyboards, all sorts of
+effects), so check a change to the engine on them too:
 
 ```bash
 python tools/benchmark.py --save     # before the change: remember the numbers
@@ -194,18 +194,28 @@ previous frame; stacked, the bands tile the whole performance into one
 continuous piano-roll image. Time resolution becomes a matter of pixels, not
 frame rate, and the gap between two repeated notes can't fall between frames.
 
-Two scan lines are read. Whatever is a note crosses the upper one and then the
-lower one a fixed time later. A title, a logo or a sparkle doesn't — it lights
-both at once, or only one — so it is dropped. Comparing the two lines also
-measures the true scroll speed; if the survey was off, the roll is stitched
-again.
+Two scan lines are read, and whatever is a note crosses the upper one and then
+the lower one a fixed time later. Comparing the two also measures the true
+scroll speed; if the survey was off, the roll is stitched again.
 
 A picture that fades in is brightened first, with the keyboard as the light
 meter, so notes falling during the fade count too. And because blocks are often
 drawn slightly beside the filmed keys they fall on, `src/lanes.py` measures
 where the lanes really are and bends the roll back over the keys.
 
-### 3. Notes — `src/notes.py`
+### 3. Notes — `src/edges.py`, `src/notes.py`
+
+Smoke, glow, sparkles and titles are bright too, and often they cover the
+blocks. What tells them apart is how their light arrives. The edge of a block
+is a step from dark to bright on both scan lines, the same time apart as the
+block needs to fall from one to the other. Smoke swells and fades, and a title
+lights both lines at once. So the light is followed column by column from the
+step it arrives with to the step it leaves with, and only what lies between
+counts, less the smoke that was there before.
+
+What stays uncertain is not decided in secret. A note read on thin evidence is
+marked, and a block that shows on one line only becomes a question: "Is this a
+note?"
 
 A white-key block fills its key; a black-key block straddles the boundary
 between two white keys and is sometimes drawn as wide as a white one, so a
@@ -326,6 +336,7 @@ src/
   inspection.py         A first look, for checking the keyboard by hand
   roll.py               Stitch the video into a piano roll
   lanes.py              Line the lanes up with the keys
+  edges.py              Tell falling blocks from smoke, glow and titles
   notes.py              Read notes off the roll
   listen.py             Octave, pedal and loudness from the sound
   hands.py              Left / right hand
@@ -376,6 +387,10 @@ tools/make_sample.py    Renders the sample video
   most of it right, not all: **Correct notes** moves the rest.
 - The fingering suits an average hand that plays legato. It is a proposal, not the
   only way.
+- Smoke and glow rarely hide a note any more, but smoke that is nearly opaque
+  still does, and so does a very strong glow around the blocks. The app asks
+  about the places it isn't sure of. Blocks that are only an outline aren't
+  read at all.
 - Videos compressed to mush (far below YouTube's 360p) lose notes. 720p is
   the sweet spot; more than that only costs time.
 

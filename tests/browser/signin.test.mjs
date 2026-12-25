@@ -139,29 +139,38 @@ test("when Google doesn't answer at all, the press doesn't hang", async () => {
 
 test("signing out clears the screen, whatever was on it", async () => {
   const begin = async (path = "") => {
+    await page.eval(() => { if (location.protocol !== "about:") sessionStorage.removeItem("signed in"); });       // so it is Ada again
     await page.goto("about:blank");
     await page.goto(gate.url + path);
     await known();
-    await page.eval(() => { window.google.change("ada"); window.same = true; });
+    await page.eval(() => { window.same = true; });
   };
-  const cleared = async () => {
+  const cleared = async (next = "") => {
     await page.waitFor(() => !window.same && window.video2notes && document.querySelector("#account.known"));
     const left = await page.eval(() => [document.querySelector("#app").dataset.scene, location.hash, document.title.split(" ")[0],
-      document.querySelector("#library-list").children.length, document.querySelector("#user-name").textContent]);
-    assert.deepEqual(left, ["idle", "", "video2notes", 0, ""]);
+      document.querySelector("#user-name").textContent, document.querySelector("#chosen").hidden, document.querySelector("#file-input").files.length]);
+    assert.deepEqual(left, ["idle", "", "video2notes", next, true, 0]);
     assert.ok(!(await page.eval(() => document.body.innerText)).includes("ada"));
   };
   await google({ user: "ada" });
   await begin(`/#${SONG_ID}`);
-  await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
-  await page.eval(() => window.google.change(null));               // in another tab
-  await cleared();
+  await page.waitFor(() => window.video2notes.roll.notes.length);
+  gate.forget();
+  await page.eval(async (corrections, edits) => {
+    const { correct, now } = await import(corrections), { remove } = await import(edits);
+    correct(remove(now.edits, now.notes[0].id));
+    window.google.change("grace");                                 // in another tab, and she is somebody else
+  }, await page.module("corrections.js"), await page.module("edits.js"));
+  await cleared("grace");
+  assert.deepEqual(gate.took("PATCH"), [], "nothing of the one goes out in the name of the other");
+  assert.ok(await page.eval((name) => localStorage.getItem(name), `video2notes.corrections.${SONG_ID}`), "it waits until she is back");
+  await page.eval((name) => localStorage.removeItem(name), `video2notes.corrections.${SONG_ID}`);
 
   await begin();
   await page.upload("#file-input", [new URL("../../static/sample/ode-to-joy.mp4", import.meta.url).pathname]);
-  await page.eval(() => window.google.change("grace"));            // and somebody else is here
-  await page.waitFor(() => !window.same && document.querySelector("#user-name")?.textContent === "grace");
-  assert.equal(await page.eval(() => document.querySelector("#chosen").hidden && !document.querySelector("#file-input").files.length), true);
+  await page.eval(() => window.google.change(null));
+  await cleared();
+  assert.equal(await page.eval(() => document.querySelector("#library-list").children.length), 0);
 
   await begin();
   await page.click("#try-sample");

@@ -402,15 +402,15 @@ def test_a_song_that_was_finished_long_ago_is_found(client, reading):
 
 def test_a_server_that_was_started_anew_begins_again(client, reading):
     _some_events(client.post("/api/process", json=reading.ask, buffered=False), 5)
-    reading.web.works = reading.web.Works()
-    lost, reading.finish = reading.finish, threading.Event()     # the first run never comes to an end
+    lost, reading.web.works = reading.web.works, reading.web.Works()
+    lost.stop(reading.upload)                                    # the first run never comes to an end
+    _until(lambda: lost.find(reading.ask["work_id"], "local-dev").ended)
     reading.finish.set()
     again = _events(client.post("/api/process", json={**reading.ask, "after": 5}))
     assert again[0]["event"] == "started" and again[-1]["event"] == "done"
     assert reading.runs == 2
     # Now its video is gone, as it would be on a new machine. The page sends it again.
     assert client.post("/api/process", json={"upload_id": reading.upload}).get_json()["error_type"] == "upload_gone"
-    lost.set()
 
 
 def test_work_stops_when_its_video_is_deleted(client, reading):

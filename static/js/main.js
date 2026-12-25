@@ -27,6 +27,7 @@ import "./fingering.js";
 import "./stand.js";
 import { keepVideo } from "./original.js";
 import "./practice.js";
+import "./help.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -426,6 +427,9 @@ function changeUser(user) {
 
 /** Somebody else may be sitting here now: nothing of the last person stays, on the screen or behind it. */
 function clearAway(user) {
+  // From here on nothing gets out of this page, least of all in the next person's name. (Corrections
+  // that aren't saved yet stay on this device until their owner is back.)
+  api.setTokenProvider(() => new Promise(() => {}));
   state.upload = null;                              // what the server is doing for them goes on
   library.belongsTo(user ? user.uid : null);
   closeJob();

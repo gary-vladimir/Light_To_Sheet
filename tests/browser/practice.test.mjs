@@ -107,8 +107,47 @@ test("a key lights up in the colour of the hand, any other one in none", async (
   assert.equal((await look()).lit.length, 0);
 });
 
+/** Where notes are drawn above the keys: those to be played now, and one that comes later (null when there is none). */
+const falling = () => page.eval(() => {
+  const { player, roll, state } = window.video2notes, g = roll.geometry(), box = roll.canvas.getBoundingClientRect();
+  const middle = (n) => { const [left, width] = g.blockX(n.midi); return { x: box.x + left + width / 2, y: box.y + (Math.min(g.yOf(n.start), g.laneH) + Math.max(g.yOf(n.end), 0)) / 2 }; };
+  const inSight = state.job.transcription.notes.filter((n) => n.midi >= roll.low && n.midi <= roll.high);
+  const now = inSight.filter((n) => n.hand === "R" && Math.abs(n.start - player.holdAt) < 0.06);
+  const later = inSight.find((n) => g.yOf(n.start) < g.laneH - 50 && g.yOf(n.start) > 20 && now.every((m) => Math.abs(m.midi - n.midi) > 2));
+  return { now: now.map(middle), later: later ? middle(later) : null, line: box.y + g.laneH };
+});
+const waits = () => page.waitFor(() => window.video2notes.player.waiting && !window.video2notes.roll.keyColors.size);
+const goesOnFrom = (hold) => page.waitFor((hold) => window.video2notes.player.waiting && window.video2notes.player.holdAt > hold, { args: [hold] });
+/** Go on through the song to where a later note is in sight as well. */
+async function toLater() {
+  for (const { t } of await moments()) {
+    await page.eval((t) => window.video2notes.player.seek(t), t);
+    await page.sleep(60);
+    const spots = await falling();
+    if (spots.later) return spots;
+  }
+  return assert.fail("no such place");
+}
+const menuOpen = () => isShown("#note-menu");
+
+test("a click on a note at the keys plays it, once more too, and one that is still to come can be corrected", async () => {
+  await waits();
+  const { hold } = await look();
+  for (const spot of (await falling()).now) await page.click(spot);
+  await goesOnFrom(hold);
+  assert.equal(await menuOpen(), false);
+  await page.click((await toLater()).later);
+  await page.waitFor(() => !document.querySelector("#note-menu").hidden);
+  await page.key("Escape");
+  await space();
+});
+
 test("a piano that goes away is missed, and heard again when it is back", async () => {
+  await page.click('#view-switch [data-view="sheet"]');
+  await says(/^Waiting for/);                           // whoever has a piano doesn't need the drawn keys
   await page.eval(() => window.piano.plug("disconnected"));
+  await says(/^The keys are out of sight\. Choose Both/);
+  await page.click('#view-switch [data-view="both"]');
   await says(/^Test Piano isn't connected any more\. .* click the marked keys\.$/);
   await page.eval(() => window.piano.plug("connected"));
   await says(/^Waiting for/);
@@ -135,6 +174,8 @@ test("in the end it says what was hard, the next time too, and repeats that more
   await page.waitFor((t) => window.video2notes.player.waiting && window.video2notes.player.time === t, { args: [inside[0].t] });
   await space();
   await says(/better than last time/);
+  // After a change of the tempo a bar line may lie elsewhere: that is no reason to forget the way back.
+  await page.eval(() => { const { player } = window.video2notes, [from, to] = player.loop; player.setLoop([from, to + 0.1]); });
   await page.click("#practice-whole");
   assert.deepEqual([(await look()).loop, (await look()).rate], [null, 1]);
 });
@@ -159,6 +200,18 @@ test("switched off, nothing of it stays", async () => {
   assert.deepEqual([(await look()).hold, await isShown("#practice-bar")], [null, false]);
   assert.deepEqual(await extras(), bare);
   assert.deepEqual(await page.eval(() => window.video2notes.player.hands), { L: false, R: true }, "and the left hand is muted again");
+});
+
+test("a song for one hand doesn't change which one is practised in the others", async () => {
+  const parts = await page.eval(() => {
+    const { notes } = window.video2notes.state.job.transcription, hands = notes.map((n) => n.hand), opener = document.querySelector("#practice-open");
+    const chosen = () => { opener.click(); const { part } = document.querySelector("#practice-bar [data-part][aria-pressed=true]").dataset; opener.click(); return part; };
+    for (const n of notes) n.hand = "L";
+    const here = chosen();
+    notes.forEach((n, i) => { n.hand = hands[i]; });
+    return [here, chosen()];
+  });
+  assert.deepEqual(parts, ["L", "R"]);
 });
 
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
@@ -188,5 +241,18 @@ test("on a phone the keys on the screen are played", async () => {
     }
   }
   assert.ok((await look()).playing);
+
+  // A finger lands a little too high, or on a note that is still to come: no menu may cover the keys.
+  await waits();
+  const { hold } = await look(), { now, line } = await falling();
+  for (const { x } of now) await page.tap({ x, y: line - 10 });
+  await goesOnFrom(hold);
+  const { later } = await toLater(), { time } = await look();
+  await page.tap(later);
+  await page.sleep(200);
+  assert.deepEqual([await menuOpen(), await page.eval(() => window.video2notes.roll.selected), (await look()).time, (await look()).playing],
+    [false, null, time, true]);
+  await page.swipe(later, { x: later.x, y: later.y - 40 });
+  assert.ok((await look()).time < time, "but the lanes can be dragged as ever");
   assert.deepEqual(page.problems, []);
 });

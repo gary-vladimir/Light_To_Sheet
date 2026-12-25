@@ -21,7 +21,7 @@ const MARKS = { "set-chords": ["chord_names", true], "set-fingering": ["fingerin
 function fillHands(method) {
   const select = $("set-split");
   select.textContent = "";
-  select.add(new Option(method === "colour" ? "As coloured in the video" : "Split by reach", ""));
+  select.add(new Option(method === "colour" ? "As coloured in the video" : "By what a hand can reach", ""));
   for (const midi of [48, 52, 55, 57, 60, 62, 64, 67, 72]) {
     select.add(new Option(`Left hand below ${midiName(midi)}`, String(midi)));
   }
@@ -29,7 +29,7 @@ function fillHands(method) {
 
 /** The controls show what is in force, detected or chosen. */
 on("song", (doc) => {
-  const music = doc.music, settings = doc.settings || {};
+  const music = doc.music, settings = doc.settings || {}, focus = document.activeElement;
   $("set-bpm").value = Math.round(music.bpm);
   $("set-time").value = music.time_signature_name;
   $("set-key").value = String(music.key.fifths);
@@ -44,6 +44,8 @@ on("song", (doc) => {
   $("reset-notation").hidden = !changed;
   $("in-force").textContent = inForce(music);
   showAlternatives(doc);
+  // A button that went away because it was pressed hands the focus on to the one that says how it is written now.
+  if (focus !== document.activeElement || focus.hidden) $("notation-more").focus({ preventScroll: true });
 });
 
 // When two readings of the bars fit almost equally well (a freely played
