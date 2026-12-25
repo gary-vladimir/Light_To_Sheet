@@ -30,9 +30,10 @@ test("a page that nobody has touched changes over to the new version by itself",
   await kept(ONE);
   await page.goto("about:blank");
   gate.deploy(TWO);
-  gate.sleep(1200);
+  gate.sleep();
   await page.goto(gate.url);
   await showing(ONE);                               // from the browser: the server is still waking up
+  gate.awake();
   await showing(TWO);
 });
 
@@ -43,9 +44,10 @@ test("switched off, the service worker takes itself and all that it kept away", 
   await page.goto("about:blank");
   gate.settings.worker = "off";
   gate.deploy(TWO);
-  gate.sleep(1200);
+  gate.sleep();
   await page.goto(gate.url);
   await showing(ONE);                               // once more: nobody could tell it yet
+  gate.awake();
   const gone = async () => !(await navigator.serviceWorker.getRegistration()) && !(await caches.keys()).length;
   await page.waitFor(gone, { timeout: 30000 });
   await page.goto("about:blank");

@@ -103,6 +103,12 @@ test("errors of the platform don't reach anybody", async () => {
   gate.fail(503, 3, { of: (path) => path.startsWith("/api/") });
   await page.goto(gate.url);
   await page.waitFor(() => document.querySelector("#library-list li"));
+  // Nor does one in the middle of an upload: the piece is sent again.
+  gate.fail(503, 1, { of: (path) => path.startsWith("/api/uploads/") });
+  await page.click("#try-sample");
+  await page.waitFor(() => document.querySelector("#steps li[data-state=done]"));
+  assert.equal(gate.took("PUT /api/uploads/").length, 2);
+  await page.click("#cancel");
   assert.equal(await page.eval(() => document.querySelector("#start-error").hidden), true);
 });
 
