@@ -120,6 +120,7 @@ on("song", (doc) => {
   markWhole();
 });
 on("open", () => { headsUp.open = false; });
+on("song", () => { $("song-facts").title = $("song-facts").textContent; });      // the head may be too narrow for all of it
 
 // Folding it up again puts it away. If there is no more to it than the line, a click does so at once.
 const isWhole = () => !headsUp.open && !rest.childElementCount && firstLine.scrollWidth <= firstLine.clientWidth;

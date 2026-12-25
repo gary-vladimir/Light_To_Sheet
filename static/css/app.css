@@ -831,6 +831,12 @@ kbd {
   .transport-extras { flex-wrap: wrap; gap: 8px 12px; }
   .transport-extras:not(.open) { display: none; }
 }
+@media (max-width: 1000px) {
+  /* The room goes to the title. */
+  .menu-word, .menu-btn .fold-sign { display: none; }
+  .menu-sign { display: block; }
+  .menu-btn { width: 40px; height: 40px; padding: 0; justify-content: center; border: 0; color: var(--ink-soft); }
+}
 /* A phone, or a tablet held upright: one pane at a time, the tools in the menu.
    (layout.js asks the same questions.) */
 @media (max-width: 900px), (max-width: 1000px) and (max-height: 500px) {
@@ -838,9 +844,6 @@ kbd {
   .home { padding: 0 6px 0 2px; }
   .song-title { font-size: 1.2rem; }
   .head-end { flex: none; gap: 4px; }
-  .menu-word, .menu-btn .fold-sign { display: none; }
-  .menu-sign { display: block; }
-  .menu-btn { width: 40px; height: 40px; padding: 0; justify-content: center; border: 0; color: var(--ink-soft); }
   .song-panel { right: 0; width: 360px; }
   .song-panel .studio-tools { display: grid; gap: 0; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
   .song-panel .studio-tools:not(:has(> :not([hidden]))) { display: none; }
