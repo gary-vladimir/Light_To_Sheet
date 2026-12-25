@@ -239,6 +239,7 @@ test("what the server refuses goes back, and it says why", async () => {
 
 test("on a phone a finger adds and stretches, and the menu lies below", async () => {
   const phone = await browser.page({ width: 375, height: 812, mobile: true });
+  await phone.before(doubtful);
   await openSong(phone, BASE_URL, SONG_ID);
   const count = (n) => phone.waitFor((n) => window.video2notes.roll.notes.filter((n) => n.id >= 1000000).length === n, { args: [n] });
   await phone.tap("#tab-roll");
@@ -282,6 +283,17 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   await phone.tap("#fixes-undo");
   await count(1);
   await saved((doc) => doc.edits.added.length === 1, phone);
+
+  // What is asked about stands well in sight, above the card that asks.
+  await phone.eval(() => window.video2notes.player.seek(window.video2notes.player.start));
+  await phone.tap("#doubts-open");
+  await phone.sleep(700);
+  assert.match(await text("#check-what", phone), /^C7/);
+  const seen = await phone.eval(() => {
+    const { roll, state } = window.video2notes, [{ midi, start }] = state.job.transcription.maybe, g = roll.geometry(), [left, width] = g.blockX(midi);
+    return { left, right: g.w - left - width, above: g.yOf(start), below: document.querySelector("#check-card").getBoundingClientRect().top - roll.canvas.getBoundingClientRect().top - g.yOf(start) };
+  });
+  assert.ok(seen.left >= 0 && seen.right >= 0 && seen.above > 150 && seen.below > 60, JSON.stringify(seen));
   assert.deepEqual(phone.problems, []);
   await phone.close();
 });

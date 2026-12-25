@@ -25,10 +25,10 @@ function start(first = null) {
   setAdding(false);
   letGo();
   player.pause();
-  checking = { list: now.doubts.map((d) => d.key), at: null, putBack: underneath() };
+  const doubt = first || now.doubts.find((d) => d.end > player.time) || now.doubts[0];
+  checking = { list: now.doubts.map((d) => d.key), at: null, putBack: underneath(() => go(doubt)) };
   $("doubts-open").setAttribute("aria-pressed", "true");
   hint("");
-  go(first || now.doubts.find((d) => d.end > player.time) || now.doubts[0]);
 }
 
 function stopChecking() {

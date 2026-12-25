@@ -11,8 +11,12 @@ import { currentDoc, player, roll, state } from "./studio.js";
 const NARROW = 11, WIDE = 16;          // pixels a white key has when it is time to look closer, and what it gets then
 const TALL = 90;                       // pixels a second has at least: at a quick pace half a beat is no more than a fifth of one
 
-/** Show it, and the roll if that is away. Returns a function that puts everything back as it was, except what was changed by hand meanwhile. */
-export function underneath() {
+/**
+ * Show it, and the roll if that is away. Returns a function that puts everything
+ * back as it was, except what was changed by hand meanwhile. What has to do with
+ * places on the roll waits until it has its new shape: that is what then is for.
+ */
+export function underneath(then = () => {}) {
   const box = $("xray"), shown = box.checked, view = currentView();
   let touched = false, over = false, lookAway = () => {};
   const onChange = () => { touched = true; };
@@ -22,7 +26,11 @@ export function underneath() {
   showRoll();
   const now = currentView();
   // In a moment, when what else is on the page has made room for the roll.
-  queueMicrotask(() => { if (!over) lookAway = lookCloser(); });
+  queueMicrotask(() => {
+    if (over) return;
+    lookAway = lookCloser();
+    then();
+  });
   return () => {
     over = true;
     box.removeEventListener("change", onChange);
