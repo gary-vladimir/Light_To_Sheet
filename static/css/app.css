@@ -651,6 +651,7 @@ button { cursor: pointer; }
 .paper-wrap {
   flex: 1 1 0; min-height: 0; position: relative;
   overflow: hidden auto; scrollbar-gutter: stable; overscroll-behavior: contain;
+  overflow-anchor: none;                 /* sheet.js finds the place again itself */
   padding: clamp(8px, 1.2vw, 16px);
 }
 .paper-wrap:focus-visible { outline-offset: -3px; }
@@ -815,7 +816,7 @@ kbd {
   .pane-bar { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
 
   /* The paper reaches from edge to edge. */
-  .paper-wrap { padding: 0; scrollbar-gutter: auto; }
+  .paper-wrap { padding: 0; }
   .paper { border-radius: 0; box-shadow: none; padding: 4px 2px 24px; }
 
   /* Upright there is room for both, one above the other. */

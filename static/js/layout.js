@@ -7,6 +7,8 @@ import { fold } from "./fold.js";
 import { shortcut, showShortcuts } from "./keys.js";
 import { on, player, sheet, state } from "./studio.js";
 import { SHARE, nextView, shareAfter, shareAt, viewFor } from "./views.js";
+import { wentRound } from "./follow.js";
+import { STEPS, onsetsPerBar, zoomFor } from "./notesize.js";
 
 const small = window.matchMedia("(max-width: 900px)");
 // A tablet held upright: small, but with room for one pane above the other.
@@ -115,6 +117,50 @@ $("heads-up-done").addEventListener("click", () => {
   remember("read", [...recall("read", []), state.job.job_id].slice(-200));
   $("heads-up").hidden = true;
 });
+
+// ---- the score follows --------------------------------------------------
+// Whoever jumps or presses play wants to see the place in the score, too. Two
+// things look like a jump and are none: a repeated passage starting over, and
+// the notes of the song being loaded again after a change.
+let before = 0, jumped = false;
+player.addEventListener("seek", () => { jumped ||= !wentRound(before, player.time, player.loop); });
+player.addEventListener("state", () => { jumped ||= player.playing; });
+on("song", () => { jumped = false; });
+on("frame", (time) => {
+  before = time;
+  if (jumped) sheet.jump();
+  jumped = false;
+});
+
+// ---- how large the notes are ----------------------------------------------
+const lying = window.matchMedia("(max-height: 500px) and (max-width: 1000px)");
+let onsets = 0;                    // how much happens in a bar of this song
+on("song", (doc) => {
+  // Not after every correction: the notes would change their size a little each time.
+  const now = onsetsPerBar(doc.music.noteheads);
+  if (Math.abs(now / onsets - 1) > 0.15 || !onsets) onsets = now;
+});
+const sizeFor = (width, step) => zoomFor(width, { onsets: onsets || undefined, lying: lying.matches, step });
+sheet.zoom = (width) => sizeFor(width, recall("notes", 0));
+
+function writeLarger(by) {
+  if (!canWrite(by)) return;
+  remember("notes", recall("notes", 0) + by);
+  markSizes();
+  sheet.engrave();
+}
+
+/** Whether the notes can be a step larger (1) or smaller (-1) than they are. */
+function canWrite(by) {
+  const width = $("osmd").clientWidth || 800, step = recall("notes", 0);
+  return step + by >= STEPS.least && step + by <= STEPS.most && sizeFor(width, step + by) !== sizeFor(width, step);
+}
+function markSizes() {
+  for (const [id, by] of [["notes-smaller", -1], ["notes-larger", 1]]) $(id).setAttribute("aria-disabled", String(!canWrite(by)));
+}
+$("notes-smaller").addEventListener("click", () => writeLarger(-1));
+$("notes-larger").addEventListener("click", () => writeLarger(1));
+on("drawn", markSizes);
 
 // ---- little room --------------------------------------------------------
 // On a phone the tools and the facts about the song are in the menu.

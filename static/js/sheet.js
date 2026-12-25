@@ -1,33 +1,26 @@
-// The score: MusicXML engraved by OpenSheetMusicDisplay, with a playhead that
+// The score: MusicXML, engraved for the room there is, with a playhead that
 // follows playback and bars you can click to jump to. Every notehead knows
 // which detected note it stands for, so notes can be pointed at (their name
 // appears) and corrected one by one.
+//
+// While a score is engraved the page stands still, for a second or more when
+// the song is long and the phone is slow. So it is only done once somebody can
+// see the result, and drawings of the same notes at another width are kept:
+// going from one view to the other and back costs nothing.
 
 import { clamp } from "./util.js";
-
-const OSMD_URL = "https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.9.0/build/opensheetmusicdisplay.min.js";
-let osmdLoading = null;
-
-function loadOsmd() {
-  if (window.opensheetmusicdisplay) return Promise.resolve();
-  if (!osmdLoading) {
-    osmdLoading = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = OSMD_URL;
-      script.onload = resolve;
-      script.onerror = () => { osmdLoading = null; reject(new Error("notation renderer unavailable")); };
-      document.head.appendChild(script);
-    });
-  }
-  return osmdLoading;
-}
+import { engraverThere, loadEngraver, newEngraver } from "./engraver.js";
+import { Follower } from "./follow.js";
 
 // On paper the hands keep their colours, darkened to read on cream.
 const MARK_COLOR = { L: "#1466b8", R: "#c4560d", removed: "#b9b3a4" };
 
+const KEPT = 3;                // drawings: with the piano roll beside it, alone, on a phone turned round
+const SETTLED = 250;           // milliseconds a new width has to last before it is engraved for
+
 export class SheetView {
   /**
-   * @param els { host, paper, wrap, status, playhead, barCursor, ring }
+   * @param els { host, paper, wrap, status, playhead, barCursor, ring, back }
    * @param on  { seek(time), pick(head) -> handled?, hover(head | null), drawn() }
    *            drawn is called whenever things have moved on the page: a new
    *            score, another width, another size.
@@ -43,6 +36,7 @@ export class SheetView {
     this.on = on;
     this.zoom = zoom;
     this.title = title;
+    this.alone = alone;
     this.heads = new Map();        // "bar|staff|tick|midi" -> [note id, tied]
     this.marks = new Map();        // note id -> "L" | "R" | "removed": heads to tint
     this.hovered = null;
@@ -50,10 +44,13 @@ export class SheetView {
     this.xml = "";
     this.measureTimes = [];
     this.barLength = 1;            // in whole notes
-    this.bars = [];                // [{x, y, w, h, anchors: [[rel, x], ...]}]
+    this.drawing = null;           // what is on the page: { xml, width, zoom, nodes, bars, lines }
+    this.bars = [];                // its bars: [{ x, y, w, h, line, anchors: [[rel, x], ...], heads }]
     this.current = -1;
-    this._generation = 0;
+    this._kept = [];               // drawings of these notes, the latest first
+    this._read = "";               // the score the engraver has in front of it
     this._paged = false;           // laid out as pages for printing
+    this.follower = alone ? null : new Follower(els.wrap, els.back);
 
     els.paper.addEventListener("click", (e) => this._click(e));
     els.paper.addEventListener("pointermove", (e) => this._hover(e));
@@ -61,24 +58,16 @@ export class SheetView {
     if (alone) return;
     window.addEventListener("beforeprint", () => this._toPages());
     window.addEventListener("afterprint", () => this._fromPages());
-    let width = els.wrap.clientWidth;
-    new ResizeObserver(() => {
-      const next = els.wrap.clientWidth;
-      if (!this.osmd || Math.abs(next - width) < 24 || !next) return;
-      width = next;
-      clearTimeout(this._resizeTimer);
-      this._resizeTimer = setTimeout(() => this._render(), 250);
-    }).observe(els.wrap);
+    new ResizeObserver(() => this._resized()).observe(els.wrap);
   }
 
   /**
-   * Engrave a score. music.measure_times[i] is when bar i starts, in seconds;
+   * Show a score. music.measure_times[i] is when bar i starts, in seconds;
    * music.noteheads says which note each head stands for. With keepPlace the
-   * page stays scrolled where it was (a correction should not lose your spot).
+   * page stays where it was (a correction should not lose your spot). Resolves
+   * when it is drawn, or when that has to wait until somebody can see it.
    */
   async show(xml, music, { keepPlace = false } = {}) {
-    const generation = ++this._generation;
-    const scrollTop = keepPlace ? this.els.wrap.scrollTop : 0;
     this.xml = xml;
     this.heads = new Map();
     for (const [id, bar, staff, tick, midi, tied] of music.noteheads || []) {
@@ -88,50 +77,27 @@ export class SheetView {
     this.measureTimes = music.measure_times || [];
     const [num, den] = music.time_signature || [4, 4];
     this.barLength = num / den;
-    this._status("Engraving…");
-    this.els.playhead.hidden = true;
-    this.els.barCursor.hidden = true;
-    try {
-      await loadOsmd();
-      if (generation !== this._generation) return;
-      if (!this.osmd) {
-        this.osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(this.els.host, {
-          backend: "svg",
-          autoResize: false,
-          autoBeam: false,
-          drawTitle: this.title,
-          drawSubtitle: false,
-          drawComposer: false,
-          drawLyricist: false,
-          drawPartNames: false,
-          drawMeasureNumbers: true,
-          drawingParameters: "compacttight",
-          pageFormat: "Endless",
-        });
-      }
-      await this.osmd.load(xml);
-      if (generation !== this._generation) return;
-      // Yield once so "Engraving…" paints before the (synchronous) layout.
-      await new Promise((r) => setTimeout(r, 30));
-      this._render();
-      this.els.wrap.scrollTop = scrollTop;
-    } catch (err) {
-      console.error(err);
-      if (generation !== this._generation) return;
-      this._status(
-        "The score couldn't be drawn here. Download the MusicXML file and open it in MuseScore or any notation app.",
-        true);
-    }
+    this._kept = [];                                             // they show the notes as they were
+    if (!keepPlace) this._clearPaper();
+    await this._update();
   }
 
   clear() {
-    this._generation++;
-    this.bars = [];
+    this.xml = "";
     this.heads = new Map();
-    this._setHovered(null);
-    this.els.host.innerHTML = "";
     this.osmd = null;
+    this._read = "";
+    this._kept = [];
+    this._setHovered(null);
+    this._clearPaper();
     this._status("");
+  }
+
+  _clearPaper() {
+    this.els.host.replaceChildren();
+    this.drawing = null;
+    this.bars = [];
+    if (this.follower) this.follower.start();
   }
 
   _status(text, isError = false) {
@@ -142,21 +108,111 @@ export class SheetView {
 
   /** Lay the score out again: there is another width, or another size is wanted. */
   engrave() {
-    if (this.osmd) this._render();
+    if (this.alone) this._engrave(); else this._update();
   }
 
-  _render() {
-    this.osmd.zoom = this.zoom(this.els.host.clientWidth || 800);
+  // ---- when to engrave --------------------------------------------------
+  _resized() {
+    clearTimeout(this._timer);
+    if (this._paged) return;
+    const wasHidden = this._hidden;
+    this._hidden = !this.els.wrap.clientWidth;
+    if (this._hidden) { this.follower.hide(); return; }
+    if (!this._fits() && this.xml) {
+      if (wasHidden || !this.drawing) this._update(); else this._timer = setTimeout(() => this._update(), SETTLED);
+    }
+    this.follower.resized();
+  }
+
+  /** See to it that the paper shows the newest notes, for the room there is. */
+  _update() {
+    this._wanted = true;
+    if (!this._working) this._working = this._work();
+    return this._working;
+  }
+
+  async _work() {
+    await null;                                                  // so that _working is set before it is reset
+    try {
+      while (this._wanted) {
+        this._wanted = false;
+        if (!this.xml || this._paged || this._fits()) continue;
+        const seen = this._width() > 0;
+        if (seen) this._status("Engraving…");
+        await loadEngraver();                                    // in any case: a score nobody looks at may be printed
+        if (!seen) continue;
+        await new Promise((r) => setTimeout(r, 30));             // let the message be seen before the page stands still
+        if (!this._wanted) this._engrave();                      // or else something has changed meanwhile
+      }
+      this._status("");
+    } catch (err) {
+      console.error(err);
+      this._clearPaper();
+      this._status(
+        "The score couldn't be drawn here. Download the MusicXML file and open it in MuseScore or any notation app.",
+        true);
+    } finally {
+      this._working = null;
+    }
+  }
+
+  /** How wide the paper is, 0 while nobody can see it. */
+  _width() { return this.els.host.clientWidth || (this.alone ? 800 : 0); }
+
+  /** Whether a drawing for this room and these notes is on the page. One that was kept is put back. */
+  _fits() {
+    if (this.alone) return false;                                // the music stand cuts its drawings up
+    const width = this._width(), zoom = this.zoom(width);
+    const fits = (d) => d.xml === this.xml && width - d.width >= 0 && width - d.width < 12 && Math.abs(d.zoom / zoom - 1) < 0.02;
+    if (this.drawing && fits(this.drawing)) return true;
+    const kept = this._kept.find(fits);
+    if (kept) this._put(() => { this.els.host.replaceChildren(...kept.nodes); return kept; });
+    return Boolean(kept);
+  }
+
+  // ---- engraving --------------------------------------------------------
+  _engrave() {
+    const width = this._width();
+    if (!this.xml || !width) return;
+    const zoom = this.zoom(width);
+    this._put(() => {
+      this._draw(zoom);
+      const drawing = { xml: this.xml, width, zoom, nodes: [...this.els.host.childNodes], ...this._measure() };
+      if (!this.alone) this._kept = [drawing, ...this._kept].slice(0, KEPT);
+      return drawing;
+    });
+  }
+
+  /** Have the engraver draw the newest notes; what is on the paper is taken off, but not destroyed. */
+  _draw(zoom, format = "Endless") {
+    if (!this.osmd) this.osmd = newEngraver(this.els.host, { title: this.title });
+    if (this._read !== this.xml) {
+      this._read = "";
+      this.osmd.load(this.xml).catch(() => {});                  // if that failed, render() says so
+      this._read = this.xml;
+    }
+    this.els.host.replaceChildren();
+    this.osmd.drawer = null;                                     // it would empty the drawing before
+    this.osmd.setPageFormat(format);
+    this.osmd.zoom = zoom;
     this.osmd.render();
-    this._status("");
-    this._measure();
+  }
+
+  /** Change what is on the paper, keeping the place. bring() does it and returns the drawing. */
+  _put(bring) {
+    const mark = this.follower && this.follower.mark(this.current);
+    this._setHovered(null);
+    this.drawing = bring();
+    this.bars = this.drawing.bars;
     this.current = -1;
+    this._applyMarks();
+    if (this.follower) this.follower.relaid(this.drawing.lines, mark);
     if (this.on.drawn) this.on.drawn();
   }
 
-  /** Read back where every bar and every note column ended up. */
+  /** Read back where every bar, every note column and every line ended up. */
   _measure() {
-    this.bars = [];
+    const bars = [], lines = [];
     try {
       const unit = 10 * this.osmd.zoom;
       // Where the drawing sits inside the paper (the overlays' coordinate space).
@@ -168,7 +224,7 @@ export class SheetView {
       const list = this.osmd.GraphicSheet.MeasureList;
       for (let i = 0; i < list.length; i++) {
         const staves = list[i].filter(Boolean);
-        if (!staves.length) { this.bars.push(null); continue; }
+        if (!staves.length) { bars.push(null); continue; }
         const box = staves[0].PositionAndShape;
         const x = box.AbsolutePosition.x * unit + offX;
         const w = box.Size.width * unit;
@@ -191,13 +247,21 @@ export class SheetView {
         }
         if (!unique.length || unique[0][0] > 1e-6) unique.unshift([0, x + Math.min(12, w * 0.1)]);
         unique.push([this.barLength, x + w]);
-        this.bars.push({ x, y, w, h, anchors: unique, heads: this._headsOf(list[i], i, paperBox) });
+        bars.push({ x, y, w, h, line: 0, anchors: unique, heads: this._headsOf(list[i], i, paperBox) });
+      }
+      // The lines, with everything that is written above and below their staves.
+      const down = offY + this.els.paper.offsetTop;              // paper -> what is scrolled
+      for (const { PositionAndShape: box, GraphicalMeasures } of this.osmd.GraphicSheet.MusicPages[0].MusicSystems) {
+        const first = lines.length ? lines[lines.length - 1].last + 1 : 0, last = first + GraphicalMeasures.length - 1;
+        const [top, bottom] = [box.BorderTop, box.BorderBottom].map((edge) => (box.AbsolutePosition.y + edge) * unit + down);
+        for (const bar of bars.slice(first, last + 1)) if (bar) bar.line = lines.length;
+        lines.push({ top, bottom, first, last });
       }
     } catch (err) {
       console.warn("Could not read the score layout; the playhead is off.", err);
-      this.bars = [];
+      return { bars: [], lines: [] };
     }
-    this._applyMarks();
+    return { bars, lines };
   }
 
   /** The noteheads drawn in one bar, each tied to the note it stands for. */
@@ -311,48 +375,43 @@ export class SheetView {
     return [lo, clamp((time - times[lo]) / (next - times[lo]), 0, 1)];
   }
 
-  /** Where a moment is on the page: { index, x }, the bar and how far along the line; null before the first bar. */
+  /**
+   * Where a moment is on the page: { index, part, x }, the bar, how much of it
+   * is over, and how far along the line (null as long as nothing is drawn).
+   * Null before the first bar.
+   */
   place(time) {
-    const [index, fraction] = this._barAt(time);
+    const [index, part] = this._barAt(time);
+    if (index < 0) return null;
     const bar = this.bars[index];
-    if (!bar) return null;
-    const rel = fraction * this.barLength;
+    if (!bar) return { index, part, x: null };
+    const rel = part * this.barLength;
     const a = bar.anchors;
     let k = 0;
     while (k < a.length - 2 && a[k + 1][0] <= rel) k++;
     const span = a[k + 1][0] - a[k][0];
-    return { index, x: a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0) };
+    return { index, part, x: a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0) };
   }
 
-  /** Move the playhead to a time; scrolls the page along while playing. */
-  setTime(time, follow) {
-    const place = this.place(time);
-    const { playhead, barCursor, wrap } = this.els;
-    if (!place) {
-      playhead.hidden = true;
-      barCursor.hidden = true;
-      return;
-    }
-    const { index, x } = place, bar = this.bars[index];
-
-    playhead.hidden = false;
-    playhead.style.transform = `translate(${x}px, ${bar.y - 8}px)`;
-    playhead.style.height = `${bar.h + 16}px`;
-    if (index !== this.current) {
-      this.current = index;
-      barCursor.hidden = false;
-      barCursor.style.transform = `translate(${bar.x}px, ${bar.y - 8}px)`;
-      barCursor.style.width = `${bar.w}px`;
-      barCursor.style.height = `${bar.h + 16}px`;
-      if (follow) {
-        const top = bar.y + this.els.paper.offsetTop;      // paper -> scroll container
-        const visibleTop = wrap.scrollTop, visibleBottom = visibleTop + wrap.clientHeight;
-        if (top < visibleTop + 20 || top + bar.h + 40 > visibleBottom) {
-          wrap.scrollTo({ top: Math.max(top - 60, 0), behavior: "smooth" });
-        }
+  /** Move the playhead to a time, and the page along with it. */
+  setTime(time, playing) {
+    const place = this.place(time), bar = place && this.bars[place.index];
+    const { playhead, barCursor } = this.els;
+    playhead.hidden = barCursor.hidden = !bar;
+    if (bar) {
+      playhead.style.transform = `translate(${place.x}px, ${bar.y - 8}px)`;
+      if (place.index !== this.current) {
+        this.current = place.index;
+        barCursor.style.transform = `translate(${bar.x}px, ${bar.y - 8}px)`;
+        barCursor.style.width = `${bar.w}px`;
+        playhead.style.height = barCursor.style.height = `${bar.h + 16}px`;
       }
     }
+    if (this.follower) this.follower.look(bar ? bar.line : -1, playing);
   }
+
+  /** Somebody has gone to another moment, or presses play: the score goes along, however it was scrolled. */
+  jump() { this.follower.jump(); }
 
   _click(e) {
     if (!this.bars.length) return;
@@ -380,42 +439,39 @@ export class SheetView {
   // someone presses Ctrl/Cmd+P instead of the button, and the strip only
   // comes back once the browser has finished with the pages.
   _toPages() {
-    if (!this.osmd || this._paged) return;
+    if (this._paged || !this.xml || !engraverThere()) return;
     this._paged = true;
+    this.follower.hide();
     // The pages are laid out to the width of the score's container, which
-    // may be narrow or (on a phone showing the piano roll) not displayed at
+    // may be narrow or (while the piano roll has the room) not displayed at
     // all. This class shows it at the width of an A4 sheet meanwhile.
     document.documentElement.classList.add("printing");
     try {
-      this.osmd.setPageFormat("A4_P");
-      this.osmd.zoom = 1.0;
-      this.osmd.render();
-      this.els.playhead.hidden = true;
-      this.els.barCursor.hidden = true;
+      this._draw(1, "A4_P");
     } catch (err) {
       console.error(err);
     }
   }
 
   _fromPages() {
-    if (!this.osmd || !this._paged) return;
+    if (!this._paged) return;
     this._paged = false;
     document.documentElement.classList.remove("printing");
-    try {
-      this.osmd.setPageFormat("Endless");
-      this._render();
-    } catch (err) {
-      console.error(err);
-    }
+    this.els.host.replaceChildren(...(this.drawing ? this.drawing.nodes : []));
+    this._resized();
   }
 
   /** Print the score (or save it as a PDF from the print dialog). */
   async print() {
-    if (!this.osmd) return;
+    if (!this.xml) return;
     this._status("Preparing pages…");
-    await new Promise((r) => setTimeout(r, 30));        // let the message paint
-    this._toPages();
-    this._status("");
+    try {
+      await loadEngraver();
+      await new Promise((r) => setTimeout(r, 30));        // let the message paint
+      this._toPages();
+    } finally {
+      this._status("");
+    }
     await new Promise((r) => setTimeout(r, 60));
     window.print();
   }
