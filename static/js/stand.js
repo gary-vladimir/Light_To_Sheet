@@ -11,6 +11,7 @@
 // exactly as it was left.
 
 import { $, clamp, recall, reducedMotion, remember } from "./util.js";
+import { keepAwake } from "./awake.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, sheet, state } from "./studio.js";
 import { SheetView } from "./sheet.js";
@@ -160,7 +161,7 @@ function setPages(width, height) {
   sheets.prepend(...panes.map((pane) => pane.el));
   sheets.classList.toggle("two", plan.columns > 1);
   pages.forEach((page, i) => { leaves[i] = new Leaf(page, i ? null : title); });
-  surface.classList.remove("waiting");
+  surface.classList.remove("stand-waiting");
   show(player.playing ? viewNow() : spreadOf(pageOf(pages, anchor), plan.columns), 0);
   state.dirty = true;                               // puts the playhead in its place
 }
@@ -194,7 +195,7 @@ function showBlank(width, height) {
   blank.innerHTML = `<svg width="${width}" height="${height}"><path d="${lines}"/></svg>`;
   sheets.prepend(blank);
   say("Engraving…");
-  surface.classList.add("waiting");
+  surface.classList.add("stand-waiting");
 }
 
 function say(text, isError = false) {
@@ -450,7 +451,7 @@ player.addEventListener("ended", () => { if (dialog.open) showTools(); });
 // ============================================================
 // Opening and closing
 // ============================================================
-let lock = null, themeBefore = "", goneFull = false, opener = null;
+let letSleep = null, themeBefore = "", goneFull = false, opener = null;
 let goingBack = false;                              // on the way to the page's entry in the history from before the stand
 const theme = document.querySelector('meta[name="theme-color"]');
 
@@ -467,7 +468,7 @@ async function open() {
   cover(true);
   dress();
   showTools();
-  stayAwake();
+  letSleep = keepAwake();
   // The whole screen where that exists (not on an iPhone); the window otherwise.
   const full = surface.requestFullscreen && document.fullscreenEnabled
     ? surface.requestFullscreen({ navigationUI: "hide" }).then(() => { goneFull = true; }, () => {}) : null;
@@ -497,8 +498,7 @@ const leaveFull = async () => { if (document.fullscreenElement) await document.e
 dialog.addEventListener("close", async () => {
   sizes.disconnect();
   goneFull = false;
-  if (lock) lock.release().catch(() => {});
-  lock = null;
+  letSleep();
   if (theme) theme.content = themeBefore;
   if (history.state && history.state.stand && !goingBack) { goingBack = true; history.back(); }
   await leaveFull();                                // Escape may have closed the dialog alone
@@ -523,16 +523,6 @@ const sizes = new ResizeObserver(() => {
   clearTimeout(waiting);
   waiting = setTimeout(layOut, shown.length ? 160 : 0);
 });
-
-/** Keep the screen from going dark while there is music on it. */
-async function stayAwake() {
-  if (!navigator.wakeLock || !dialog.open || document.visibilityState !== "visible") return;
-  try {
-    const mine = await navigator.wakeLock.request("screen");
-    if (dialog.open) lock = mine; else mine.release();
-  } catch { /* a nearly empty battery, for one: then it goes dark as usual */ }
-}
-document.addEventListener("visibilitychange", stayAwake);         // the system takes it back when we are out of sight
 
 on("song", () => { ready = false; $("stand-open").hidden = !dialog.showModal; });
 on("engraved", () => {
@@ -559,11 +549,11 @@ shortcut("s", "Put the score on the music stand", open);
 let idle = 0, overTools = false;
 
 function showTools() {
-  surface.classList.add("active");
+  surface.classList.add("stand-active");
   clearTimeout(idle);
   idle = setTimeout(() => {
     if (overTools || tools.querySelector(":focus-visible")) showTools();
-    else surface.classList.remove("active");
+    else surface.classList.remove("stand-active");
   }, LINGER);
 }
 surface.addEventListener("pointerdown", showTools);

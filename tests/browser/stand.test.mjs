@@ -19,7 +19,7 @@ const open = async () => {
   await page.eval(() => document.querySelector("#stand-open").click());
   await laidOut();
 };
-const laidOut = () => page.waitFor(() => document.querySelector(".stand-pane svg") && !document.querySelector("#stand .waiting"));
+const laidOut = () => page.waitFor(() => document.querySelector(".stand-pane svg") && !document.querySelector("#stand .stand-waiting"));
 const close = async () => {
   await page.key("Escape");
   await page.waitFor(() => !document.querySelector("#stand").open && !document.fullscreenElement && !history.state?.stand);

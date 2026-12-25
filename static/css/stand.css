@@ -40,7 +40,7 @@ html:not(.printing) .benches.covered { display: none; }
   -webkit-tap-highlight-color: transparent;
   cursor: none;
 }
-.stand-screen.active { cursor: default; }
+.stand-screen.stand-active { cursor: default; }
 
 /* ---- the sheets ---- */
 .stand-sheets { position: relative; overflow: hidden; }
@@ -77,8 +77,8 @@ html:not(.printing) .benches.covered { display: none; }
 
 /* ---- while the notes are being engraved: empty music paper ---- */
 .stand-blank { position: absolute; inset: 0; display: none; }
-.waiting .stand-blank { display: block; }
-.waiting .stand-pane { display: none; }
+.stand-waiting .stand-blank { display: block; }
+.stand-waiting .stand-pane { display: none; }
 .stand-blank path { fill: none; stroke: var(--sheet-ink); opacity: 0.28; }
 .stand-status { position: absolute; left: 0; right: 0; bottom: 0; margin: 0; text-align: center; font-size: 14px; }
 .stand-status.error { inset: 0; display: grid; place-items: center; padding: 32px; background: var(--sheet); font-size: 16px; text-wrap: balance; }
@@ -98,9 +98,9 @@ html:not(.printing) .benches.covered { display: none; }
   background: none; border: 0; border-radius: 50%;
   opacity: 0; visibility: hidden; transition: opacity 0.25s, visibility 0s 0.25s;
 }
-.active .stand-tools button { opacity: 0.8; visibility: visible; transition: opacity 0.12s; }
-.active .stand-tools button:hover { opacity: 1; background: color-mix(in srgb, var(--sheet-ink) 9%, transparent); }
-.active .stand-tools button[aria-disabled="true"] { opacity: 0.25; background: none; cursor: default; }
+.stand-active .stand-tools button { opacity: 0.8; visibility: visible; transition: opacity 0.12s; }
+.stand-active .stand-tools button:hover { opacity: 1; background: color-mix(in srgb, var(--sheet-ink) 9%, transparent); }
+.stand-active .stand-tools button[aria-disabled="true"] { opacity: 0.25; background: none; cursor: default; }
 #stand-smaller .icon { width: 17px; height: 17px; margin: 5px 0 0 3px; stroke-width: 2.2; }
 #stand-larger .icon { width: 27px; height: 27px; margin: -2px; }
 #stand-play path { stroke: none; }
@@ -109,8 +109,8 @@ html:not(.printing) .benches.covered { display: none; }
 #stand-dark { grid-column: 6; }
 #stand-play { grid-column: 9; }
 .stand-number { grid-column: 5; text-align: center; font-size: 14px; white-space: nowrap; opacity: 0.6; transition: opacity 0.25s; }
-.active .stand-number { opacity: 0.9; }
-.waiting .stand-number { visibility: hidden; }
+.stand-active .stand-number { opacity: 0.9; }
+.stand-waiting .stand-number { visibility: hidden; }
 
 /* ---- where the score is engraved ---- */
 .stand-strip { position: absolute; top: 0; left: 0; width: 100%; height: 0; visibility: hidden; pointer-events: none; }
