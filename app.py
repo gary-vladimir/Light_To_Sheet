@@ -37,6 +37,7 @@ from src.errors import (AuthError, DownloadFailedError, LibraryUnavailable, NotP
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
 from src.patience import Patience
+from src.turns import Turns
 from src.work import Work, Works
 
 # The slow parts. Naming them here loads nothing: each is imported when it is
@@ -74,12 +75,15 @@ app.request_class = _Request
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
+# All videos together. On Cloud Run this folder is in memory, and reading two of them needs the rest of it.
+ROOM_FOR_VIDEOS_BYTES = 600 * 1024 * 1024
+LEFT_ALONE_SECONDS = 120                # after that, a video that nobody is busy with makes room for others
 UPLOAD_BLOCK_BYTES = 256 * 1024
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
 
 # Two videos at a time is what a 2-CPU instance decodes comfortably.
-_decoding = threading.BoundedSemaphore(2)
+_decoding = Turns(2)
 works = Works()
 # Single frames for the alignment screen: quick, but a scrubbing finger asks for many.
 _peeking = threading.BoundedSemaphore(3)
@@ -135,6 +139,8 @@ def api(handler):
             return jsonify({"error_type": "validation", "error": str(e)}), 400
         except LibraryUnavailable as e:
             return jsonify({"error_type": "unavailable", "error": str(e)}), 503
+        except TranscriptionError as e:             # there is no room for a video
+            return jsonify({"error_type": e.kind, "error": str(e)}), 503
     wrapper.__name__ = handler.__name__
     return wrapper
 
@@ -377,7 +383,7 @@ def _clean_work_dir() -> None:
     try:
         for name in os.listdir(WORK_DIR):
             path = os.path.join(WORK_DIR, name)
-            if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
+            if os.path.isdir(path) and os.path.getmtime(path) < cutoff and not works.busy_with(name):
                 shutil.rmtree(path, ignore_errors=True)
     except OSError:
         pass
@@ -426,12 +432,41 @@ def _uploaded_video(upload_id: str, uid: str) -> tuple[str, dict]:
     return path, meta
 
 
+def _make_room(size: int, upload_id: str) -> None:
+    """Make sure that there is room for a video. (Call it with ``_uploads_lock``, and announce the video at once.)
+
+    Those that were left behind go if need be, the longest forgotten ones first. Should
+    somebody come back to one of them after all, their page sends it once more.
+    """
+    there = []
+    for name in os.listdir(WORK_DIR) if os.path.isdir(WORK_DIR) else ():
+        if name == upload_id:
+            continue
+        try:
+            with open(os.path.join(WORK_DIR, name, "upload.json"), encoding="utf-8") as f:
+                there.append((os.path.getmtime(_upload_dir(name)), name, int(json.load(f)["size"])))
+        except (OSError, ValueError, KeyError):
+            continue                                # it is being deleted at this moment
+    room = ROOM_FOR_VIDEOS_BYTES - sum(taken for _, _, taken in there)
+    for touched, name, taken in sorted(there):
+        if room >= size:
+            break
+        if time.time() - touched > LEFT_ALONE_SECONDS and not works.busy_with(name):
+            shutil.rmtree(_upload_dir(name), ignore_errors=True)
+            room += taken
+    if room < size:
+        raise TranscriptionError("Several large videos are being read at the moment. Please try again in a few minutes.",
+                                 "busy")
+
+
 def _new_upload(meta: dict) -> str:
     """Make room for a video; returns its id."""
     _clean_work_dir()
     upload_id = str(uuid.uuid4())
-    os.makedirs(_upload_dir(upload_id), exist_ok=True)
-    _write_upload_meta(upload_id, meta)
+    with _uploads_lock:
+        _make_room(meta["size"], upload_id)
+        os.makedirs(_upload_dir(upload_id), exist_ok=True)
+        _write_upload_meta(upload_id, meta)
     return upload_id
 
 
@@ -496,6 +531,20 @@ def api_upload_chunk(user, upload_id: str):
         offset += len(data)
         if not data:
             return jsonify({"received": offset, "complete": offset == meta["size"]})
+
+
+def _taken_in(file, uid: str) -> str:
+    """Keep a video that came along with a request, which may have 32 MB, like one that was uploaded; returns its id."""
+    about = {"uid": uid, "filename": file.filename[:255]}
+    upload_id = _new_upload({**about, "size": request.content_length or 0})
+    try:
+        file.save(os.path.join(_upload_dir(upload_id), "video"))
+        _write_upload_meta(upload_id, {**about, "size": _received(upload_id)})
+        _uploaded_video(upload_id, uid)
+    except Exception:
+        shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
+        raise
+    return upload_id
 
 
 # Magic bytes of the containers FFmpeg will be asked to open.
@@ -632,12 +681,28 @@ def _stream(lines) -> Response:
     })
 
 
-def _claim_decoder(work: Work) -> None:
-    for _ in range(600):
-        if _decoding.acquire(timeout=1):
-            return
-        work.check()
-    raise TranscriptionError("The server is busy. Please try again in a minute.", "busy")
+def _its_turn(work: Work):
+    """A place at the decoder: ``with _its_turn(work): …``. Until it is free, people hear how many come first."""
+    return _decoding.turn(work.check, lambda ahead: work.say("waiting", ahead=ahead))
+
+
+def _fetch(url: str, upload_id: str, uid: str, on_progress) -> None:
+    """Get the video that a link leads to. From then on it is like one that was uploaded."""
+    folder, doing = _upload_dir(upload_id), "Fetching the video from YouTube"
+    about = {"uid": uid, "filename": "", "source_type": "youtube", "source_url": url}
+    on_progress("download", 0.0, doing)
+
+    def arriving(got: int, size: int) -> None:
+        if not got:                                 # now it is known how large it is
+            with _uploads_lock:
+                _make_room(size, upload_id)
+                _write_upload_meta(upload_id, {**about, "size": size})
+        on_progress("download", got / size if size else 0.0, doing)
+
+    path, title, video_id = downloader.download_youtube_video(url, folder, arriving)
+    os.replace(path, os.path.join(folder, "video"))
+    _write_upload_meta(upload_id, {**about, "size": _received(upload_id), "title": title, "video_id": video_id})
+    on_progress("download", 1.0, "Video downloaded")
 
 
 # Seconds between the tries to save a song. Each may take 20 itself, so it is given up after four to
@@ -704,25 +769,14 @@ def api_inspect(user):
     finished = threading.Event()
 
     def look(work, on_progress) -> None:
-        folder = _upload_dir(upload_id)
         if fetched:
-            on_progress("download", 0.0, "Fetching the video from YouTube")
-            path, title, video_id = downloader.download_youtube_video(youtube_url, folder)
-            os.replace(path, os.path.join(folder, "video"))
-            path = os.path.join(folder, "video")
-            _write_upload_meta(upload_id, {
-                "uid": uid, "size": os.path.getsize(path), "filename": "", "title": title,
-                "source_type": "youtube", "source_url": youtube_url, "video_id": video_id})
-            on_progress("download", 1.0, "Video downloaded")
+            _fetch(youtube_url, upload_id, uid, on_progress)
         path, meta = _uploaded_video(upload_id, uid)
         on_progress("survey", 0.0, "Looking for the keyboard")
-        _claim_decoder(work)
-        try:
+        with _its_turn(work):
             about, plate = inspection.inspect_video(path)
-        finally:
-            _decoding.release()
         if plate is not None:
-            cv2.imwrite(os.path.join(folder, "plate.png"), plate)
+            cv2.imwrite(os.path.join(_upload_dir(upload_id), "plate.png"), plate)
         title = meta.get("title") or os.path.splitext(os.path.basename(meta["filename"]))[0]
         on_progress("survey", 1.0, f"Found {about['found']['keys']}" if about["found"] else "")
         finished.set()
@@ -877,60 +931,36 @@ def api_process(user):
 
     alignment = keyboard.Alignment.from_dict(form.get("alignment"))
 
+    if upload_id:
+        upload_id = valid_id(upload_id)
+        _uploaded_video(upload_id, uid)
+
     refused = _too_soon(uid, "process")
     if refused:
         return refused
 
-    if upload_id:
-        upload_id = valid_id(upload_id)
-        uploaded_path, meta = _uploaded_video(upload_id, uid)
-    _clean_work_dir()
-    folder = os.path.join(WORK_DIR, f"job-{uuid.uuid4()}")          # of this request: the same one may come twice
-    os.makedirs(folder)
-
-    # Everything that touches the request object happens here, before the
-    # worker thread starts.
-    source = {"source_type": "upload", "source_url": None, "source_filename": None, "video_id": None}
-    video_path = uploaded_path if upload_id else None
-    title = ""
-    if youtube_url and not upload_id:
-        source.update(source_type="youtube", source_url=youtube_url)
-    elif upload_id:
-        # A link that was inspected first is an upload by now, and remembers where it came from.
-        for name in ("source_type", "source_url", "video_id"):
-            source[name] = meta.get(name) or source[name]
-        source["source_filename"] = meta["filename"] or None
-        title = meta.get("title") or os.path.splitext(os.path.basename(meta["filename"]))[0]
-    else:
-        video_path = os.path.join(folder, "video")
-        direct_file.save(video_path)
-        source["source_filename"] = direct_file.filename
-        title = os.path.splitext(os.path.basename(direct_file.filename))[0]
-
-    if not upload_id and video_path and not _looks_like_video(video_path):
-        shutil.rmtree(folder, ignore_errors=True)
-        raise ValueError("That file doesn't look like a video. MP4, MOV, WebM, MKV and AVI work.")
+    known_to_them = bool(upload_id)
+    link = "" if upload_id else youtube_url
+    if link:
+        upload_id = _new_upload({"uid": uid, "size": 0, "filename": ""})
+    elif not upload_id:
+        upload_id = _taken_in(direct_file, uid)
 
     def transcribe_it(work, on_progress) -> None:
-        nonlocal video_path, title
-        if video_path is None:
-            on_progress("download", 0.0, "Fetching the video from YouTube")
-            video_path, yt_title, video_id = downloader.download_youtube_video(youtube_url, folder)
-            title = yt_title or title
-            source["video_id"] = video_id
-            on_progress("download", 1.0, "Video downloaded")
-
-        _claim_decoder(work)
-        try:
+        if link:
+            _fetch(link, upload_id, uid, on_progress)
+        path, about = _uploaded_video(upload_id, uid)
+        title = about.get("title") or os.path.splitext(os.path.basename(about["filename"]))[0]
+        source = {"source_type": about.get("source_type", "upload"), "source_url": about.get("source_url"),
+                  "source_filename": about["filename"] or None, "video_id": about.get("video_id")}
+        with _its_turn(work):
             result = pipeline.transcribe(
-                video_path,
-                title=(title or "").strip()[:MAX_TITLE_LEN] or f"Untitled · {job_id[:8]}",
+                path,
+                title=title.strip()[:MAX_TITLE_LEN] or f"Untitled · {job_id[:8]}",
                 trim_start=trim_start, trim_end=trim_end, alignment=alignment,
                 source={k: v for k, v in source.items() if v},
                 progress=on_progress,
             )
-        finally:
-            _decoding.release()
 
         files = {
             "transcription.json": _as_stored(result.document),
@@ -951,11 +981,13 @@ def api_process(user):
                  result.document["engine"].get("seconds", 0))
         # The video has served its purpose. (After an error it stays a while,
         # so that it can be aligned differently without being sent again.)
-        if upload_id:
+        shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
+
+    def cleanup() -> None:
+        if not known_to_them:
             shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
 
-    return _follow(job_id, uid, transcribe_it, {"job_id": job_id}, upload_id or None,
-                   lambda: shutil.rmtree(folder, ignore_errors=True))
+    return _follow(job_id, uid, transcribe_it, {"job_id": job_id}, upload_id, cleanup)
 
 
 # ---------------------------------------------------------------------------

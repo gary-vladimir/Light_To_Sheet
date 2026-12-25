@@ -236,8 +236,9 @@ their blocks; each note keeps the colour it was drawn in.
 What is on screen says which key and when, exactly. The sound track adds what
 can't be seen: which **octave** a cut-off keyboard is in (the detected notes are
 compared with the spectrum, an octave up and down), how long the **pedal** keeps
-a note ringing after its key is released, and how **loud** each note is. No
-sound track, no problem: then this step is skipped.
+a note ringing after its key is released, and how **loud** each note is. In many
+videos the sound comes a little after the picture, so how much is measured first.
+No sound track, no problem: then this step is skipped.
 
 ### 5. Music — `src/hands.py`, `src/rhythm.py`, `src/harmony.py`, `src/score.py`
 
@@ -323,7 +324,7 @@ All endpoints except `/api/config` and `/api/ready` need `Authorization: Bearer 
 | `GET /api/uploads/<id>/frame?t=S` | A picture from the video; `?plate=1` for the scene without the notes. |
 | `POST /api/uploads/<id>/detect` | Body `{tilt}`: look for the keyboard again with the picture turned. |
 | `DELETE /api/uploads/<id>` | Forget the video, and stop what is being done with it. |
-| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. With a `work_id` (a UUID of your choice, which becomes the song's id) the same request can be sent again after the connection broke, with `after`: how many events you have had. |
+| `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Two videos are read at a time; while others come first, `waiting` says how many (`ahead`). With a `work_id` (a UUID of your choice, which becomes the song's id) the same request can be sent again after the connection broke, with `after`: how many events you have had. |
 | `GET /api/jobs` | Your songs, newest first. |
 | `GET /api/jobs/<id>` | One song with its full transcription. |
 | `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, with or without chord names, fingering and dynamics, and/or correct notes. `settings` and `edits` each replace what was there. `edits` is `{deleted: [ids], hands: {id: "L" \| "R"}, changed: {id: {midi?, start?, end?}}, added: [{id, midi, start, end, hand}], dismissed: [positions in maybe], kept: [ids]}`, every part optional. Ids are positions in `detected`; added notes count from 1,000,000. Times are seconds of the video, pitches as detected (before transposition). Send `edits_version` (from the song as opened) with `edits`: if the corrections have changed since, on another device say, nothing is stored and the answer is 409 `changed_elsewhere` with the song as `job`. `edits_sent` holds corrections that were sent just before and are not yet answered. 429 `busy` when two requests already wait for this song. 400 `validation` says that a correction or setting makes no sense, 409 `no_score` that the song is from before the app wrote scores. |
@@ -365,6 +366,8 @@ src/
   storage.py            Library (cloud or local)
   signin.py             Who is asking (Firebase)
   work.py               Work that goes on when nobody is listening
+  turns.py              Two videos at a time, in the order in which they came
+  patience.py           Connections that have gone dead
   later.py, headstart.py  Load the slow libraries when they are needed
   page.py               The page with its settings, versions and headers
   errors.py             What can go wrong, in plain words

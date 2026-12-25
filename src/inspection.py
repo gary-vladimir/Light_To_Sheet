@@ -9,14 +9,12 @@ is any moment of the video as a picture.
 
 from __future__ import annotations
 
-import subprocess
-
 import numpy as np
 
 from .keyboard import KeyboardLayout, KeyboardNotFound, alignment_of, detect_keyboard
 from .render import encode_jpeg
 from .survey import NoFallingNotes, find_keyboard, sample_video, turned
-from .video import VideoInfo, probe
+from .video import VideoInfo, probe, run
 
 
 def _found(layout: KeyboardLayout, tilt: float) -> dict:
@@ -61,12 +59,11 @@ def find_in(plate: np.ndarray, tilt: float | None = None) -> dict | None:
 def frame_jpeg(info: VideoInfo, at: float, max_width: int = 1280) -> bytes | None:
     """One frame of the video as a JPEG, or None when there is none at that time."""
     at = min(max(at, 0.0), max(info.duration - 0.1, 0.0))
-    width, height = info.analysis_size(max_width)
-    out = subprocess.run(
+    width, height = info.size_at(max_width)
+    out = run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", f"{at:.3f}", "-i", info.path,
          "-an", "-sn", "-frames:v", "1", "-vf", f"scale={width}:{height}:flags=area",
-         "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
-        capture_output=True, timeout=60)
+         "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], 60)
     size = width * height * 3
     if len(out.stdout) < size:
         return None

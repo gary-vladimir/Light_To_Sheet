@@ -146,6 +146,11 @@ class Works:
                     if (work.video, owner) == (video, uid) and not work.stop()]
         return late[0] if late else None
 
+    def busy_with(self, video: str) -> bool:
+        """Whether something is being done with a video."""
+        with self._lock:
+            return any(work.video == video and work.ended is None for work in self._all.values())
+
     def _forget(self) -> None:
         finished = sorted((w.ended, key) for key, w in self._all.items() if w.ended is not None)
         for n, (ended, key) in enumerate(reversed(finished)):

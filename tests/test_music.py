@@ -608,6 +608,45 @@ def test_the_pedal_is_heard_and_written_out():
     assert notes[1].ring > 0.9
 
 
+@pytest.mark.parametrize("late", [-0.06, 0.0, 0.08, 0.17, 0.3])
+@pytest.mark.parametrize("shown_off_by", [0, 12])
+def test_sound_that_comes_late_is_heard_all_the_same(late, shown_off_by):
+    """In many videos picture and sound are apart. The octave used to be missed for it, and loudness was guesswork."""
+    import numpy as np
+
+    from src.listen import RATE, find_octave, follow_notes, sound_lag
+    from tests.synth import TruthNote, piano
+
+    rng = np.random.default_rng(3)
+    pitches = [int(p) for p in rng.choice([48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72], 60)]
+    truth = [TruthNote(p, 1.0 + 0.4 * i, 1.35 + 0.4 * i) for i, p in enumerate(pitches)]
+    sound = np.asarray(piano([TruthNote(n.midi, n.start + late, n.end + late) for n in truth], 27.0, RATE), dtype=np.float32)
+    t = np.arange(len(sound)) / RATE - late
+    sound *= np.where((t > 9) & (t < 17), 1.0, 0.2)             # some of them are played louder
+    notes = [_n(n.midi + shown_off_by, n.start, n.end) for n in truth]
+
+    lag = sound_lag(sound, notes, 0.0)
+    assert lag == pytest.approx(late, abs=0.035)
+    hearing = find_octave(sound, notes, -lag)
+    assert hearing.shift == -shown_off_by and hearing.confidence > 0.5
+    notes = [_n(n.midi, n.start, n.end) for n in truth]
+    follow_notes(sound, notes, -lag)
+    loud = [n.velocity for n in notes if 9 < n.start < 16.5]
+    quiet = [n.velocity for n in notes if n.start < 8.5 or n.start > 17]
+    assert min(loud) > max(quiet)
+
+
+def test_sound_that_has_nothing_to_do_with_the_notes_is_not_moved():
+    import numpy as np
+
+    from src.listen import RATE, sound_lag
+
+    notes = [_n(60 + i * 7 % 24, 1.0 + 0.3 * i, 1.25 + 0.3 * i) for i in range(60)]
+    noise = np.random.default_rng(1).normal(0, 0.1, 20 * RATE).astype(np.float32)
+    assert sound_lag(noise, notes, 0.0) == 0.0
+    assert sound_lag(noise, notes[:5], 0.0) == 0.0
+
+
 def test_ring_and_velocity_survive_saving():
     from src.pipeline import notes_from_document, reinterpret
 
