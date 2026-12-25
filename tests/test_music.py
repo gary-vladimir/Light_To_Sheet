@@ -88,13 +88,16 @@ def bars_that_add_up(xml: str, measure_ticks: int) -> int:
     """Check that every voice that is written fills its bar (a second one with blanks). Returns how many bars there are."""
     _, measures = _measures(xml)
     for measure in measures:
-        totals = {"1": 0, "5": 0}
+        totals, now = {"1": 0, "5": 0}, 0
         for part in measure:
-            if part.tag in ("note", "forward") and part.find("chord") is None:
-                voice = part.find("voice").text
-                totals[voice] = totals.get(voice, 0) + int(part.find("duration").text)
+            if part.tag in ("note", "backup", "forward") and part.find("chord") is None:
+                ticks, voice = int(part.find("duration").text), part.findtext("voice")
+                now += -ticks if part.tag == "backup" else ticks
+                assert 0 <= now <= measure_ticks
+                if voice:                       # without one it only goes to the place of a mark, and back
+                    totals[voice] = totals.get(voice, 0) + ticks
         assert set(totals) <= {"1", "2", "5", "6"}
-        assert set(totals.values()) == {measure_ticks}
+        assert set(totals.values()) == {measure_ticks} == {now}
     return len(measures)
 
 

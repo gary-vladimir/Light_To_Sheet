@@ -9,8 +9,12 @@ let browser, page;
 before(async () => {
   browser = await launch();
   page = await browser.page({ width: 1280, height: 800 });
-  // Large notes, so that a short song has pages to turn too.
-  await page.before(() => localStorage.setItem("video2notes.stand.size", "8"));
+  await page.before(() => {
+    localStorage.setItem("video2notes.stand.size", "8");         // large notes, so that a short song has pages to turn too
+    window.awake = 0;                                            // how often somebody keeps the screen on
+    const request = async () => { window.awake++; return { release: async () => { window.awake--; } }; };
+    Object.defineProperty(navigator, "wakeLock", { value: { request } });
+  });
   await openSong(page, BASE_URL, SONG_ID);
 });
 after(() => browser.close());
@@ -117,6 +121,21 @@ test("two fingers change the size of the notes, and it stays", async () => {
   await close();
 });
 
+test("another size in the middle of a turn leaves no empty page behind", async () => {
+  await page.size(PHONE);
+  await open();
+  for (const [turn, resize] of [["ArrowRight", "-"], ["ArrowRight", "+"]]) {
+    // At once: over a line to the browser the turn could be finished before the other key arrives.
+    await page.eval((keys) => {
+      for (const key of keys) document.querySelector("#stand-sheets").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    }, [turn, resize]);
+    await laidOut();
+    await page.sleep(400);                                       // the turn would be over by now
+    assert.ok(await page.eval(() => document.querySelector(".stand-pane .stand-face svg")), `there is music on the page after ${turn} and ${resize}`);
+  }
+  await close();
+});
+
 test("while the song plays, the pages turn by themselves", async () => {
   await page.size({ width: 1024, height: 768 });
   await open();
@@ -133,6 +152,15 @@ test("while the song plays, the pages turn by themselves", async () => {
   await turned(2);
   assert.ok(await page.eval(() => !document.querySelector("#stand .playhead").hidden), "the playhead shows");
   await page.waitFor(() => document.querySelector("#stand [data-lit]"));
+  // Turned round while it plays: from one page to two next to each other, and back.
+  for (const [size, columns] of [[{ width: 1440, height: 900 }, 2], [{ width: 768, height: 1024 }, 1]]) {
+    await resize(size);
+    assert.equal(await page.eval(() => document.querySelectorAll(".stand-pane").length), columns);
+    await page.eval(() => { window.video2notes.state.dirty = true; });
+    await drawn();
+    assert.deepEqual(await page.eval(() => [window.video2notes.player.playing, window.video2notes.state.dirty]), [true, false], "it plays, and is drawn");
+    await page.waitFor(() => document.querySelector("#stand .playhead:not([hidden])")?.closest(".stand-pane"));
+  }
   await page.key("p");
   assert.equal(await page.eval(() => window.video2notes.player.playing), false);
   await close();
@@ -162,6 +190,17 @@ test("notes that are marked for practising are lit, marks of corrections aren't"
   await mark("removed");
   await page.eval(() => window.video2notes.sheet.setMarks(new Map()));
   await close();
+});
+
+test("opened again in the very moment it is closed, it stays; and the screen may go dark in the end", async () => {
+  await open();
+  assert.equal(await page.eval(() => window.awake), 1);
+  await page.eval(() => { document.querySelector("#stand").close(); document.querySelector("#stand-open").click(); });
+  await laidOut();
+  await drawn();
+  assert.deepEqual(await page.eval(() => [document.querySelector("#stand").open, window.awake]), [true, 1]);
+  await close();
+  assert.equal(await page.eval(() => window.awake), 0);
 });
 
 test("afterwards the studio is as it was", async () => {

@@ -104,6 +104,7 @@ test("it covers nothing, at any size", async () => {
     }
   }
   await page.size({ width: 1280, height: 800 });
+  await page.waitFor(() => !document.querySelector("#tab-both").hidden);         // a phone on its side hasn't got it
   await page.click("#tab-both");
   await page.media({ print: true });
   assert.equal(await page.eval(() => getComputedStyle(document.querySelector("#original")).display), "none", "it isn't printed");

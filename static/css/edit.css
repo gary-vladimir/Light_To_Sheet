@@ -2,7 +2,7 @@
    What the roll itself shows of it is drawn on the canvas (editor.js). */
 
 /* ---- the bar: what can be done, what was done, what lies underneath ---- */
-.roll-bar { position: relative; column-gap: 10px; }
+.roll-bar { position: relative; flex-wrap: wrap; gap: 0 10px; }      /* a second row, before anything is cut off */
 .roll-bar .toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .roll-bar .toggle .icon { width: 17px; height: 17px; margin-left: -4px; }
 .roll-bar .check { flex: none; margin-left: auto; white-space: nowrap; }
@@ -46,18 +46,30 @@
 }
 .said:empty { opacity: 0; }
 @media print { .said { display: none; } }
+/* With the original video open the roll is below it, or beside it on a phone on
+   its side. Nothing may lie over that video. */
+.with-original > .said { grid-area: 2 / 1 / 3 / 2; }
+@media (min-width: 1001px), (min-width: 901px) and (min-height: 501px) {
+  .with-original[data-view="sheet"] > .said { grid-area: 1 / 3 / 3 / 4; }
+}
+@media (max-width: 1000px) and (max-height: 500px) { .with-original > .said { grid-area: 1 / 2 / 2 / 3; } }
 
 @container (max-width: 640px) {
   .roll-bar .word { display: none; }
   .roll-bar .short { display: inline; }
+}
+/* Places to check and corrections side by side need more room. */
+@container (max-width: 710px) {
+  .roll-bar:has(#doubts-open:not([hidden])) .word { display: none; }
+  .roll-bar:has(#doubts-open:not([hidden])) .short { display: inline; }
 }
 @container (max-width: 480px) {
   .roll-bar { column-gap: 5px; }
   .roll-bar .toggle { padding: 0 10px; }
   .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
   .fixes-steps { margin: 0; }
-  .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; }
 }
+@container (max-width: 510px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
 
 /* ---- the menu of the note that is picked ---- */
 .note-menu {
@@ -145,4 +157,15 @@
   .check-card .note-actions button { padding: 0 14px; }
   .check-count { grid-area: 1 / 3 / 3 / 4; }
   .check-card .icon-btn { grid-area: 1 / 4 / 3 / 5; }
+}
+
+/* Next to the original video, which nothing may cover, it has the roll's half: two rows. */
+@media (max-width: 1000px) and (max-height: 500px) {
+  .with-original ~ .note-menu { left: max(200px, 42%); border-left-width: 1px; border-radius: 14px 0 0; flex-wrap: wrap; }
+  .with-original ~ .note-menu .note-steps { flex-basis: 100%; }
+  .with-original ~ .check-card { grid-template: auto auto auto / minmax(0, 1fr) auto auto; }
+  .with-original ~ .check-card .check-what { padding-bottom: 8px; }
+  .with-original ~ .check-card .check-count { grid-area: 1 / 2 / 3 / 3; }
+  .with-original ~ .check-card .icon-btn { grid-area: 1 / 3 / 3 / 4; }
+  .with-original ~ .check-card .note-actions { grid-area: 3 / 1 / 4 / 4; }
 }
