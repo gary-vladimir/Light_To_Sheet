@@ -50,7 +50,7 @@ export class SheetView {
     this.title = title;
     this.alone = alone;
     this.heads = new Map();        // "bar|staff|tick|midi" -> [note id, tied]
-    this.marks = new Map();        // note id -> "L" | "R" | "removed": heads to tint
+    this.marks = { corrected: new Map(), awaited: new Map() };   // heads to tint: note id -> "L" | "R" | "removed"
     this.picked = null;            // the id of the note whose heads have a ring
     this.hovered = null;
     this.osmd = null;
@@ -397,17 +397,22 @@ export class SheetView {
     }
   }
 
-  /** Tint the heads of some notes: { id -> "L" | "R" | "removed" }. */
-  setMarks(marks) {
-    this.marks = marks;
+  /**
+   * Tint the heads of some notes: a Map of ids to "L", "R" or "removed". Those that were
+   * "corrected" and those that are "awaited" by somebody who practises don't know of
+   * each other. A head that is both is awaited.
+   */
+  setMarks(marks, what) {
+    this.marks[what] = marks;
     this._applyMarks();
   }
 
   _applyMarks() {
+    const { corrected, awaited } = this.marks;
     for (const bar of this.bars) {
       if (!bar) continue;
       for (const head of bar.heads) {
-        const color = MARK_COLOR[this.marks.get(head.id)] || "";
+        const color = MARK_COLOR[awaited.get(head.id) || corrected.get(head.id)] || "";
         if ((head.el.dataset.tint || "") === color) continue;
         head.el.dataset.tint = color;
         for (const shape of head.el.querySelectorAll("path")) {

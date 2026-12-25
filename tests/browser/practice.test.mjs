@@ -33,7 +33,7 @@ const look = () => page.eval(() => {
 /** What practising puts on the page and has to take away again. */
 const extras = () => page.eval(() => {
   const { player, roll, overview, sheet } = window.video2notes;
-  return [{ ...player.mine }, roll.layers.length, roll.tools.length, roll.shown, overview.lane, sheet.marks.size];
+  return [{ ...player.mine }, roll.layers.length, roll.tools.length, roll.shown, overview.lane, sheet.marks.awaited.size];
 });
 const says = (pattern) => page.waitFor((p) => new RegExp(p).test(document.querySelector("#practice-say").textContent), { args: [pattern.source] });
 const isShown = (selector) => page.eval((s) => Boolean(document.querySelector(s).offsetParent), selector);

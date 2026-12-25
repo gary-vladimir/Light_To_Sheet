@@ -127,7 +127,7 @@ function mark() {
     const note = noteOf(id);
     marks.set(id, !note || note.removed ? "removed" : note.hand);
   }
-  sheet.setMarks(marks);
+  sheet.setMarks(marks, "corrected");
 }
 onCorrected(mark);
 on("engraved", () => {
