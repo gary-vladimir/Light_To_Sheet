@@ -33,10 +33,16 @@ export class SheetView {
    *            score, another width, another size.
    *            A head is { id, staff, midi, tied, el, x, y, w, h }: one notehead
    *            on the page and the id of the note it was written from.
+   * @param options.zoom   how large to write when there is this much width (at 1 a staff is 40 pixels high)
+   * @param options.title  whether the title stands above the first bar
+   * @param options.alone  engraved when asked to and not otherwise: neither another
+   *                       width nor the printer touches it (the music stand's copy)
    */
-  constructor(els, on) {
+  constructor(els, on, { zoom = (width) => clamp(width / 1050, 0.5, 1.0), title = true, alone = false } = {}) {
     this.els = els;
     this.on = on;
+    this.zoom = zoom;
+    this.title = title;
     this.heads = new Map();        // "bar|staff|tick|midi" -> [note id, tied]
     this.marks = new Map();        // note id -> "L" | "R" | "removed": heads to tint
     this.hovered = null;
@@ -52,6 +58,7 @@ export class SheetView {
     els.paper.addEventListener("click", (e) => this._click(e));
     els.paper.addEventListener("pointermove", (e) => this._hover(e));
     els.paper.addEventListener("pointerleave", () => this._setHovered(null));
+    if (alone) return;
     window.addEventListener("beforeprint", () => this._toPages());
     window.addEventListener("afterprint", () => this._fromPages());
     let width = els.wrap.clientWidth;
@@ -92,7 +99,7 @@ export class SheetView {
           backend: "svg",
           autoResize: false,
           autoBeam: false,
-          drawTitle: true,
+          drawTitle: this.title,
           drawSubtitle: false,
           drawComposer: false,
           drawLyricist: false,
@@ -133,9 +140,13 @@ export class SheetView {
     this.els.status.classList.toggle("error", isError);
   }
 
+  /** Lay the score out again: there is another width, or another size is wanted. */
+  engrave() {
+    if (this.osmd) this._render();
+  }
+
   _render() {
-    const width = this.els.host.clientWidth || 800;
-    this.osmd.zoom = clamp(width / 1050, 0.5, 1.0);
+    this.osmd.zoom = this.zoom(this.els.host.clientWidth || 800);
     this.osmd.render();
     this._status("");
     this._measure();
@@ -300,22 +311,29 @@ export class SheetView {
     return [lo, clamp((time - times[lo]) / (next - times[lo]), 0, 1)];
   }
 
-  /** Move the playhead to a time; scrolls the page along while playing. */
-  setTime(time, follow) {
+  /** Where a moment is on the page: { index, x }, the bar and how far along the line; null before the first bar. */
+  place(time) {
     const [index, fraction] = this._barAt(time);
     const bar = this.bars[index];
-    const { playhead, barCursor, wrap } = this.els;
-    if (!bar) {
-      playhead.hidden = true;
-      barCursor.hidden = true;
-      return;
-    }
+    if (!bar) return null;
     const rel = fraction * this.barLength;
     const a = bar.anchors;
     let k = 0;
     while (k < a.length - 2 && a[k + 1][0] <= rel) k++;
     const span = a[k + 1][0] - a[k][0];
-    const x = a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0);
+    return { index, x: a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0) };
+  }
+
+  /** Move the playhead to a time; scrolls the page along while playing. */
+  setTime(time, follow) {
+    const place = this.place(time);
+    const { playhead, barCursor, wrap } = this.els;
+    if (!place) {
+      playhead.hidden = true;
+      barCursor.hidden = true;
+      return;
+    }
+    const { index, x } = place, bar = this.bars[index];
 
     playhead.hidden = false;
     playhead.style.transform = `translate(${x}px, ${bar.y - 8}px)`;
