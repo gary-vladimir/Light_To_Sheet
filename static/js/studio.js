@@ -25,7 +25,6 @@ export const state = {
   job: null,         // the open job, as the server sent it
   dirty: true,       // something moved: draw the next frame even when not playing
   covered: false,    // the music stand is in front: the studio needn't draw itself
-  history: [],       // corrections as they were before each change, for Undo
 };
 
 export const player = new Player();
@@ -39,6 +38,9 @@ export const sheet = new SheetView({
 const listeners = new Map();
 export function on(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }
 function emit(type, detail) { for (const fn of listeners.get(type) || []) fn(detail); }
+
+/** Whether this is still the open song (perhaps as a newer version of itself). */
+const isOpen = (job) => Boolean(state.job) && state.job.job_id === job.job_id;
 
 /** The transcription of the open song, or null. */
 export const currentDoc = () => (state.job && state.job.transcription) || null;
@@ -78,7 +80,6 @@ export async function openJobById(id) {
 
 export function openJob(job) {
   state.job = job;
-  state.history = [];
   const doc = job.transcription;
   history.replaceState(null, "", `#${job.job_id}`);
   titleEl.textContent = job.title || "Untitled";
@@ -133,7 +134,6 @@ export function closeJob() {
 export async function showSong(doc, { keepPosition }) {
   const job = state.job;
   const music = doc.music, summary = doc.summary, kb = doc.keyboard || {};
-  const position = player.time;
 
   const length = (summary.last_note ?? 0) - (summary.first_note ?? 0);
   const keys = music.keys || [];
@@ -142,16 +142,19 @@ export async function showSong(doc, { keepPosition }) {
     + (keys.length > 1 ? keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then ")
       : `read from a keyboard of ${kb.n_keys || 88} keys`);
 
-  const firstBar = music.measure_times && music.measure_times.length ? music.measure_times[0] : summary.first_note;
-  const start = Math.max(0, Math.min(firstBar, summary.first_note) - 0.4);
-  player.load(doc.notes, start, summary.last_note + 0.8);
+  if (keepPosition) player.setNotes(doc.notes, ...spanOf(doc.notes, music));
+  else player.load(doc.notes, ...spanOf(doc.notes, music));
   player.setBeats(music.beats || [], music.beats_per_bar);
-  if (keepPosition) player.seek(position);
   roll.setSong(doc);
   overview.setSong();
   emit("song", doc);
   state.dirty = true;
 
+  // A newer version of the song may come while the score waits for its turn.
+  while (keepPosition && holds.some((hold) => hold())) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (state.job !== job) return;
+  }
   try {
     const xml = await (await api.getFile(job.job_id, "sheet.musicxml")).text();
     if (state.job === job) await sheet.show(xml, music, { keepPlace: keepPosition });
@@ -162,6 +165,19 @@ export async function showSong(doc, { keepPosition }) {
   state.dirty = true;
 }
 
+/** When a song with these notes begins and ends, in seconds of the video: [start, end]. */
+export function spanOf(notes, music) {
+  let first = Infinity, last = 0;
+  for (const n of notes) { first = Math.min(first, n.start); last = Math.max(last, n.end); }
+  const firstBar = (music.measure_times || [])[0] ?? first;
+  return [Math.max(0, Math.min(firstBar, first) - 0.4), last + 0.8];
+}
+
+// While one of these says so, a changed song's score is not engraved yet: the
+// page stands still for a moment then, which nobody wants in mid-gesture.
+const holds = [];
+export function holdScore(hold) { holds.push(hold); }
+
 /**
  * Change the open song on the server — { settings }, { edits } or { title } —
  * and show what comes back. accepted() runs when the server has agreed and
@@ -171,7 +187,7 @@ export async function showSong(doc, { keepPosition }) {
 export async function update(patch, accepted = () => {}) {
   const job = state.job;
   const updated = await api.updateJob(job.job_id, patch);
-  if (state.job !== job) return false;
+  if (!isOpen(job)) return false;
   accepted();
   state.job = updated;
   await showSong(updated.transcription, { keepPosition: true });
@@ -235,7 +251,7 @@ titleEl.addEventListener("blur", async () => {
   const job = state.job;
   try {
     const updated = await api.updateJob(job.job_id, { title: next });
-    if (state.job !== job) return;
+    if (!isOpen(job)) return;
     state.job = updated;
     document.title = `${next} — video2notes`;
     titleEl.classList.add("saved");

@@ -1,1 +1,148 @@
-/* Adding and reshaping notes in the piano roll. */
+/* Correcting notes: the bar above the piano roll and the menu of a note.
+   What the roll itself shows of it is drawn on the canvas (editor.js). */
+
+/* ---- the bar: what can be done, what was done, what lies underneath ---- */
+.roll-bar { position: relative; column-gap: 10px; }
+.roll-bar .toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.roll-bar .toggle .icon { width: 17px; height: 17px; margin-left: -4px; }
+.roll-bar .check { flex: none; margin-left: auto; white-space: nowrap; }
+.roll-bar .short { display: none; }
+
+.fixes { flex: none; position: relative; }
+.fixes .in-force { margin: 0 -4px; color: var(--ink-soft); font-size: 13.5px; }
+.fixes-panel {
+  position: absolute; z-index: 8; top: calc(100% + 6px); left: -4px; width: max-content; max-width: min(280px, 90vw);
+  padding: 6px;
+  background: var(--night-3); border: 1px solid var(--line-strong); border-radius: var(--radius);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
+}
+.fixes-panel p { margin: 0; padding: 6px 10px 8px; color: var(--ink-soft); line-height: 1.4; }
+.fixes-panel button {
+  width: 100%; min-height: 40px; padding: 0 10px; text-align: left;
+  background: none; border: 0; border-radius: 6px; font-size: 14px;
+}
+.fixes-panel button:hover { background: rgba(255, 255, 255, 0.09); }
+.fixes-steps { flex: none; display: inline-flex; margin: 0 -4px; }
+.fixes-steps .icon { width: 20px; height: 20px; }
+.fix-steps { display: inline-flex; gap: 12px; }
+.fix-steps button:disabled { opacity: 0.4; cursor: default; }
+
+/* One line that says what can be done. When it doesn't fit it is left out, not
+   cut: its text wraps into a second line nobody sees. */
+.roll-line { flex: 1 1 0; min-width: 0; height: 22px; margin: 0; display: flex; flex-wrap: wrap; overflow: hidden; line-height: 22px; color: var(--ink-faint); }
+.roll-line::before { content: ""; width: 0; height: 22px; }
+.roll-line span { flex: none; white-space: nowrap; }
+
+/* What has to be said about the corrections: that one was refused, that all
+   places are checked. It floats over the roll for a while, or over the score
+   when that is all there is. */
+.benches { position: relative; }
+.said {
+  position: absolute; grid-area: 1 / 1 / 2 / 2; z-index: 6; top: 56px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: min(460px, 100% - 24px); margin: 0; padding: 9px 16px;
+  background: var(--night-3); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 9px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); font-size: 14px; line-height: 1.4; text-align: center; text-wrap: balance; pointer-events: none;
+  transition: opacity 0.15s;
+}
+.said:empty { opacity: 0; }
+@media print { .said { display: none; } }
+
+@container (max-width: 640px) {
+  .roll-bar .word { display: none; }
+  .roll-bar .short { display: inline; }
+}
+@container (max-width: 480px) {
+  .roll-bar { column-gap: 5px; }
+  .roll-bar .toggle { padding: 0 10px; }
+  .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
+  .fixes-steps { margin: 0; }
+  .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; }
+}
+
+/* ---- the menu of the note that is picked ---- */
+.note-menu {
+  position: fixed; z-index: 7; width: 258px; padding: 6px;
+  background: var(--night-3);
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
+  transition: opacity 0.12s;
+}
+.note-menu.veiled { opacity: 0; pointer-events: none; }
+.note-menu-head { display: flex; align-items: center; padding: 0 0 4px 8px; }
+.note-menu-title { flex: 1; margin: 0; font-size: 14px; }
+.note-menu .icon-btn { width: 32px; height: 32px; }
+.note-menu .icon-btn .icon { width: 18px; height: 18px; }
+
+.note-steps { display: grid; gap: 4px; padding: 0 2px 6px 8px; }
+.note-steps .field { grid-template-columns: 50px 1fr; align-items: center; }
+.note-steps .stepper { display: grid; grid-template-columns: 34px 1fr 34px; }
+.note-steps .stepper button { padding: 0; font-size: 16px; line-height: 1; }
+.note-steps .stepper output { padding: 0 4px; font-size: 13.5px; white-space: nowrap; }
+
+.note-actions { display: grid; border-top: 1px solid var(--line); padding-top: 4px; }
+.note-actions button {
+  min-height: 36px; padding: 0 8px; text-align: left; font-size: 14px;
+  background: none; border: 0; border-radius: 6px;
+}
+.note-actions button:hover, .note-actions button:focus-visible { background: rgba(255, 255, 255, 0.09); }
+[hidden] + .note-actions { border-top: 0; padding-top: 0; }
+
+@media (pointer: coarse) {
+  .fixes-steps .icon-btn { width: 40px; height: 40px; }
+  .note-menu { width: 276px; }
+  .note-actions button { min-height: 44px; }
+  .note-steps .stepper { grid-template-columns: 42px 1fr 42px; }
+  .note-steps .stepper > * { height: 40px; }
+}
+
+/* ---- asking about a place the engine wasn't sure of ---- */
+.check-count { color: var(--ink-faint); font-size: 13px; }
+.check-what { margin: 0; padding: 0 8px 8px; color: var(--ink-soft); font-size: 13.5px; line-height: 1.4; }
+.check-card kbd { float: right; margin: 0; font-size: 12px; color: var(--ink-soft); }
+#check-later { color: var(--ink-soft); }
+@media (hover: none), (pointer: coarse) { .check-card kbd { display: none; } }
+
+/* With little room it lies at the bottom of the window, over the keys and the
+   line to play with, and leaves the falling notes free. */
+@media (max-width: 640px), (max-height: 520px) {
+  .note-menu {
+    inset: auto 0 0; width: auto; border-width: 1px 0 0; border-radius: 14px 14px 0 0;
+    padding: 4px max(8px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.55);
+  }
+  .note-menu.veiled { opacity: 1; }
+  .note-menu-head { padding-bottom: 0; }
+  .note-menu-title { font-size: 15px; }
+  .note-menu .icon-btn { width: 44px; height: 40px; }
+  .note-steps { grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 0 8px; }
+  .note-steps .field { display: block; }
+  .note-steps .field > span:first-child { display: none; }
+  .note-steps .stepper { grid-template: auto 44px / 1fr 1fr; }
+  .note-steps .stepper output {
+    grid-column: 1 / -1; grid-row: 1; height: 24px; border: 0; margin: 0; background: none; color: var(--ink-soft);
+  }
+  .note-steps .stepper button { grid-row: 2; height: 44px; font-size: 19px; }
+  .note-steps .stepper button:first-child { border-radius: 8px 0 0 8px !important; }
+  .note-steps .stepper button:last-child { border-radius: 0 8px 8px 0 !important; }
+  .note-actions { display: flex; gap: 8px; border: 0; padding: 0; }
+  .note-actions button { flex: 1 1 auto; min-height: 44px; text-align: center; border: 1px solid var(--line-strong); border-radius: 8px; }
+}
+
+/* A phone on its side has no height for that: everything in one row. */
+@media (max-height: 520px) and (min-width: 560px) {
+  .note-menu { display: flex; align-items: end; gap: 8px; padding-top: 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+  .note-menu-head { order: 3; padding: 0; }
+  .note-menu-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .note-steps { flex: 3 1 0; padding: 0; }
+  .note-actions { flex: 2 1 0; }
+  .note-actions button { padding: 0 6px; }
+
+  .check-card { display: grid; grid-template: auto auto / minmax(0, 1fr) auto auto auto; align-items: center; gap: 0 10px; }
+  .check-card .note-menu-head { display: contents; }
+  .check-card .note-menu-title { position: static; width: auto; height: auto; clip-path: none; padding-left: 8px; }
+  .check-what { grid-area: 2 / 1; padding: 0 0 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .check-card .note-actions { grid-area: 1 / 2 / 3 / 3; }
+  .check-card .note-actions button { padding: 0 14px; }
+  .check-count { grid-area: 1 / 3 / 3 / 4; }
+  .check-card .icon-btn { grid-area: 1 / 4 / 3 / 5; }
+}
