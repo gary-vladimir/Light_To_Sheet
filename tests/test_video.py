@@ -238,6 +238,24 @@ def test_the_command_line_says_when_a_file_is_no_video(tmp_path, capsys):
         assert capsys.readouterr().err == "error: This file could not be read as a video.\n"
 
 
+def test_the_command_line_says_when_the_result_cannot_be_saved(tmp_path, monkeypatch, capsys):
+    import main as command_line
+
+    video = tmp_path / "Song"                           # without an ending, the folder would be called the same
+    video.write_text("a video")
+    work = Mock()
+    monkeypatch.setattr(command_line, "transcribe", work)
+    monkeypatch.chdir(tmp_path)
+    for more, name in (([], "Song"), (["-o", str(video)], video)):
+        assert command_line.main([str(video), "-q", *more]) == 2
+        assert capsys.readouterr().err == f"error: {name} is a file, not a folder. Choose another one with --out.\n"
+    work.assert_not_called()                            # nobody has to wait for that
+
+    work.return_value.save.side_effect = PermissionError(13, "Permission denied", "out")
+    assert command_line.main([str(video), "-q", "-o", "out"]) == 1
+    assert capsys.readouterr().err == "error: [Errno 13] Permission denied: 'out'\n"
+
+
 # ---------------------------------------------------------------------------
 # Taking turns
 # ---------------------------------------------------------------------------

@@ -152,13 +152,16 @@ def main(argv: list[str] | None = None) -> int:
             title = title or os.path.splitext(os.path.basename(path))[0]
 
         title = title or "Untitled"
+        out = args.out or _safe_name(title)
+        if os.path.exists(out) and not os.path.isdir(out):      # better said now than after all the work
+            print(f"error: {out} is a file, not a folder. Choose another one with --out.", file=sys.stderr)
+            return 2
         say(f"Transcribing “{title}”")
         alignment = _alignment(args, path)
         result = transcribe(path, title=title, settings=settings, trim_start=start, trim_end=end,
                             source=source, progress=progress, images=not args.no_images,
                             alignment=alignment)
 
-        out = args.out or _safe_name(title)
         written = result.save(out)
         doc = result.document
         music, summary = doc["music"], doc["summary"]
@@ -182,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         for name in written:
             print(os.path.join(out, name))
         return 0
-    except (TranscriptionError, VideoError, ValueError) as e:
+    except (TranscriptionError, VideoError, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
