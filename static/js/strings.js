@@ -65,14 +65,14 @@ export function partial(midi, n) {
 // of grand pianos. The lowest strings hardly sound at their own pitch (the
 // soundboard is too small for it); high up there is little but the fundamental.
 const SPECTRUM = [
-  [-30, -7, -7, -13, -21, -29, -43],
-  [-9, 0, -15, -22, -28, -33, -53],
-  [0, -3, -18, -20, -36, -54, -70],
-  [0, -9, -26, -38, -56, -75, -85],
-  [0, -18, -35, -49, -74, -92, -99],
-  [0, -27, -49, -62, -88, -101, -108],
-  [0, -26, -47, -70, -92, -103, -103],
-  [0, -28, -52, -80, -99, -101, -101],
+  [-30, -6, -6, -12, -22, -29, -43],
+  [-10, 0, -16, -22, -30, -34, -54],
+  [0, -3, -16, -19, -36, -54, -71],
+  [0, -9, -27, -38, -56, -77, -86],
+  [0, -18, -35, -50, -73, -93, -100],
+  [0, -27, -49, -62, -88, -102, -109],
+  [0, -26, -45, -69, -92, -103, -103],
+  [0, -28, -50, -79, -98, -101, -101],
 ];
 const STRUCK_AT = 1 / 8.5;      // where the hammer hits, as a part of the string's length
 
@@ -105,10 +105,11 @@ export function heard(hz) {
   return 1.2589 * top * f * f / ((f + 20.6 ** 2) * Math.sqrt((f + 107.7 ** 2) * (f + 737.9 ** 2)) * (f + top));
 }
 
-/** The loudness every key is brought to, in dB(A) over its first 0.3 s: fuller in the middle, like a real one. */
+// The loudness the keys are brought to, in dB(A) over the first 0.3 s, again
+// from A0 to A7: fullest where melodies are, like a real piano.
 const LOUDNESS = [-37, -35, -33, -29.5, -24.5, -22, -23.5, -26.5];
 const loudness = (midi) => voiced(LOUDNESS.map((v) => [v, v]), midi, 0);
-const MOMENTS = [0.025, 0.075, 0.125, 0.175, 0.225, 0.275];
+const MOMENTS = [0.025, 0.075, 0.125, 0.175, 0.225, 0.275];              // when it is measured, in seconds
 
 // ---- one key, worked out ------------------------------------------------
 
@@ -141,7 +142,8 @@ export function modes({ midi, rate }) {
     const hz = partial(midi, n);
     if (hz > rate * 0.44) break;
     const { fast, slow, share } = decay(midi, n);
-    const size = (Math.sin(Math.PI * n * STRUCK_AT) < 0 !== (n % 2 === 0) ? -1 : 1) * fromDb(level(midi, n));
+    // Up or down at first: that depends on where the hammer hits, and even partials pull the other end of the string the other way.
+    const size = ((Math.sin(Math.PI * n * STRUCK_AT) < 0) !== (n % 2 === 0) ? -1 : 1) * fromDb(level(midi, n));
     const drift = (k) => chance(n, midi + k), either = (k) => (chance(midi + k, n) < 0 ? -1 : 1);
     const four = [{ hz, size, fall: fast },
       { hz, size: -size, fall: 8.7 / rise(hz) },               // taken away at first, as the soundboard needs a moment to get going
@@ -228,7 +230,7 @@ function carryOn(out, waves, from, to) {
  */
 export function touch(midi, strength) {
   const louder = 20 * Math.log10(Math.max(strength, 0.05));
-  return { gain: fromDb(1.7 * louder), edge: 1.2 * louder, corner: clamp(2.2 * pitch(midi), 1400, 9000) };
+  return { gain: fromDb(1.7 * louder), edge: louder, corner: clamp(2 * pitch(midi), 800, 8000) };
 }
 
 /** How fast the damper stops a string: the time constant in seconds. Heavy strings take longer. */

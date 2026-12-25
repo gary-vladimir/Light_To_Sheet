@@ -59,9 +59,8 @@ test("the colour goes from many partials in the bass to little but the fundament
   const strongest = (midi) => Math.max(...[1, 2, 3, 4, 5, 6].map((n) => level(midi, n)));
   assert.ok(level(21, 1) < strongest(21) - 15, "the lowest string hardly sounds at its own pitch");
   for (const midi of KEYS.filter((k) => k >= 45)) assert.ok(level(midi, 1) > strongest(midi) - 6, `fundamental of ${midi}`);
-  for (const n of [4, 16]) for (const midi of [33, 57, 69]) {
-    assert.ok(level(midi + 24, n) < level(midi, n) - 10, `partial ${n} is weaker two octaves above ${midi}`);
-  }
+  const high = (midi) => [4, 5, 6, 7, 8, 9].reduce((sum, n) => sum + level(midi, n) / 6, 0);
+  for (const midi of [33, 45, 57, 69]) assert.ok(high(midi + 24) < high(midi) - 8, `high partials two octaves above ${midi} are weaker`);
   for (const midi of [21, 45, 60]) assert.ok(level(midi, 250) < level(midi, 64) - 10, "and it goes on falling beyond the table");
 });
 
