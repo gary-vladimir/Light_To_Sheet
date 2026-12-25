@@ -290,16 +290,28 @@ def _then_warm_up(response):
     return response
 
 
+# Every page that is opened asks the question below. If Google's side didn't
+# answer, all threads would soon be waiting for it, and none be left for the page.
+_waiting_for_warm_up = threading.BoundedSemaphore(2)
+
+
 @app.route("/api/ready")
 def api_ready():
-    """Answers when the slow parts are loaded, and names those that can't be.
+    """Answers when the slow parts are loaded, and names those that aren't.
 
     The page asks this right away and doesn't wait for it. What counts is that
     a request is open: Cloud Run hardly gives the app any processor time
-    otherwise, and the warm-up would stand still until somebody needs it.
+    otherwise, and the warm-up would stand still until somebody needs it. One
+    such request is enough, so while two are waiting, the others hear at once
+    what is missing so far.
     """
     warm_up.start()
-    missing = warm_up.wait(60)
+    may_wait = _waiting_for_warm_up.acquire(blocking=False)
+    try:
+        missing = warm_up.wait(60 if may_wait else 0)
+    finally:
+        if may_wait:
+            _waiting_for_warm_up.release()
     if missing:
         return jsonify({"ready": False, "missing": missing}), 503
     return jsonify({"ready": True})

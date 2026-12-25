@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -161,6 +162,37 @@ def test_a_part_that_is_broken_is_reported_and_holds_nothing_up(monkeypatch, cap
     reachable.append(True)                          # a failure is not for good, and what is done stays done
     assert web.app.test_client().get("/api/ready").get_json()["missing"] == ["engine"]
     assert sorted(done) == ["FFmpeg", "downloads"]
+
+
+def test_a_library_that_does_not_answer_keeps_nobody_from_the_page(monkeypatch):
+    """The server has eight threads. Two may wait for the library, the others are for everybody else."""
+    import app as web
+
+    waiting, answers = threading.Semaphore(0), threading.Event()
+
+    class WarmUp(later.WarmUp):
+        def wait(self, seconds):
+            if seconds:
+                waiting.release()
+            return super().wait(seconds)
+
+    def ask():
+        return web.app.test_client().get("/api/ready")
+
+    monkeypatch.setattr(web, "warm_up", WarmUp([("engine", lambda: None)], [("library", lambda: answers.wait(120))]))
+    with ThreadPoolExecutor(2) as pool:
+        first = [pool.submit(ask) for _ in range(2)]
+        try:
+            assert waiting.acquire(timeout=60) and waiting.acquire(timeout=60)
+            for _ in range(3):
+                third = ask()
+                assert third.status_code == 503 and "library" in third.get_json()["missing"]
+            assert not any(person.done() for person in first)
+        finally:
+            answers.set()
+        assert [person.result().get_json() for person in first] == [{"ready": True}] * 2
+    assert ask().get_json() == {"ready": True}
+    assert waiting.acquire(timeout=0), "and whoever comes later may wait again"
 
 
 def test_somebody_may_ask_at_the_very_moment_it_begins(monkeypatch):
