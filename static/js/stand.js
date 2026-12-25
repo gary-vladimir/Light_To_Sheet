@@ -451,6 +451,7 @@ player.addEventListener("ended", () => { if (dialog.open) showTools(); });
 // Opening and closing
 // ============================================================
 let lock = null, themeBefore = "", goneFull = false, opener = null;
+let goingBack = false;                              // on the way to the page's entry in the history from before the stand
 const theme = document.querySelector('meta[name="theme-color"]');
 
 async function open() {
@@ -461,7 +462,7 @@ async function open() {
   opener = document.activeElement;
   putAway();                                        // what is left from last time may be another song, or another place
   dialog.showModal();
-  history.pushState({ stand: true }, "");           // a phone's "back" closes the stand, not the app
+  if (!goingBack) history.pushState({ stand: true }, "");       // a phone's "back" closes the stand, not the app
   sheets.focus({ preventScroll: true });
   cover(true);
   dress();
@@ -499,7 +500,7 @@ dialog.addEventListener("close", async () => {
   if (lock) lock.release().catch(() => {});
   lock = null;
   if (theme) theme.content = themeBefore;
-  if (history.state && history.state.stand) history.back();
+  if (history.state && history.state.stand && !goingBack) { goingBack = true; history.back(); }
   await leaveFull();                                // Escape may have closed the dialog alone
   if (dialog.open) return;
   cover(false);
@@ -507,7 +508,12 @@ dialog.addEventListener("close", async () => {
   opener.focus({ preventScroll: true });
   if (opener !== document.body && document.activeElement !== opener) $("song-more").focus({ preventScroll: true });      // it was in the menu
 });
-window.addEventListener("popstate", (e) => { if (dialog.open && !(e.state && e.state.stand)) close(); });
+window.addEventListener("popstate", (e) => {
+  if (goingBack) {                                  // that was the stand itself, a moment after it was closed
+    goingBack = false;
+    if (dialog.open) history.pushState({ stand: true }, "");    // and opened again already
+  } else if (dialog.open && !(e.state && e.state.stand)) close();
+});
 document.addEventListener("fullscreenchange", () => {
   if (goneFull && !document.fullscreenElement) dialog.close();
 });
