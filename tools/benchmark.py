@@ -337,7 +337,8 @@ def report(results: dict[str, dict], saved: dict[str, dict]) -> str:
         lines = _details(now, saved.get(name))
         if lines:
             parts.append(name + "\n" + "\n".join("  " + line for line in lines))
-    stamps = sorted({f"{saved[name].get('saved')} at {saved[name].get('commit')}" for name in results if name in saved})
+    stamps = sorted({" at ".join(filter(None, (saved[name].get("saved"), saved[name].get("commit"))))
+                     for name in results if name in saved})
     if stamps:
         parts.append(f"{LEGEND}\nCompared with what was saved on {', '.join(stamps)}")
     return "\n\n".join(parts)
