@@ -93,6 +93,9 @@ def _note_xml(seg: Segment, staff: int, voice: int, key: Key, printed: dict,
             notations.append("<fermata/>")
         if seg.rolled:
             notations.append("<arpeggiate/>")
+        if seg.fingers and seg.fingers[index]:
+            notations.append(f'<technical><fingering placement="{"above" if staff == TREBLE else "below"}">'
+                             f"{seg.fingers[index]}</fingering></technical>")
         if notations:
             out.append("<notations>" + "".join(notations) + "</notations>")
         out.append("</note>")

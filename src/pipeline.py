@@ -29,6 +29,7 @@ import numpy as np
 
 from .corrections import FIRST_ADDED, Edits
 from .hands import Track, assign_hands
+from .fingering import finger_notes, worth_printing
 from .harmony import Key, detect_key, key_from_fifths, key_regions
 from .keyboard import Alignment, KeyboardNotFound, alignment_of
 from .listen import find_octave, follow_notes, load_audio
@@ -320,6 +321,8 @@ class Interpretation:
     auto_hands: dict = field(default_factory=dict)
     #: For notes whose pitch or time was set by hand: what the engine had read.
     was: dict = field(default_factory=dict)
+    #: Which finger plays each note, when that is wanted.
+    fingers: dict = field(default_factory=dict)
 
     def notes_list(self) -> list[dict]:
         """The notes as the document stores them, each with its written name."""
@@ -336,6 +339,8 @@ class Interpretation:
                 entry.update(changed=True, was=self.was[n.id])
             if n.id >= FIRST_ADDED:
                 entry["added"] = True
+            if n.id in self.fingers:
+                entry["finger"] = self.fingers[n.id]
             out.append(entry)
         return out
 
@@ -415,9 +420,11 @@ def interpret(raw_notes: list[Note], settings: Settings | None = None, title: st
 
     keys = keys or [(0, key)]
 
-    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names)
-    return Interpretation(notes=notes, tracks=tracks, hands_method=method,
-                          meter=meter, key=key, score=score, keys=keys, auto_hands=auto_hands, was=was)
+    fingers = finger_notes(notes, key) if settings.fingering else {}
+    score = build_score(notes, meter, key, title=title, keys=keys, chord_names=settings.chord_names,
+                        fingers=worth_printing(notes, fingers))
+    return Interpretation(notes=notes, tracks=tracks, hands_method=method, meter=meter, key=key, score=score,
+                          keys=keys, auto_hands=auto_hands, was=was, fingers=fingers)
 
 
 # ---------------------------------------------------------------------------
