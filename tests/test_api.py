@@ -5,13 +5,16 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 os.environ["DEBUG"] = "1"           # no sign-in, local library
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 @pytest.fixture()
@@ -564,3 +567,105 @@ def test_videos_cannot_be_sent_back_to_back(signed_in, monkeypatch):
     again = send("ana")
     assert again.status_code == 429 and again.get_json()["error_type"] == "rate_limited"
     assert send("ben").status_code == 200                       # the limit is per person
+
+
+# ---------------------------------------------------------------------------
+# Connections that go dead, with gunicorn's own code and the options in start.sh
+# ---------------------------------------------------------------------------
+
+EVER = 1e9
+
+
+class _Line:
+    """A connection by script: bytes that come in, and between them seconds of silence. Nobody really waits."""
+
+    def __init__(self, *script, speed=1e6):
+        self.script, self.speed = [*script, EVER], speed            # speed: the bytes that get through to them in a second
+        self.said, self.waited, self.patience = b"", 0, None
+
+    def setblocking(self, waits):
+        self.patience = None if waits else 0
+
+    def settimeout(self, seconds):
+        self.patience = seconds
+
+    def _wait(self, seconds):
+        assert self.patience is not None or seconds < EVER, "this would never end"
+        self.waited += seconds if self.patience is None else min(seconds, self.patience)
+        if self.patience is not None and seconds > self.patience:
+            raise TimeoutError("timed out")
+
+    def recv(self, size):
+        while not isinstance(self.script[0], bytes):
+            self._wait(self.script[0])
+            self.script.pop(0)
+        part = self.script.pop(0)
+        if part[size:]:
+            self.script.insert(0, part[size:])
+        return part[:size]
+
+    def sendall(self, data):                    # Python's limit is for all of it, however well it is getting on
+        self._wait(len(data) / self.speed)
+        self.said += data
+
+    def shutdown(self, how):
+        pass
+
+
+def _answered(line):
+    """Let gunicorn deal with what comes in on a connection. Returns the status and body of the answer."""
+    import app as web
+
+    gthread = pytest.importorskip("gunicorn.workers.gthread")
+    from gunicorn.config import Config
+
+    with open(os.path.join(ROOT, "start.sh"), encoding="utf-8") as f:
+        options = shlex.split(f.read().split("exec gunicorn")[1].replace("\\\n", ""))
+    config = Config()
+    for name, value in vars(config.parser().parse_args(options)).items():
+        if value is not None and name != "args":
+            config.set(name, value)
+    worker = gthread.ThreadWorker(1, os.getppid(), [], None, 0, config, Mock())
+    worker.wsgi = web.app
+    assert not worker.handle(gthread.TConn(config, line, ("127.0.0.1", 1), ("127.0.0.1", 2))), "it is closed after that"
+    head, _, body = line.said.partition(b"\r\n\r\n")
+    return int(head.split()[1]), body
+
+
+def _put(url, length):
+    return f"PUT {url} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n".encode()
+
+
+def test_a_request_that_is_refused_is_not_waited_for(signed_in):
+    line = _Line(_put("/api/uploads/x?offset=0", 8_000_000), b"\0" * 300_000)
+    status, answer = _answered(line)
+    assert status == 401 and json.loads(answer)["error_type"] == "auth"
+    assert line.waited < 3
+
+
+def test_an_upload_that_goes_silent_is_given_up(client):
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 10 ** 6}).get_json()["upload_id"]
+    url = f"/api/uploads/{upload}"
+    line = _Line(_put(f"{url}?offset=0", 10 ** 6), b"\0" * 600_000)
+    status, answer = _answered(line)
+    assert status == 503 and json.loads(answer)["error_type"] == "network", "what the page repeats by itself"
+    assert line.waited < 40
+    arrived = client.get(url).get_json()["received"]
+    assert 300_000 < arrived <= 600_000, "and it goes on from there"
+
+    # However slow it is: as long as something arrives, it may go on.
+    rest = b"\0" * (10 ** 6 - arrived)
+    line = _Line(_put(f"{url}?offset={arrived}", len(rest)), *(part for at in range(0, len(rest), 9000) for part in (25, rest[at:at + 9000])))
+    status, answer = _answered(line)
+    assert (status, json.loads(answer)) == (200, {"received": 10 ** 6, "complete": True}) and line.waited > 1000
+
+
+def test_a_large_answer_may_take_long_if_somebody_is_there(client):
+    from src import storage
+
+    job = "00000000-0000-0000-0000-000000000001"
+    storage.get_store().save("local-dev", job, {"title": "Long"}, {"roll.jpg": bytes(10 ** 6)})
+    ask = f"GET /api/jobs/{job}/files/roll.jpg HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+    slow, gone = _Line(ask, speed=5000), _Line(ask, speed=100)
+    assert _answered(slow) == (200, bytes(10 ** 6)) and slow.waited > 190
+    assert _answered(gone) == (200, b"") and gone.waited < 40

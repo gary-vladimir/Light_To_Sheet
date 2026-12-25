@@ -27,13 +27,15 @@ from functools import lru_cache
 from urllib.parse import quote
 
 from flask import Flask, Request, Response, abort, jsonify, request, send_from_directory
+from werkzeug.exceptions import ClientDisconnected
 from werkzeug.security import safe_join
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
 from src.errors import AuthError, DownloadFailedError, NotPianoError, TranscriptionError, VideoError
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
-from src.work import Work, Works
+from src.patience import Patience
+from src.work import Stopped, Work, Works
 
 # The slow parts. Naming them here loads nothing: each is imported when it is
 # first used, or by the warm-up below. See ``src.later``.
@@ -50,6 +52,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 log = logging.getLogger("light_to_sheet")
 
 app = Flask(__name__, static_folder=None)        # "Pages" below serves the files
+app.wsgi_app = Patience(app.wsgi_app)
 
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
@@ -149,7 +152,7 @@ class _Line:
 _lines: dict[tuple[str, str], _Line] = {}       # by song, for as long as anybody is there
 _joining = threading.Lock()
 PATIENCE_SECONDS = 20
-LONGEST_LINE = 3                # one at work and two waiting: there are eight threads for everybody
+LONGEST_LINE = 3                # one at work and two waiting: each of them keeps a thread
 
 
 def in_turn(handler):
@@ -211,6 +214,13 @@ def _compress(response):
 @app.errorhandler(413)
 def _too_large(_):
     return jsonify({"error_type": "validation", "error": "That request is too large."}), 413
+
+
+@app.errorhandler(ClientDisconnected)
+def _broken_off(_):
+    # Its own number, 400, blames what was asked for, and the page would take a correction back
+    # because of it. But only the connection was bad: if this gets through, it asks again.
+    return jsonify({"error_type": "network", "error": "The connection was interrupted. Please try again."}), 503
 
 
 @app.errorhandler(500)
