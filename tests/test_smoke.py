@@ -88,6 +88,22 @@ def test_a_dim_block_right_behind_a_bright_one_is_read_too():
     assert not maybe
 
 
+def test_a_key_that_takes_over_from_the_ones_beside_it_is_no_doubt():
+    # Black keys share their columns with their neighbours. Where one of those ends just
+    # as the black key starts, it stays bright there, and nothing can be seen to come.
+    song = COMPANY + [
+        TruthNote(60, 2.0, 2.4), TruthNote(62, 2.0, 2.4), TruthNote(61, 2.4, 2.8),              # after both
+        TruthNote(62, 3.2, 3.6), TruthNote(60, 3.6, 4.0), TruthNote(61, 3.6, 4.0),              # after one, with the other
+        TruthNote(62, 4.4, 4.8), TruthNote(60, 4.4, 5.6), TruthNote(62, 5.2, 5.6), TruthNote(61, 4.8, 5.2),
+    ]
+    # In a trill, the key between the two isn't played.
+    song += [TruthNote(65 + 2 * (i % 2), 2.0 + 0.1 * i, 2.12 + 0.1 * i) for i in range(12)]
+    notes, maybe = _read(_paint(song))
+    s = score(song, notes, 0.03)
+    assert not s.missed and not s.extra
+    assert not maybe and not any(n.unsure for n in notes)
+
+
 def test_smoke_alone_is_no_note():
     roll = _paint(COMPANY)
     for look, later in ((roll.activity, 0.0), (roll.confirm, 0.4)):
@@ -152,6 +168,14 @@ def test_smoke_does_not_upset_the_measured_speed():
 # ---------------------------------------------------------------------------
 # Whole videos
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["synthesia", "one_colour"])
+def test_a_clear_picture_leaves_no_doubts(decoded, name):
+    result, truth = decoded[name]
+    s = score(truth, result.notes)
+    assert not s.missed and not s.extra
+    assert not result.maybe and not any(n.unsure for n in result.notes)
+
 
 def test_quick_notes_are_found_through_smoke(decoded):
     result, truth = decoded["smoke"]

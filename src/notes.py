@@ -353,7 +353,7 @@ def _look_again(reader: _Reader, roll: Roll, edges: Edges, seen: np.ndarray, bus
             alone = follow(replace(part, activity=look, confirm=None), look)
             alone.light[cv2.dilate(other, np.ones((5, 1), np.uint8)) < reader.hi] = 1
             alone.light[skip] = 0
-            found += [b for b in reader.read(part, alone, look)[0] if min(b.came, b.left) >= THIN]
+            found += [b for b in reader.read(part, alone, look)[0] if b.clear_ends and min(b.came, b.left) >= THIN]
         leaving = follow_back(part, lit)
         leaving.light[skip] = 0
         found += [b for b in reader.read(part, leaving, lit)[0] if b.only_left]
@@ -387,6 +387,7 @@ class _Block:
     is_black: bool
     came: float         # how much of its light came at its start, and left at its end (0..1)
     left: float
+    clear_ends: bool    # both could be judged: the blocks beside it weren't in the way
     light: float        # how bright it is where nothing else shines, without the smoke behind it
     touches: bool       # it follows another block of its key without a rest
     beside: bool        # there is a block right beside it
@@ -506,6 +507,13 @@ class _Reader:
             for r0, r1 in _steady_runs(on, lambda first, last: light(lane.foot, first, last)):
                 came = own.change(edges.arrive, seen, key, r0, r0, min(r0 + 12, r1))
                 left = own.change(edges.leave, seen, key, r1, max(r1 - 12, r0), r1)
+                clear_ends = came is not None and left is not None
+                if came is None and left is None:
+                    # At least it has to be seen on its own in between.
+                    came = left = THIN if own.of(key, (r0 + r1) // 2)[1].any() else 0.0
+                # Where only one end can be judged, it speaks for both.
+                came = left if came is None else came
+                left = came if left is None else left
                 # What follows a block across a seam-sized gap is its repeat; the
                 # second line may not resolve so thin a gap.
                 touches = r0 - arrived_until <= max_seam + 1
@@ -533,7 +541,7 @@ class _Reader:
                         end=roll.row_time(end),
                         color=(int(bgr[2]), int(bgr[1]), int(bgr[0])),
                     )
-                    blocks.append(_Block(note, key.is_black, came, left, bright, touches,
+                    blocks.append(_Block(note, key.is_black, came, left, clear_ends, bright, touches,
                                          own.beside(key, r0), b - a < min_rows))
                     previous_end = b
         return blocks, busy
@@ -588,15 +596,17 @@ class _OwnColumns:
         middle = slice(first, last) if last - first < 24 else slice(first, last, (last - first) // 12)
         return float(np.median(image[middle][:, self.alone(key, (first + last) // 2)]))
 
-    def change(self, steps: np.ndarray, seen: np.ndarray, key, row: int, first: int, last: int) -> float:
-        """How much of the light of a block (rows ``first`` to ``last``) came or went at ``row``."""
+    def change(self, steps: np.ndarray, seen: np.ndarray, key, row: int, first: int, last: int) -> float | None:
+        """How much of the light of a block (rows ``first`` to ``last``) came or went at ``row``.
+
+        None if that can't be told, because the blocks beside it are in the way.
+        """
         columns, alone = self.of(key, row)
         if alone.any():
             columns = columns[alone]
         step = steps[max(row - 3, 0):row + 4, columns].max(axis=0).mean()
         share = float(step) / max(float(np.median(seen[first:last, columns])), 40.0) / self.sharp
-        # Where all of its columns are shared, half a change is that of a neighbour.
-        return share if alone.any() or share >= CLEAR else 0.0
+        return share if alone.any() or share >= CLEAR else None
 
 
 def _drop_rattles(notes: list[Note]) -> tuple[list[Note], int]:
