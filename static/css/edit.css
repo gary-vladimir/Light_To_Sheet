@@ -80,13 +80,13 @@
   .roll-bar:has(#doubts-open:not([hidden])) .short { display: inline; }
 }
 @container (max-width: 480px) {
-  .roll-bar { column-gap: 5px; }
+  .roll-bar, .fix-bar { column-gap: 5px; }
   .roll-bar .toggle { padding: 0 10px; }
   .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
   .fixes-steps { margin: 0; }
 }
-@container (max-width: 510px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
-@container (max-width: 410px) or ((min-width: 510.1px) and (max-width: 580px)) {
+@container (max-width: 526px) { .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; } }
+@container (max-width: 410px) or ((min-width: 526.1px) and (max-width: 580px)) {
   .roll-bar:has(#doubts-open:not([hidden])) .more { display: none; }
 }
 @container (max-width: 340px) { .roll-bar .more { display: none; } }
