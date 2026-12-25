@@ -18,6 +18,7 @@ export class ApiError extends Error {
     this.type = (body && body.error_type) || "unknown";
     this.detail = (body && body.detail) || "";
     this.wait = (body && body.wait) || 0;            // it was too soon: after so many seconds it works
+    this.job = (body && body.job) || null;                   // the song as it is, when it was changed elsewhere
   }
 }
 

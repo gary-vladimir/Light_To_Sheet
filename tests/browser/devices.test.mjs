@@ -1,0 +1,105 @@
+// The same song open twice, in two tabs or on two devices: what is corrected
+// here and there comes together.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { launch, openSong } from "./chrome.mjs";
+
+const { BASE_URL, SONG_ID } = process.env;
+const SONG = `${BASE_URL}/api/jobs/${SONG_ID}`;
+let browser;
+
+/** Corrections as another device would send them: whatever is there, and this. */
+async function elsewhere(edits) {
+  const { transcription } = await (await fetch(SONG)).json();
+  await fetch(SONG, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ edits: { ...transcription.edits, ...edits } }) });
+}
+const deleted = async () => (await (await fetch(SONG)).json()).transcription.edits.deleted;
+async function onServer(ids, why) {
+  for (let i = 0; i < 100; i++) {
+    if (JSON.stringify(await deleted()) === JSON.stringify(ids)) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.deepEqual(await deleted(), ids, why);
+}
+
+/** The song in a tab of its own. With window.offline set, no change gets out. */
+async function open() {
+  const page = await browser.page({ width: 1280, height: 800 });
+  await page.before(() => {
+    const { fetch } = window;
+    window.fetch = (address, options = {}) => (window.offline && options.method === "PATCH"
+      ? Promise.reject(new TypeError("Failed to fetch")) : fetch(address, options));
+  });
+  await openSong(page, BASE_URL, SONG_ID, { score: false });
+  await page.waitFor(() => window.video2notes.roll.notes.length);
+  return page;
+}
+
+/** Notes in sight that are easy to hit. */
+const inSight = (page) => page.eval(() => {
+  const { roll } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry();
+  return roll.notes.map((n) => {
+    const top = g.yOf(n.end), y = (top + g.yOf(n.start)) / 2, [left, width] = g.blockX(n.midi), x = left + width / 2;
+    return { id: n.id, x: box.left + x, y: box.top + y, good: top > 20 && y < g.laneH - 30 && roll.noteAt(x, y, 0)?.id === n.id };
+  }).filter((n) => n.good).sort((a, b) => a.id - b.id);
+});
+/** Go to this tab, click on a note and take it out. */
+async function remove(page, note) {
+  await page.cdp("Page.bringToFront");
+  await page.click(note);
+  assert.equal(await page.eval(() => window.video2notes.roll.selected), note.id);
+  await page.key("Delete");
+}
+const has = (page, id) => page.eval((id) => window.video2notes.roll.notes.some((n) => n.id === id), id);
+const said = (page) => page.eval(() => document.querySelector("#said").textContent);
+/** What went wrong, except for the answer that says another device was faster. */
+const problems = (page) => page.problems.filter((problem) => !/ answered 409$/.test(problem));
+
+const clear = () => fetch(SONG, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ edits: {} }) });
+before(async () => {
+  await clear();
+  browser = await launch();
+});
+after(async () => {
+  await browser.close();
+  await clear();
+});
+
+test("two tabs with the same song: nothing that was corrected in one is lost in the other", async () => {
+  const one = await open(), other = await open(), [a, b, c] = await inSight(one);
+  await remove(one, a);
+  await onServer([a.id]);
+  await remove(other, b);
+  await onServer([a.id, b.id], "what the first tab had taken out stays out");
+  await other.waitFor(() => /^This song was also corrected/.test(document.querySelector("#said").textContent));
+  assert.equal(await has(other, a.id), false, "and is gone in the second tab too");
+  assert.equal(await other.eval(() => document.querySelector("#fixes-text").textContent), "2 corrections");
+
+  // Undoing is only about what was done in this tab.
+  await other.key("z", { meta: true });
+  await onServer([a.id]);
+  assert.equal(await other.eval(() => document.querySelector("#fixes-undo").disabled), true);
+
+  await remove(one, c);
+  await onServer([a.id, c.id]);
+  assert.deepEqual([...problems(one), ...problems(other)], []);
+  await one.close();
+  await other.close();
+});
+
+test("what couldn't be sent is kept, and laid over what has been corrected since", async () => {
+  await clear();
+  const page = await open(), [a, b] = await inSight(page);
+  await page.eval(() => { window.offline = true; });
+  await remove(page, a);
+  await page.waitFor(() => /^No connection/.test(document.querySelector("#said").textContent));
+  await page.close();
+  await elsewhere({ deleted: [b.id] });
+
+  const again = await open();
+  assert.deepEqual([await has(again, a.id), await has(again, b.id)], [false, false]);
+  assert.match(await said(again), /^This song was also corrected/);
+  await onServer([a.id, b.id].sort((x, y) => x - y));
+  await again.waitFor((key) => !Object.keys(localStorage).some((name) => name.includes(key)), { args: [`corrections.${SONG_ID}`] });
+  assert.deepEqual(problems(again), []);
+});

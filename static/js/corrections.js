@@ -1,26 +1,23 @@
-// The corrections of the open song: what is in force, undo and redo, and
-// keeping them. A change shows at once, in the piano roll, in what is played and
-// in the overview. The server hears of it a moment later, several changes
-// together; the score follows when nobody is in the middle of something.
-//
-// What isn't on the server yet is kept on this device as well, so neither a
-// lost connection nor a closed page loses it. Only what the server refuses is
-// taken back, and a line over the roll says why.
+// The corrections of the open song: showing what is in force. A change is seen
+// at once, in the piano roll, in what is played and in the overview; the score
+// follows when nobody is in the middle of something. Undo and redo, and how all
+// of it gets to the server and comes together with what was corrected on another
+// device, is in draft.js; a line over the roll says what there is to know of that.
 //
 // Whoever corrects something looks up what is in force (now), makes a new set
 // of corrections from it with edits.js, and hands that to correct().
 
 import { updateJob } from "./api.js";
-import { $, forget, press, recall, remember } from "./util.js";
-import { FIRST_ADDED, History, copyOf, corrected, countEdits, describeEdits, difference, openDoubts, removedNotes, sameEdits } from "./edits.js";
+import { $, press } from "./util.js";
+import { Draft } from "./draft.js";
+import { copyOf, corrected, countEdits, describeEdits, openDoubts, removedNotes } from "./edits.js";
 import { fold } from "./fold.js";
 import { shortcut } from "./keys.js";
-import { holdScore, on, overview, player, roll, spanOf, state, update } from "./studio.js";
+import { holdScore, on, overview, player, renew, roll, saveFirst, spanOf, state } from "./studio.js";
 
-const SETTLE_MS = 900;                                   // of quiet before changes are sent
-const TOGETHER_MS = 1200;                                // between small steps that count as one
-const RETRY_MS = [3000, 6000, 12000, 30000];             // after the first failure, the second, …
-const REST_MS = 2500;                                    // the roll has been left alone for this long
+const QUIET_MS = 1400;                                   // nothing was corrected for this long,
+const REST_MS = 2500;                                    // and the roll has been left alone for this long: time for the score
+const READ_MS = 5000;                                    // a line is to be read, also when somebody goes on correcting
 
 const nothing = () => ({ doc: null, edits: copyOf(null), notes: [], removed: [], doubts: [] });
 /**
@@ -34,10 +31,8 @@ let byId = new Map();
 /** A note by its id, also one that was taken out (removed: true); null when there is none. */
 export const noteOf = (id) => byId.get(id) || null;
 
-// The song they belong to. made counts the changes, sent says how many of them
-// the server has and sending how many are on their way to it; agreed is what it
-// had to say last, with the history of that moment; at is when the last one was made.
-let song = null;
+let draft = null;                                        // the open song's
+const drafts = new Map();                                // by song: one that was left may still have something to save
 let previewed = null;
 
 const followers = [];
@@ -53,10 +48,7 @@ export function onCorrected(fn) { followers.push(fn); }
  * same words in one breath, such as "pitch 12") are undone together.
  */
 export function correct(edits, together = "") {
-  if (!song || sameEdits(edits, now.edits)) { preview(null); return; }
-  if (!together || together !== song.together || performance.now() - song.at > TOGETHER_MS) song.history.push(now.edits);
-  song.together = together;
-  change(edits);
+  if (draft && draft.change(edits, together)) changed(); else preview(null);
 }
 
 /** Show a set in the roll without putting it in force, while it is dragged into shape. Null ends that. */
@@ -68,34 +60,24 @@ export function preview(edits) {
   state.dirty = true;
 }
 
-/** An id for a note to add; each is given only once, so that undoing never mixes two notes up. */
-export function freeId() {
-  song.free = Math.max(song.free, ...now.edits.added.map((n) => n.id)) + 1;
-  return song.free;
-}
+/** An id for a note to add. */
+export const freeId = () => draft.freeId();
 
-export const canUndo = () => Boolean(song && song.history.past.length);
-export const canRedo = () => Boolean(song && song.history.future.length);
-export const undo = () => { if (song) step(song.history.undo(now.edits)); };
-export const redo = () => { if (song) step(song.history.redo(now.edits)); };
-function step(edits) {
-  song.together = "";
-  if (edits) change(edits, difference(now.edits, edits));
-}
+export const canUndo = () => Boolean(draft && draft.history.past.length);
+export const canRedo = () => Boolean(draft && draft.history.future.length);
+export const undo = () => stepped(draft && draft.undo());
+export const redo = () => stepped(draft && draft.redo());
+const stepped = (ids) => { if (ids) changed(ids); };
 
-function change(edits, stepped = null) {
-  now.edits = edits;
-  song.made++;
-  song.at = performance.now();
-  say("");
-  keepHere();
-  show(stepped);
-  plan(SETTLE_MS);
+function changed(ids = null) {
+  if (performance.now() - saidAt > READ_MS) say("");
+  show(ids);
 }
 
 /** Work out the notes and show them everywhere but in the score. */
-function show(stepped = null) {
-  const { doc, edits } = now;
+function show(ids = null) {
+  const { doc } = now, { edits } = draft;
+  now.edits = edits;
   now.notes = corrected(doc, edits);
   now.removed = removedNotes(doc, edits);
   now.doubts = openDoubts(doc, edits, now.notes);
@@ -106,127 +88,65 @@ function show(stepped = null) {
   overview.setSong();
   state.dirty = true;
   showBar();
-  for (const fn of followers) fn(stepped);
+  for (const fn of followers) fn(ids);
 }
 
-// ---- keeping it -------------------------------------------------------------
-const place = (id) => `corrections.${id}`;
-const keepHere = () => remember(place(song.id), { based: song.agreed.edits, edits: now.edits });
+// ---- the open song ------------------------------------------------------------
+const also = () => say("This song was also corrected in another tab or on another device. Both are in it now.", 10000);
+const follower = {
+  renewed(job, both) {
+    if (job) renew(job); else show();
+    if (both) also();
+  },
+  say,
+};
 
-function plan(ms) {
-  clearTimeout(song.timer);
-  song.timer = setTimeout(send, ms);
-}
-
-async function send() {
-  const mine = song;
-  if (!mine || mine.sending || mine.made === mine.sent) return;
-  clearTimeout(mine.timer);
-  const made = mine.made, edits = now.edits, history = mine.history.copy();
-  mine.sending = made;
-  try {
-    const shown = await update({ edits }, () => {
-      Object.assign(mine, { sending: 0, sent: made, agreed: { edits, history } });
-      if (mine.failures) say("Saved.", 3000);
-      mine.failures = 0;
-      if (mine.made === made) forget(place(mine.id));
-      else { keepHere(); plan(SETTLE_MS); }              // there was more in the meantime
-    });
-    if (!shown && mine.made === made) forget(place(mine.id));       // the song had been left by then
-  } catch (err) {
-    if (mine.sent >= made) throw err;                    // it is kept; something else went wrong
-    mine.sending = 0;
-    if (mine === song) failed(err, made);
-  }
-}
-
-function failed(err, made) {
-  const refused = err.status >= 400 && err.status < 500 && ![401, 408, 429].includes(err.status);
-  if (refused && song.made !== made) { plan(0); return; }           // perhaps it likes the newer ones
-  if (refused) {
-    now.edits = song.agreed.edits;
-    song.history = song.agreed.history.copy();
-    song.sent = song.made;
-    forget(place(song.id));
-    show();
-    say(`That couldn't be saved, so it is back as it was. ${err.message}`, 12000);
-    return;
-  }
-  say(err.status ? "The server can't save your corrections just now. They are kept here, and it is tried again."
-    : "No connection. Your corrections are kept here and saved once it is back.");
-  plan(RETRY_MS[Math.min(song.failures++, RETRY_MS.length - 1)]);
-}
-window.addEventListener("online", () => { if (song && song.failures) plan(0); });
-
-// The page is put aside or closed: out with what is left. A request that is
-// under way has older changes in it; there is no time to wait for its answer.
-function hurry() {
-  if (!song || song.made === song.sent || song.sending === song.made) return;
-  if (!song.sending) send();
-  else updateJob(song.id, { edits: now.edits }, { atOnce: true }).catch(() => {});
-}
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") hurry(); });
-window.addEventListener("pagehide", hurry);
-
-/** The song is left: what isn't on its way yet goes out now, and nobody waits for it. */
 function part() {
-  if (!song) return;
-  const { id, made, sent, sending } = song;
-  clearTimeout(song.timer);
-  if (made !== sent && sending !== made) {
-    updateJob(id, { edits: now.edits }).then(() => forget(place(id))).catch(() => { /* it is kept here */ });
-  }
-  song = null;
+  if (draft) draft.leave();
+  draft = null;
 }
-
 on("leave", part);
 on("open", (job) => {
   part();
   Object.assign(now, nothing());
   if (!job.transcription) return;
-  song = { id: job.job_id, history: new History(), agreed: null, made: 0, sent: 0, sending: 0, at: -Infinity,
-    together: "", free: FIRST_ADDED - 1, failures: 0, timer: 0 };
+  const left = drafts.get(job.job_id);
+  draft = left && !left.saved ? left : new Draft(job.job_id, updateJob);
+  drafts.set(job.job_id, draft);
   say("");
 });
 on("song", (doc) => {
-  const opened = !now.doc, theirs = copyOf(doc.edits);
+  const opened = !now.doc, dragged = previewed;
   now.doc = doc;
-  if (song.made === song.sent) {
-    now.edits = theirs;
-    song.agreed = { edits: theirs, history: song.history.copy() };
-  }
-  if (opened) {
-    // Something was left over from the last time: it goes on top, unless the song has changed since.
-    const left = recall(place(song.id), null);
-    if (left && sameEdits(left.based, theirs) && !sameEdits(left.edits, theirs)) {
-      now.edits = copyOf(left.edits);
-      song.made++;
-      plan(0);
-    } else if (left) {
-      forget(place(song.id));
-    }
-  }
-  const dragged = previewed;
+  const both = draft.agree(doc);
   show();
   if (dragged) preview(dragged);
+  if (both) also();
+  if (opened) draft.follow(follower);
 });
+
+saveFirst(() => (draft ? draft.settle() : true));        // before the song is printed or a file of it saved
+const hurry = () => { for (const one of drafts.values()) one.hurry(); };
+window.addEventListener("pagehide", hurry);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") hurry(); });
+window.addEventListener("online", () => { for (const one of drafts.values()) one.retry(); });
 
 // Drawing the score holds the page up for a moment. Not in the middle of a
 // gesture, nor when it would be out of date again right away.
 holdScore(() => {
-  if (!song) return false;
+  if (!draft) return false;
   const since = (t) => performance.now() - t;
-  return Boolean(previewed) || song.made !== song.sent || since(song.at) < SETTLE_MS * 1.5
-    || roll.held || since(roll.busyAt) < REST_MS;
+  return Boolean(previewed) || !draft.saved || since(draft.at) < QUIET_MS || roll.held || since(roll.busyAt) < REST_MS;
 });
 
 // ---- the bar above the roll ---------------------------------------------------
 const usual = () => (countEdits(now.edits) ? "" : `${press()} a note to correct it`);
-let advice = null, about = null, sayTimer = 0;
+let advice = null, about = null, sayTimer = 0, saidAt = -Infinity;
 
 /** Something to tell, over the roll and the score, for a while or (without ms) until something else happens. */
 export function say(text, ms = 0) {
   clearTimeout(sayTimer);
+  saidAt = text ? performance.now() : -Infinity;
   $("said").textContent = text;
   if (text && ms) sayTimer = setTimeout(() => say(""), ms);
 }
@@ -266,6 +186,6 @@ fold($("fixes-more"), $("fixes-panel"), { floating: true });
 for (const id of ["fixes-undo", "fix-undo"]) $(id).addEventListener("click", undo);
 for (const id of ["fixes-redo", "fix-redo"]) $(id).addEventListener("click", redo);
 for (const id of ["fixes-clear", "fix-clear"]) $(id).addEventListener("click", () => correct(copyOf(null)));
-shortcut("Mod+z", "Undo a correction", undo);
-shortcut("Mod+Shift+z", "Do it again", redo);
+shortcut("Mod+z", "Undo", undo);
+shortcut("Mod+Shift+z", "Redo", redo);
 shortcut("Mod+y", null, (e) => (e.metaKey ? false : redo()));                  // as Windows has it
