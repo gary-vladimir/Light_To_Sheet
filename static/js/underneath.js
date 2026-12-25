@@ -1,35 +1,68 @@
 // The video underneath the notes: showing it for as long as somebody is looking
-// for notes that are missing (closer, where the keys are narrow, and as far as
+// for notes that are missing (closer, where there is little room, and as far as
 // the video goes), and seeing the blocks in it.
 
-import { $, isBlack } from "./util.js";
+import { $, clamp, isBlack } from "./util.js";
 import { limitsOf } from "./edits.js";
+import { currentView, showView, small } from "./layout.js";
 import { alike, blockAround, handOfColour, typical } from "./strip.js";
-import { currentDoc, player, roll } from "./studio.js";
+import { currentDoc, player, roll, state } from "./studio.js";
 
 const NARROW = 11, WIDE = 16;          // pixels a white key has when it is time to look closer, and what it gets then
+const TALL = 90;                       // pixels a second has at least: at a quick pace half a beat is no more than a fifth of one
 
-/** Show it. Returns a function that puts everything back as it was, except what was changed by hand meanwhile. */
-export function underneath() {
-  const box = $("xray"), shown = box.checked, whole = !roll.view;
-  let touched = false;
+/**
+ * Show it, and the roll if that is away. Returns a function that puts everything
+ * back as it was, except what was changed by hand meanwhile. What has to do with
+ * places on the roll waits until it has its new shape: that is what then is for.
+ */
+export function underneath(then = () => {}) {
+  const box = $("xray"), shown = box.checked, view = currentView();
+  let touched = false, over = false, lookAway = () => {};
   const onChange = () => { touched = true; };
   box.addEventListener("change", onChange);
   if (!box.disabled) show(true);
   if (currentDoc()) player.margin = [0, limitsOf(currentDoc()).to];
+  showRoll();
+  const now = currentView();
+  // In a moment, when what else is on the page has made room for the roll.
+  queueMicrotask(() => {
+    if (over) return;
+    lookAway = lookCloser();
+    then();
+  });
+  return () => {
+    over = true;
+    box.removeEventListener("change", onChange);
+    if (!touched) show(shown);
+    lookAway();
+    if (now !== view && currentView() === now) showView(view);
+    player.margin = null;
+    player.seek(player.time);                            // back into the song, if it was left
+  };
+}
 
-  const g = roll.geometry();
-  const closer = whole && g.w > 0 && g.w / roll.whites < NARROW;
-  if (closer) {
+/** Have the roll in sight. Below the original video a small screen has no room for the score as well. */
+export function showRoll() {
+  if (currentView() !== "sheet") return;
+  const crowded = small.matches && $("benches").classList.contains("with-original");
+  showView(crowded || $("tab-both").hidden ? "roll" : "both");
+}
+
+/** Make keys and notes large enough to be pointed at, unless somebody has seen to that. Returns what takes it back. */
+function lookCloser() {
+  const g = roll.geometry(), { window: seconds } = roll;
+  const narrow = g.w / roll.whites < NARROW, low = g.pps < TALL;
+  if (roll.view || g.laneH <= 0 || !(narrow || low)) return () => {};
+  if (narrow) {
     const x = middle(g);
     roll.zoom(roll.whites / (g.w / WIDE), { x, y: g.laneH }, { dx: g.w / 2 - x });
   }
+  if (low) roll.window = clamp(g.laneH / TALL, 1.2, roll.window);
+  state.dirty = true;
   return () => {
-    box.removeEventListener("change", onChange);
-    if (!touched) show(shown);
-    if (closer) roll.zoomOut();
-    player.margin = null;
-    player.seek(player.time);                            // back into the song, if it was left
+    roll.zoomOut();
+    roll.window = seconds;
   };
 }
 

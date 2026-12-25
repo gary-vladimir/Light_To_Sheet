@@ -480,7 +480,7 @@ on("frame", () => {
     say("The video isn't getting any further.", button("Go on without it", closeByHand));
     panel.note.dataset.about = "waiting";
   } else if (!duet.waited && panel.note.dataset.about === "waiting") say("");
-  const keys = `${roll.low} ${roll.high}`;           // practising can bring the keys closer
+  const keys = [roll.low, ...roll.geometry().keyX(roll.low)].join();      // practising and adding notes can bring the keys closer
   if (keys !== keysShown) { keysShown = keys; fit(); }
 });
 

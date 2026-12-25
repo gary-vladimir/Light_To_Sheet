@@ -10,6 +10,8 @@ export function mend(library) {
   mendRests(library);
   mendColumns(library);
   mendWidths(library);
+  mendTies(library);
+  mendFingers(library);
   mendPedal(library);
 }
 
@@ -105,6 +107,83 @@ function mendWidths({ VexFlowMusicSheetCalculator: { prototype: calculator } }) 
 }
 
 /**
+ * To see how far the notes reach up and down, the library draws every bar
+ * alone. There a tie from the bar before goes right across the whole bar, and
+ * keeps names and numbers away from all of its notes. So these ties are left
+ * out of it, and count where they really are.
+ */
+function mendTies({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
+  const { calculateSkyBottomLines } = calculator;
+  calculator.calculateSkyBottomLines = function () {
+    const ties = [];
+    for (const bar of this.musicSystems.flatMap((system) => system.StaffLines).flatMap((staff) => staff.Measures)) {
+      for (const { vfTie: tie, EndNote: end } of bar.staffEntries.flatMap((entry) => entry.GraphicalTies)) {
+        const next = end.parentVoiceEntry.parentStaffEntry.parentMeasure;
+        if (next === bar || !tie?.first_note || !tie.last_note) continue;    // without one of them it ends with the line
+        next.vfTies.splice(next.vfTies.indexOf(tie), 1);
+        ties.push({ tie, bar, next });
+      }
+    }
+    calculateSkyBottomLines.call(this);
+    for (const { tie, bar, next } of ties) {
+      next.vfTies.push(tie);
+      const edge = next.ParentStaffLine.SkyBottomLineCalculator, down = tie.direction || tie.last_note.getStemDirection();
+      const from = bar.PositionAndShape.RelativePosition.x + tie.first_note.getTieRightX() / 10;
+      const to = next.PositionAndShape.RelativePosition.x + tie.last_note.getTieLeftX() / 10;
+      const y = (tie.last_note.getYs()[tie.last_indices[0]] - next.getVFStave().getYForLine(0)) / 10 + 1.3 * down;
+      if (down > 0) edge.updateBottomLineInRange(from, to, y);
+      else if (y < 0) edge.updateSkyLineInRange(from, to, y);
+    }
+  };
+}
+
+/**
+ * Finger numbers stand above the right hand and below the left one, in the
+ * order of the keys, whichever voices these belong to. They go beyond the
+ * stem: beside it, a 1 would look like two.
+ */
+function mendFingers(library) {
+  library.VexFlowMusicSheetCalculator.prototype.calculateFingerings = function () {
+    for (const staff of this.musicSystems.flatMap((system) => system.StaffLines)) placeFingers(staff, this.rules, library);
+  };
+}
+
+function placeFingers(staff, rules, { GraphicalLabel, Label, TextAlignmentEnum }) {
+  const edge = staff.SkyBottomLineCalculator, above = staff.Measures[0].isUpperStaffOfInstrument();
+  const side = above ? TextAlignmentEnum.CenterBottom : TextAlignmentEnum.CenterTop, away = above ? -1 : 1;
+  // Where the notes leave room is looked up before there is any number, or these would push each other out and out.
+  const chords = staff.Measures.flatMap((bar) => bar.staffEntries.map((entry) => {
+    const fingers = entry.graphicalVoiceEntries.flatMap((voice) => voice.parentVoiceEntry.TechnicalInstructions);
+    fingers.sort((a, b) => (b.sourceNote.Pitch.getHalfTone() - a.sourceNote.Pitch.getHalfTone()) * away);
+    const stems = entry.graphicalVoiceEntries.map((voice) => voice.vfStaveNote).filter((note) => note?.stem && !note.isRest() && note.getStemDirection() === -away);
+    const tips = stems.map((note) => (note.getStemExtents().topY - bar.getVFStave().getYForLine(0)) / 10);
+    const x = bar.PositionAndShape.RelativePosition.x + entry.PositionAndShape.RelativePosition.x;
+    const from = x - 0.5, to = x + 0.5 - 1 / edge.SamplingUnit;                         // it looks one step further by itself
+    const y = above ? Math.min(edge.getSkyLineMinInRange(from, to), ...tips) : Math.max(edge.getBottomLineMaxInRange(from, to), ...tips);
+    return { entry, fingers, x, y: y + 0.1 * away };
+  })).filter((chord) => chord.fingers.length);
+  let last = { right: -Infinity };
+  for (const { entry, fingers, x, y: nearest } of chords) {
+    let y = nearest;
+    entry.FingeringEntries = fingers.map(({ value }, i) => {
+      const label = new GraphicalLabel(new Label(value, side), rules.FingeringTextSize, side, rules, staff.PositionAndShape);
+      label.setLabelPositionAndShapeBorders();
+      const place = label.PositionAndShape, left = x + place.BorderLeft, right = x + place.BorderRight;
+      if (!i && left < last.right && y * away < last.y * away) y = last.y;               // two chords nearly on top of each other
+      place.RelativePosition.x = x;
+      place.RelativePosition.y = y;
+      place.calculateBoundingBox();
+      y += above ? place.BorderTop : place.BorderBottom;
+      if (above) edge.updateSkyLineInRange(left, right, y);
+      else edge.updateBottomLineInRange(left, right, y);
+      last = { right, y };
+      y += rules.FingeringPaddingY * away;
+      return label;
+    });
+  }
+}
+
+/**
  * Pedal lines keep a little away from the notes above them. They run on to the
  * bar line where a system ends, not just to its last note. Under a rest that
  * fills the bar they change where the bar begins, with the notes of the other
@@ -157,6 +236,8 @@ const ON_PAPER = {
 };
 /** Printed 186 mm wide, this gives staves 7 mm high. */
 const PAPER_ZOOM = 0.76;
+/** Finger numbers are this large, on a small page larger, so that they can still be read from the piano. */
+const fingerSize = (zoom) => Math.max(1.6, 1.15 / zoom);
 // On paper two systems keep this distance from staff to staff, and at least as
 // much air between whatever sticks out of them. A little more is better, a lot
 // more pulls a page apart. Only that far is the last page stretched to be full.
@@ -175,7 +256,7 @@ export function settle(osmd) {
 
 /** The next drawing is for A4 pages. */
 export function toPaper(osmd) {
-  Object.assign(osmd.EngravingRules, ON_PAPER);
+  Object.assign(osmd.EngravingRules, ON_PAPER, { FingeringTextSize: fingerSize(PAPER_ZOOM) });
   osmd.setPageFormat("A4_P");
   osmd.zoom = PAPER_ZOOM;
   // The library leaves this step empty. It comes when all systems have their
@@ -186,7 +267,7 @@ export function toPaper(osmd) {
 
 /** The next drawing is for the screen: one endless page, written this large. */
 export function toScreen(osmd, zoom) {
-  Object.assign(osmd.EngravingRules, ON_SCREEN);
+  Object.assign(osmd.EngravingRules, ON_SCREEN, { FingeringTextSize: fingerSize(zoom) });
   osmd.setPageFormat("Endless");
   osmd.zoom = zoom;
   delete osmd.GraphicSheet.GetCalculator.calculateComments;

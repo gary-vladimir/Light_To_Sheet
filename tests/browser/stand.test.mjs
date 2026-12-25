@@ -66,7 +66,8 @@ test("no line of the score is cut, on a phone, a tablet and a laptop", async () 
             const box = [Math.min(...ink.map((r) => r.left)), Math.min(...ink.map((r) => r.top)), Math.max(...ink.map((r) => r.right)), Math.max(...ink.map((r) => r.bottom))];
             if (box[0] < left - 1 || box[1] < free || box[2] > right + 1 || box[3] > area.bottom + 1) cut.push(box.map(Math.round));
             free = box[3] - 1;
-            numbers.push(...[...line.children].map((el) => el.textContent.trim()).filter((text) => /^\d+$/.test(text)).map(Number));
+            const texts = [...line.querySelectorAll(":scope > .vf-text")];          // those of the fingers belong to the staves
+            numbers.push(...texts.map((el) => el.textContent.trim()).filter((text) => /^\d+$/.test(text)).map(Number));
           }
         }
         return { cut, numbers, last: document.querySelector("#stand-on").getAttribute("aria-disabled") === "true" };
@@ -152,6 +153,15 @@ test("while the song plays, the pages turn by themselves", async () => {
   await turned(2);
   assert.ok(await page.eval(() => !document.querySelector("#stand .playhead").hidden), "the playhead shows");
   await page.waitFor(() => document.querySelector("#stand [data-lit]"));
+  // Turned round while it plays: from one page to two next to each other, and back.
+  for (const [size, columns] of [[{ width: 1440, height: 900 }, 2], [{ width: 768, height: 1024 }, 1]]) {
+    await resize(size);
+    assert.equal(await page.eval(() => document.querySelectorAll(".stand-pane").length), columns);
+    await page.eval(() => { window.video2notes.state.dirty = true; });
+    await drawn();
+    assert.deepEqual(await page.eval(() => [window.video2notes.player.playing, window.video2notes.state.dirty]), [true, false], "it plays, and is drawn");
+    await page.waitFor(() => document.querySelector("#stand .playhead:not([hidden])")?.closest(".stand-pane"));
+  }
   await page.key("p");
   assert.equal(await page.eval(() => window.video2notes.player.playing), false);
   await close();
