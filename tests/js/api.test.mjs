@@ -1,8 +1,9 @@
-// Long work when the connection breaks: what the page asks for again, what it
-// hears then, and when it gives up. The server is played by a script.
+// When the connection breaks in the middle of an answer. For long work: what the
+// page asks for again, what it hears then, and when it gives up. The server is
+// played by a script.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
-import { inspect, transcribe } from "../../static/js/api.js";
+import { getJob, inspect, listJobs, transcribe, updateJob } from "../../static/js/api.js";
 
 const settled = () => new Promise((r) => setImmediate(r));
 /** Let time go by, with everything that happens meanwhile. */
@@ -107,6 +108,19 @@ test("asked too soon, it waits by itself, and can be called off", async () => {
   assert.equal(asked.length, 1);
 });
 
+test("a page that had to make room for others asks now and then, and leaves them theirs", async () => {
+  const crowded = { event: "ping", crowded: true };
+  script = [{ says: [STARTED, step(0.1), crowded], then: "ends" }, ...Array(12).fill({ says: [crowded], then: "ends" }),
+    { says: [step(0.2), PING], then: "breaks" }, { says: [DONE] }];
+  const work = begin();
+  await pass(9000);
+  assert.equal(asked.length, 1);
+  await pass(125000);
+  assert.deepEqual([work.heard, work.error], [["started", 0.1, 0.2, "done"], null]);
+  assert.deepEqual(asked.slice(1, 14), Array(13).fill({ ...order, after: 2, crowded: true }));
+  assert.deepEqual(asked[14], { ...order, after: 3 }, "there was room for it at last");
+});
+
 test("what the server says about the video isn't asked again", async () => {
   script = [{ says: [STARTED, { event: "error", error_type: "no_notes", error: "No notes were found." }] }];
   const work = begin();
@@ -125,6 +139,32 @@ test("it gives up when it is in vain", async () => {
   await pass(60000);
   assert.equal(strange.error.type, "network");
   assert.ok(asked.length > 5 && asked.length < 12);
+});
+
+test("half an answer is none", async () => {
+  // Otherwise a song would have no score, and a change would count as saved.
+  const half = () => new ReadableStream({ start(stream) {
+    stream.enqueue(new TextEncoder().encode('{"job_id": "1", "transcr'));
+    stream.error(new TypeError("network error"));
+  } });
+  for (const says of [half, () => '{"job_id": "1", "transcr', () => "", () => "<h1>Welcome to the Wi-Fi of this hotel</h1>"]) {
+    globalThis.fetch = async (path) => answer(path, says());
+    for (const ask of [() => getJob("1"), () => updateJob("1", { edits: {} }), () => listJobs()]) {
+      await assert.rejects(ask, (error) => error.type === "network" && error.status === 0 && /Check your connection/.test(error.message));
+    }
+    // An error is one all the same, whoever's words these are.
+    globalThis.fetch = async (path) => answer(path, says(), 404);
+    await assert.rejects(() => getJob("1"), (error) => error.status === 404 && error.type === "unknown");
+  }
+});
+
+test("a song that was called off while it came in is no error", async () => {
+  const control = new AbortController();
+  globalThis.fetch = async (path, { signal }) => answer(path, new ReadableStream({ start(stream) { signal.addEventListener("abort", () => stream.error(signal.reason)); } }));
+  const error = getJob("1", control.signal).catch((err) => err);
+  for (let i = 0; i < 5; i++) await settled();
+  control.abort();
+  assert.equal((await error).name, "AbortError");
 });
 
 test("looking at a video survives a break as well", async () => {

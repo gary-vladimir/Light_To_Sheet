@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 
 from .survey import Survey
-from .video import VideoError, VideoInfo, _base_cmd, grab_burst
+from .video import VideoError, VideoInfo, Watch, _base_cmd, grab_burst
 
 MAX_INTRO_SECONDS = 45.0  # how far to look for the keyboard when a video opens without it
 COLS_PER_WHITE = 8
@@ -168,7 +168,11 @@ def build_roll(
 
     plates = [plate_band(top) for top, _ in crops]
 
-    total_rows = int(np.ceil(span * rows_per_second)) + band_rows + shift + 8
+    # The first rows are for the lead-in (see below). Put in front afterwards,
+    # they would need all of the roll a second time: hundreds of megabytes.
+    y_scan, y_keys = int(np.ceil(scan)), layout.y_top
+    lead_rows = max(1, int(round((y_keys - y_scan) * squash))) if y_keys - y_scan >= 2 else 0
+    total_rows = lead_rows + int(np.ceil(span * rows_per_second)) + band_rows + shift + 8
     rgb = np.zeros((total_rows, cols, 3), dtype=np.uint8)
     activity = np.zeros((total_rows, cols), dtype=np.uint8)
     confirm = np.zeros((total_rows, cols), dtype=np.uint8) if shift else None
@@ -191,28 +195,25 @@ def build_roll(
         n = min(row1 - row0, band_rows)
         if n <= 0:
             continue
-        if row0 + n + shift > total_rows:
+        at = lead_rows + row0
+        if at + n + shift > total_rows:
             break
         # Bottom of a band is its scan line (= "now"); rows above are later.
         take = slice(band_rows - n, band_rows)
         if light(index) < 1.0:
             stacked = np.clip(stacked / light(index), 0, 255).astype(np.float32)
         colours = resample(stacked[:band_rows][take])[::-1]     # (n, cols, 3), time increasing
-        rgb[row0:row0 + n] = np.clip(colours + 0.5, 0, 255).astype(np.uint8)
-        activity[row0:row0 + n] = _distance(colours, plates[0][take][::-1]).astype(np.uint8)
+        rgb[at:at + n] = np.clip(colours + 0.5, 0, 255).astype(np.uint8)
+        activity[at:at + n] = _distance(colours, plates[0][take][::-1]).astype(np.uint8)
         if confirm is not None:
             upper = resample(stacked[band_rows:][take])[::-1]
-            confirm[row0 + shift:row0 + shift + n] = _distance(upper, plates[1][take][::-1]).astype(np.uint8)
+            confirm[at + shift:at + shift + n] = _distance(upper, plates[1][take][::-1]).astype(np.uint8)
         filled = row0 + n
         if progress is not None and index % 30 == 0:
             progress(min(index / expected, 1.0))
 
     if filled == 0:
         raise RuntimeError("No frames were decoded from the video.")
-    rgb = rgb[:filled]
-    activity = activity[:filled]
-    if confirm is not None:
-        confirm = confirm[:filled]
 
     # ------------------------------------------------------------------
     # Lead-in. Notes that had already passed the scan line when the video (or
@@ -224,7 +225,6 @@ def build_roll(
     # the keyboard clearly in view, and nothing before it is music.
     # ------------------------------------------------------------------
     lead = (layout.y_top - scan) / speed                  # scan line -> keyboard, seconds
-    lead_rows = 0
     px_per_frame = speed / fps
     dark_rows = int(round(dark * rows_per_frame))
     later = int(np.clip(np.ceil(10.0 / px_per_frame), 2, fps))     # frames until content moved ~10 px
@@ -232,8 +232,11 @@ def build_roll(
                          survey.seek_run_up, info.straighten)
     opening = [frame if light(dark + i) >= 1.0 else np.clip(frame / light(dark + i), 0, 255).astype(np.uint8)
                for i, frame in enumerate(opening)]
-    y_scan = int(np.ceil(scan))
-    y_keys = layout.y_top
+    used = slice(0 if opening else lead_rows, lead_rows + filled)
+    lead_rows -= used.start
+    rgb, activity = rgb[used], activity[used]
+    if confirm is not None:
+        confirm = confirm[used]
 
     # The plate near the keys carries a ghost of the impact sparkles (they are
     # there more often than not). A frame without sparkles is then *darker*
@@ -255,10 +258,7 @@ def build_roll(
         if n > 0:
             target[row:row + n] = block[:n]
 
-    if len(opening) and y_keys - y_scan >= 2:
-        lead_rows = max(1, int(round((y_keys - y_scan) * squash)))
-        rgb = np.concatenate([np.zeros((lead_rows, cols, 3), np.uint8), rgb], axis=0)
-        activity = np.concatenate([np.zeros((lead_rows, cols), np.uint8), activity], axis=0)
+    if lead_rows:
         pre_rgb, pre_act = lane_activity(opening[0], y_scan, y_keys, lead_rows)
         # Rows nearest the keys were played first.
         activity[:dark_rows] = 0                          # played before anything could be seen
@@ -268,7 +268,6 @@ def build_roll(
         if confirm is not None:
             # The same content, seen again a few frames later after it has
             # moved down. Whatever is closest to the keys has gone by then.
-            confirm = np.concatenate([np.zeros((lead_rows, cols), np.uint8), confirm], axis=0)
             confirm[:dark_rows] = 0
             moved = int(round((len(opening) - 1) * px_per_frame))
             if len(opening) > 1 and y_keys - (y_scan + moved) >= 2:
@@ -386,6 +385,7 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
     except FileNotFoundError as e:
         raise VideoError("FFmpeg is not installed.") from e
 
+    watch = Watch(proc, 120)
     buffer = bytearray(frame_bytes)
     view = memoryview(buffer)
     frame = np.frombuffer(buffer, dtype=np.uint8).reshape(total_h, out_w, 3)
@@ -403,7 +403,9 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
                 break
             count += 1
             yield frame
+            watch.fed()
     finally:
+        watch.end()
         proc.stdout.close()
         if proc.poll() is None:
             proc.kill()
@@ -411,6 +413,8 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
             err = proc.stderr.read().decode("utf-8", "replace")
             proc.stderr.close()
         proc.wait()
+    if watch.lost:
+        raise VideoError("Reading the video got stuck. Please try again.")
     if count == 0:
         detail = err.strip().splitlines()[-1] if err.strip() else "no frames decoded"
         raise VideoError(f"The video could not be decoded ({detail}).")

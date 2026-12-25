@@ -36,7 +36,7 @@ from .fingering import finger_notes, write_fingers
 from .hands import Track, assign_hands
 from .harmony import Key, detect_key, key_from_fifths, key_regions
 from .keyboard import Alignment, KeyboardNotFound, alignment_of
-from .listen import find_octave, follow_notes, load_audio
+from .listen import find_octave, follow_notes, load_audio, sound_lag
 from .midi import notes_to_midi
 from .musicxml import score_to_musicxml
 from .notes import Note, detect_notes
@@ -230,8 +230,9 @@ def decode_video(
         progress("notes", 0.5, "Listening to the piano")
         samples = load_audio(info, read_from, read_for)
         if samples is not None:
+            lag = sound_lag(samples, notes, read_from)
             if survey.layout.octave_source == "guessed":
-                hearing = _hear_octave(samples, survey, notes, read_from)
+                hearing = _hear_octave(samples, survey, notes, read_from - lag)
                 if hearing is None and info.duration - duration > 5:
                     # Too little to go by in this part. It is the same keyboard
                     # in the rest of the video, so listen around it as well.
@@ -243,7 +244,7 @@ def decode_video(
                     for n in notes + maybe:
                         n.midi += hearing.shift
                     survey = replace(survey, layout=survey.layout.moved_by_octaves(hearing.shift // 12, "heard"))
-            stats["sound"] = follow_notes(samples, notes, read_from)
+            stats["sound"] = {**follow_notes(samples, notes, read_from - lag), "lag": round(lag, 3)}
     stats["seconds"] = round(time.time() - t0, 2)
     progress("notes", 1.0, f"{len(notes)} notes")
 
@@ -298,7 +299,9 @@ def _hear_octave_around(info: VideoInfo, survey: Survey, start: float, end: floa
     except (VideoError, RuntimeError):
         return None
     samples = load_audio(info, first, last - first)
-    return _hear_octave(samples, survey, notes, first) if samples is not None and notes else None
+    if samples is None or not notes:
+        return None
+    return _hear_octave(samples, survey, notes, first - sound_lag(samples, notes, first))
 
 
 # ---------------------------------------------------------------------------

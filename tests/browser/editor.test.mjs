@@ -18,7 +18,7 @@ function doubtful() {
   window.fetch = async (address, options = {}) => {
     if (!/\/api\/jobs\/[\w-]+$/.test(String(address))) return fetch(address, options);
     if (options.method === "PATCH") {
-      if (window.refusal) return new Response(JSON.stringify({ error: window.refusal }), { status: 400 });
+      if (window.refusal) return new Response(JSON.stringify({ error_type: "validation", error: window.refusal }), { status: 400 });
       const body = JSON.parse(options.body);
       if (body.edits) {
         ({ dismissed, kept } = body.edits);

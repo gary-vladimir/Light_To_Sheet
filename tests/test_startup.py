@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -115,7 +116,7 @@ def test_the_page_needs_little(fresh, env):
     packages = {name.split(".")[0] for name in modules} - set(sys.stdlib_module_names)
     assert packages <= {"app", "src", "flask", "werkzeug", "jinja2", "markupsafe", "itsdangerous", "blinker", "click"}
     assert {name for name in modules if name.startswith("src.")} == {
-        "src.errors", "src.later", "src.page", "src.storage", "src.work"}
+        "src.errors", "src.later", "src.page", "src.patience", "src.storage", "src.turns", "src.work"}
 
 
 @pytest.mark.parametrize("path, begins", [
@@ -194,7 +195,7 @@ def test_a_part_that_is_broken_is_reported_and_holds_nothing_up(monkeypatch, cap
 
 
 def test_a_library_that_does_not_answer_keeps_nobody_from_the_page(monkeypatch):
-    """The server has eight threads. Two may wait for the library, the others are for everybody else."""
+    """Every open request keeps a thread. Two may wait for the library, the others are for everybody else."""
     import app as web
 
     waiting, answers = threading.Semaphore(0), threading.Event()
@@ -225,7 +226,7 @@ def test_a_library_that_does_not_answer_keeps_nobody_from_the_page(monkeypatch):
 
 
 def test_nobody_waits_five_minutes_for_a_silent_library(fresh):
-    """That is what Google's libraries would do, with one of the eight threads each time."""
+    """That is what Google's libraries would do, and keep a thread each time."""
     took = fresh("""
         import json, os, socket, time
         silent = socket.socket()                    # takes connections and never says a word
@@ -351,6 +352,8 @@ def test_only_who_is_not_signed_in_is_told_to_sign_in(fresh, tmp_path):
         answers["cannot be loaded"] = songs(key)
         importlib.import_module = load
         answers["signed in"] = songs(key)
+        answers["just now, by a clock ahead of ours"] = songs(key, age=-5)
+        answers["from the future"] = songs(key, age=-120)
         answers["expired"] = songs(key, age=7200)
         answers["forged"] = songs(forged)
         keys = internet.pop("keys")
@@ -361,6 +364,7 @@ def test_only_who_is_not_signed_in_is_told_to_sign_in(fresh, tmp_path):
     """))
     assert answers == {
         "cannot be loaded": [503, "unavailable"], "signed in": [200, None],
+        "just now, by a clock ahead of ours": [200, None], "from the future": [401, "auth"],
         "expired": [401, "auth"], "forged": [401, "auth"],
         "cannot be reached": [503, "unavailable"], "signed in as before": [200, None]}
 
@@ -446,6 +450,10 @@ def test_the_container_starts_and_stops(tmp_path):
             except OSError:
                 time.sleep(0.1)
         assert ready == {"ready": True}, (tmp_path / "log").read_text()
+        with socket.create_connection(("127.0.0.1", port), timeout=20) as line:
+            # It is refused, so nobody waits for the rest: the server ends the connection.
+            line.sendall(f"PUT /api/uploads/{uuid.uuid4()}?offset=0 HTTP/1.1\r\nHost: x\r\nContent-Length: 9999\r\n\r\nsome".encode())
+            assert b"upload_gone" in b"".join(iter(lambda: line.recv(4096), b""))
         server.send_signal(signal.SIGTERM)                      # as Cloud Run does
         assert server.wait(30) == 0
     finally:

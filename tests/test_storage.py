@@ -3,7 +3,7 @@
 The cloud backend runs against small in-memory stand-ins for Firestore and
 Cloud Storage. They copy the two behaviours that are easy to trip over: a dot
 in an ``update()`` key is a path separator, and reading a blob that does not
-exist raises. And they insist on being told how long to try whatever is read.
+exist raises. And they insist on being told how long to go on trying.
 """
 
 from __future__ import annotations
@@ -12,10 +12,13 @@ import copy
 import threading
 import time
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from google.api_core.exceptions import NotFound, ServiceUnavailable
 
 from src import storage
+from src.errors import LibraryUnavailable
 
 
 class _Snapshot:
@@ -39,10 +42,10 @@ class _Document:
     def get(self, *, timeout, retry):
         return _Snapshot(self.id, self._table.get(self.id))
 
-    def set(self, data: dict):
+    def set(self, data: dict, *, timeout, retry):
         self._table[self.id] = copy.deepcopy(data)
 
-    def update(self, fields: dict):
+    def update(self, fields: dict, *, timeout, retry):
         if self.id not in self._table:
             raise KeyError("No document to update")
         for path, value in fields.items():
@@ -52,7 +55,7 @@ class _Document:
                 node = node.setdefault(part, {})
             node[leaf] = copy.deepcopy(value)
 
-    def delete(self):
+    def delete(self, *, timeout, retry):
         self._table.pop(self.id, None)
 
 
@@ -92,16 +95,20 @@ class _Blob:
     def __init__(self, objects: dict, path: str):
         self._objects, self._path = objects, path
 
-    def upload_from_string(self, data, content_type=None):
+    def upload_from_string(self, data, content_type=None, *, timeout, retry):
         self._objects[self._path] = (bytes(data), content_type)
 
     def download_as_bytes(self, *, timeout, retry):
-        return self._objects[self._path][0]            # KeyError stands in for NotFound
+        if self._path not in self._objects:
+            raise NotFound(self._path)
+        return self._objects[self._path][0]
 
     def exists(self, *, timeout, retry):
         return self._path in self._objects
 
-    def delete(self):
+    def delete(self, *, timeout, retry):
+        if self._path not in self._objects:
+            raise NotFound(self._path)
         del self._objects[self._path]
 
 
@@ -111,6 +118,13 @@ class FakeBucket:
 
     def blob(self, path: str) -> _Blob:
         return _Blob(self.objects, path)
+
+
+class OutOfReach:
+    """Stands in for either of the two while Google has trouble."""
+
+    def __getattr__(self, name):
+        raise ServiceUnavailable("Try again later")
 
 
 @pytest.fixture(params=["local", "cloud"])
@@ -180,6 +194,102 @@ def test_unknown_file_names_are_never_stored(store):
     assert store.read("ana", job_id, "evil.sh") is None
 
 
+# ---------------------------------------------------------------------------
+# When Google has trouble
+# ---------------------------------------------------------------------------
+
+ASKS = {
+    "save": lambda store: store.save("ana", "2", {"title": "Another"}, FILES),
+    "list": lambda store: store.list("ana"),
+    "get": lambda store: store.get("ana", "1"),
+    "read": lambda store: store.read("ana", "1", "song.mid"),
+    "write": lambda store: store.write("ana", "1", {"song.mid": b"MThd2"}),
+    "update": lambda store: store.update("ana", "1", {"title": "x"}),
+    "delete": lambda store: store.delete("ana", "1"),
+    "connect": lambda store: store.connect(),
+}
+
+
+@pytest.mark.parametrize("part, asks", [
+    ("_db", ["save", "list", "get", "write", "update", "delete", "connect"]),
+    ("_bucket", ["save", "read", "write", "delete", "connect"])], ids=["Firestore", "the bucket"])
+def test_trouble_is_said_and_never_taken_for_an_empty_library(monkeypatch, part, asks):
+    store = storage.CloudStore(FakeFirestore(), FakeBucket())
+    store.save("ana", "1", {"title": "Nocturne"}, FILES)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, part, OutOfReach())
+        for name in asks:
+            with pytest.raises(LibraryUnavailable, match="try again in a minute"):
+                ASKS[name](store)
+    # Even one that was to be deleted is still in the list, so that it can be tried again.
+    assert [job["title"] for job in store.list("ana")] == ["Nocturne"]
+    assert store.delete("ana", "1") is True
+    assert store.list("ana") == []
+
+
+def test_what_was_only_half_saved_can_be_taken_out(monkeypatch):
+    store = storage.CloudStore(FakeFirestore(), FakeBucket())
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_db", OutOfReach())
+        with pytest.raises(LibraryUnavailable):
+            store.save("ana", "1", {"title": "Nocturne"}, FILES)
+    assert store.list("ana") == [] and store._bucket.objects
+    assert store.delete("ana", "1") is False
+    assert store._bucket.objects == {}
+
+
+@pytest.fixture()
+def bucket(monkeypatch):
+    """Google's own client with a bucket on this computer: ``trouble`` is what it says before it does as it is told."""
+    from google.auth.credentials import AnonymousCredentials
+    from google.cloud import storage as files
+
+    class Bucket(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        trouble, asked = [], []
+
+        def do_GET(self):
+            self.asked.append(self.path)
+            trouble = self.trouble.pop(0) if self.trouble else None
+            if trouble == "silence":
+                time.sleep(1.5)
+            if trouble in ("silence", "broken"):
+                self.close_connection = True
+                return
+            there = "song.mid" in self.path
+            self.send_response(trouble or (200 if there else 404))
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"MThd")
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Bucket) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        client = files.Client(project="demo", credentials=AnonymousCredentials(),
+                              client_options={"api_endpoint": f"http://127.0.0.1:{server.server_port}"})
+        Bucket.songs = client.bucket("songs")
+        yield Bucket
+        server.shutdown()
+
+
+@pytest.mark.parametrize("trouble", [429, 500, 502, 503, 504, "broken", "silence"])
+def test_one_bad_answer_does_not_make_a_song_look_old(bucket, monkeypatch, trouble):
+    """The bucket's client has errors of its own, so this takes the real one: they have to be known to be tried again."""
+    monkeypatch.setattr(storage, "PATIENCE_SECONDS", 1)
+    store = storage.CloudStore(FakeFirestore(), bucket.songs)
+    bucket.trouble[:] = [trouble]
+    if trouble != "silence":                            # after that, the time is up
+        assert store.read("ana", "1", "song.mid") == b"MThd"
+        assert len(bucket.asked) == 2
+    bucket.trouble[:] = [trouble] * 100
+    with pytest.raises(LibraryUnavailable):
+        store.read("ana", "1", "song.mid")
+    bucket.trouble.clear()
+    assert store.read("ana", "1", "transcription.json") is None         # the bucket says so, and only then
+
+
 def test_file_names_are_made_safe():
     assert storage.sanitize_filename('  a/b\\c:d*e?"f<g>h|i  ') == "abcdefghi"
     assert storage.sanitize_filename("") != ""
@@ -215,7 +325,6 @@ def google(monkeypatch):
     monkeypatch.setattr(storage, "firestore", google)
     monkeypatch.setattr(storage, "buckets", google)
     monkeypatch.setattr(storage, "_store", None)
-    monkeypatch.setattr(storage, "_try_again_at", 0.0)
     return google
 
 
@@ -231,16 +340,51 @@ def test_requests_that_come_together_open_the_library_once(google):
     assert stores[0].persistent
 
 
-def test_a_failure_to_open_the_library_is_not_for_good(google, monkeypatch, caplog):
+def test_the_disk_of_an_instance_is_no_substitute_for_the_cloud(google, caplog):
+    """The library would look empty, and what is put there is gone with the instance."""
     google.reachable = False
-    with pytest.raises(ConnectionError):
-        storage.connect()                               # the warm-up says so …
-    assert "can't be reached" in caplog.text
-    assert not storage.get_store().persistent           # … and people make do with the disk
+    with pytest.raises(LibraryUnavailable):
+        storage.connect()                               # the warm-up hears it …
+    with pytest.raises(LibraryUnavailable, match="can't be reached at the moment"):
+        storage.get_store()                             # … and so do people
+    assert "Google can't be reached" in caplog.text     # and the log says why
     google.reachable = True
-    assert not storage.get_store().persistent           # doesn't ask again with every request
-    assert google.asked == 1
-    monkeypatch.setattr(storage, "_try_again_at", time.monotonic())
+    assert storage.get_store().persistent               # it is tried again right away
     storage.connect()
-    assert storage.get_store().persistent
     assert storage.get_store().list("nobody") == []     # connecting leaves nothing behind
+
+
+def test_who_waits_for_a_failure_does_not_try_once_more(google, monkeypatch):
+    """Each try may take a while. If everybody in the line had to see for themselves, the last one would wait very long."""
+    together = threading.Semaphore(0)
+
+    class Line:
+        lock = threading.Lock()
+
+        def __enter__(self):
+            together.release()
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+    def client():
+        google.asked += 1
+        for _ in range(4):
+            assert together.acquire(timeout=60)
+        raise ConnectionError("Google can't be reached")
+
+    def ask():
+        with pytest.raises(LibraryUnavailable):
+            storage.get_store()
+        told.append(True)
+
+    told = []
+    monkeypatch.setattr(storage, "_opening", Line())
+    monkeypatch.setattr(google, "client", client)
+    requests = [threading.Thread(target=ask) for _ in range(4)]
+    for request in requests:
+        request.start()
+    for request in requests:
+        request.join()
+    assert (len(told), google.asked) == (4, 1)

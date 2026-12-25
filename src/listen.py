@@ -20,6 +20,9 @@ performance.
 
 The notes themselves are never taken from the sound: the picture shows them
 exactly.
+
+In many videos the sound comes a little after the picture, up to a fifth of a
+second. So the first thing is to find out how much (``sound_lag``).
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .notes import Note
-from .video import VideoInfo
+from .video import VideoInfo, run
 
 RATE = 11025                    # samples per second; plenty for fundamentals
 MAX_NOTES = 220                 # notes listened to, spread over the piece
@@ -54,7 +57,7 @@ def load_audio(info: VideoInfo, start: float, duration: float) -> np.ndarray | N
     cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{max(start, 0.0):.3f}", "-i", info.path,
            "-t", f"{duration:.3f}", "-vn", "-sn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"]
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=120)
+        out = run(cmd, 120)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
     samples = np.frombuffer(out.stdout[: len(out.stdout) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
@@ -90,7 +93,7 @@ def _solitary(notes: list[Note]) -> list[Note]:
 def find_octave(samples: np.ndarray, notes: list[Note], start: float) -> Hearing | None:
     """Which octave do these notes sound in? None when it cannot be told.
 
-    ``start`` is the video time of the first sample.
+    ``start`` is what the picture shows, in video time, when the first sample is heard.
     """
     chosen = [n for n in _solitary(notes) if n.start - start > 0.3]
     if len(chosen) > MAX_NOTES:
@@ -148,7 +151,7 @@ def find_octave(samples: np.ndarray, notes: list[Note], start: float) -> Hearing
 _FRAME = 2048                   # 186 ms: enough to tell semitones apart from the tenor up
 _HOP = 512                      # 46 ms
 _MAX_RING = 2.5                 # seconds a note is followed after its key is let go
-_DAMPED_DB = 13.0               # a string this much quieter has been damped
+_DAMPED_DB = 20.0               # a string this much quieter has been damped; fading by itself takes it longer
 
 
 def _loudness_of_keys(samples: np.ndarray) -> np.ndarray:
@@ -177,11 +180,45 @@ def _loudness_of_keys(samples: np.ndarray) -> np.ndarray:
     return out
 
 
+_LAGS = range(-5, 10)           # how late the sound may be, in steps of 46 ms
+
+
+def sound_lag(samples: np.ndarray, notes: list[Note], start: float) -> float:
+    """How many seconds the sound comes after the picture (0 when that can't be told).
+
+    ``start`` is the video time of the first sample. Whenever a note starts, its
+    pitch gets louder. We move the sound to where that is true of most notes, in
+    whatever octave, because that may not be known yet.
+    """
+    loud = _loudness_of_keys(samples)
+    # Only the last few decibels say when: a frame hears a loud note long before its middle.
+    np.maximum(loud, loud.max(axis=0) - 15, out=loud)
+    rise = np.zeros_like(loud)
+    rise[1:-1] = np.maximum(loud[2:] - loud[:-2], 0)
+    octaves = range(_LOWEST_AUDIBLE, 97, 12)
+    of_class = np.stack([rise[:, [low + (c - low) % 12 for low in octaves]].max(axis=1) for c in range(12)], axis=1)
+    pitch = np.array([n.midi % 12 for n in notes])
+    at = (np.array([n.start for n in notes]) - start) * RATE / _HOP
+    inside = (at + _LAGS[0] >= 0) & (at + _LAGS[-1] + 1 < len(loud))
+    if inside.sum() < 12:
+        return 0.0
+    pitch, at = pitch[inside], at[inside]
+    row, part = at.astype(int), at % 1
+    rises = np.array([np.mean((1 - part) * of_class[row + lag, pitch] + part * of_class[row + lag + 1, pitch])
+                      for lag in _LAGS])
+    best = int(rises.argmax())
+    if rises[best] < 3 * np.median(rises) or not 0 < best < len(_LAGS) - 1:
+        return 0.0                                      # not the sound of these notes
+    before, there, after = rises[best - 1:best + 2]
+    between = 0.5 * (before - after) / (before - 2 * there + after)
+    return float((_LAGS[best] + between) * _HOP / RATE)
+
+
 def follow_notes(samples: np.ndarray, notes: list[Note], start: float) -> dict:
     """Set every note's ``ring`` and ``velocity`` from the sound.
 
-    ``start`` is the video time of the first sample. Returns a few figures
-    for the record.
+    ``start`` is what the picture shows, in video time, when the first sample is
+    heard. Returns a few figures for the record.
     """
     loud = _loudness_of_keys(samples)
     n_frames = len(loud)

@@ -5,13 +5,16 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 os.environ["DEBUG"] = "1"           # no sign-in, local library
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 @pytest.fixture()
@@ -337,12 +340,107 @@ def test_songs_from_an_earlier_release_are_brought_up_to_date(client):
 
 
 # ---------------------------------------------------------------------------
+# When the library can't be reached
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def cloud(client, monkeypatch):
+    """The library in the cloud. ``cloud("_db", "_bucket")`` takes these parts of it out of reach, ``cloud()`` brings them back."""
+    from src import storage
+    from tests.test_storage import FakeBucket, FakeFirestore, OutOfReach
+
+    store = storage.CloudStore(FakeFirestore(), FakeBucket())
+    monkeypatch.setattr(storage, "_store", store)
+    real = {part: getattr(store, part) for part in ("_db", "_bucket")}
+
+    def out_of_reach(*parts):
+        for part in real:
+            setattr(store, part, OutOfReach() if part in parts else real[part])
+
+    out_of_reach.files = real["_bucket"].objects
+    return out_of_reach
+
+
+@pytest.mark.parametrize("parts", [("_bucket",), ("_db", "_bucket"), ()], ids=["no bucket", "nothing at all", "can't be opened"])
+def test_a_library_out_of_reach_is_not_an_empty_one(client, cloud, monkeypatch, parts):
+    """If a song looked old or gone, the page would throw away the corrections that it hasn't saved yet."""
+    from src import storage
+    from src.errors import LibraryUnavailable
+
+    job_id = _saved_song()
+    song = f"/api/jobs/{job_id}"
+    before = client.get(song).get_json()
+    asks = [
+        lambda: client.get(song),
+        lambda: client.get(f"{song}/files/sheet.musicxml"),
+        lambda: client.patch(song, json={"edits": {"deleted": [1]}}),
+        lambda: client.patch(song, json={"title": "Another"}),
+        lambda: client.delete(song),
+    ]
+    if parts != ("_bucket",):                           # those ask for no files
+        asks += [lambda: client.get("/api/jobs"), lambda: client.post("/api/process", json={"work_id": job_id, "after": 3})]
+
+    def cannot_be_opened():
+        raise LibraryUnavailable()
+
+    with monkeypatch.context() as patch:
+        cloud(*parts)
+        if not parts:
+            patch.setattr(storage, "get_store", cannot_be_opened)
+        for ask in asks:
+            answer = ask()
+            assert (answer.status_code, answer.get_json()) == (503, {
+                "error_type": "unavailable",
+                "error": "Your library can't be reached at the moment. Please try again in a minute."})
+    cloud()
+    assert client.get(song).get_json() == before
+    assert client.patch(song, json={"edits": {"deleted": [1]}}).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["transcription.json", "sheet.musicxml", "song.mid"])
+def test_a_song_that_is_only_half_written_is_put_right_the_next_time(client, cloud, monkeypatch, name):
+    from google.api_core.exceptions import ServiceUnavailable
+    from src.pipeline import FORMAT_VERSION
+    from tests.test_storage import _Blob
+
+    job_id = _saved_song(version=2)                     # opening it brings it up to date
+    path = f"users/local-dev/jobs/{job_id}/"
+    cloud.files[path + "song.mid"] = b"stale", "audio/midi"
+    upload = _Blob.upload_from_string
+
+    def stumble(blob, *args, **kwargs):
+        if blob._path == path + name:
+            raise ServiceUnavailable("Try again later")
+        upload(blob, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Blob, "upload_from_string", stumble)
+        assert client.get(f"/api/jobs/{job_id}").status_code == 503
+    assert client.get(f"/api/jobs/{job_id}").get_json()["transcription"]["version"] == FORMAT_VERSION
+    assert b"<score-partwise" in client.get(f"/api/jobs/{job_id}/files/sheet.musicxml").data
+    assert client.get(f"/api/jobs/{job_id}/files/song.mid").data.startswith(b"MThd")
+
+
+def test_a_song_without_a_score_does_not_blame_what_was_asked_for(client):
+    """The page takes back what makes no sense, so that is only said when it is so."""
+    from src import storage
+
+    job_id = "12345678-1234-4123-8123-123456789abc"
+    storage.get_store().save("local-dev", job_id, {"title": "From the first version"}, {"piano.csv": b"1,2"})
+    for what in ({"edits": {}}, {"settings": {}}):
+        answer = client.patch(f"/api/jobs/{job_id}", json=what)
+        assert (answer.status_code, answer.get_json()["error_type"]) == (409, "no_score")
+        assert "Run the video again" in answer.get_json()["error"]
+    assert client.patch(f"/api/jobs/{job_id}", json={"title": "Renamed"}).get_json()["title"] == "Renamed"
+
+
+# ---------------------------------------------------------------------------
 # When the connection breaks in the middle of a transcription
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
 def reading(client, monkeypatch):
-    """A video that is being read until ``finish`` is set; ``steps`` is how often it got on."""
+    """A video that is being read until ``finish`` is set; ``steps`` is how often it got on, ``told`` what it was asked."""
     import app as web
 
     data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
@@ -351,7 +449,8 @@ def reading(client, monkeypatch):
     song = SimpleNamespace(web=web, upload=upload, finish=threading.Event(), steps=0, runs=0,
                            ask={"upload_id": upload, "work_id": "12345678-1234-4123-8123-123456789abc"})
 
-    def transcribe(path, progress=None, **_):
+    def transcribe(path, progress=None, **told):
+        song.told = told
         song.runs += 1
         finish = song.finish
         while not finish.wait(0.01):
@@ -412,7 +511,7 @@ def test_a_song_that_was_finished_long_ago_is_found(client, reading):
 def test_a_server_that_was_started_anew_begins_again(client, reading):
     _some_events(client.post("/api/process", json=reading.ask, buffered=False), 5)
     lost, reading.web.works = reading.web.works, reading.web.Works()
-    lost.stop(reading.upload)                                    # the first run never comes to an end
+    lost.stop(reading.upload, "local-dev")                       # the first run never comes to an end
     _until(lambda: lost.find(reading.ask["work_id"], "local-dev").ended)
     reading.finish.set()
     again = _events(client.post("/api/process", json={**reading.ask, "after": 5}))
@@ -431,37 +530,268 @@ def test_work_stops_when_its_video_is_deleted(client, reading):
     _until(lambda: os.listdir(reading.web.WORK_DIR) == [])
 
 
+def test_a_video_waits_for_its_turn_and_people_hear_for_how_many(client, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "_decoding", reading.web.Turns(1))
+    reading.finish.set()
+    with reading.web._decoding.turn(lambda: None):
+        heard = _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
+        assert heard[1] == {"event": "waiting", "ahead": 1} and reading.runs == 0
+    rest = _events(client.post("/api/process", json={**reading.ask, "after": 2}))
+    assert rest[0] == {"event": "waiting", "ahead": 0} and rest[-1]["event"] == "done"
+
+
 def test_a_video_that_waits_for_its_turn_can_be_called_off(client, reading, monkeypatch):
-    monkeypatch.setattr(reading.web, "_decoding", threading.BoundedSemaphore(1))
-    with reading.web._decoding:
-        _some_events(client.post("/api/process", json=reading.ask, buffered=False), 1)
+    monkeypatch.setattr(reading.web, "_decoding", reading.web.Turns(1))
+    with reading.web._decoding.turn(lambda: None):
+        _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
         client.delete(f"/api/uploads/{reading.upload}")
-        last = _events(client.post("/api/process", json={**reading.ask, "after": 1}))[-1]
+        last = _events(client.post("/api/process", json={**reading.ask, "after": 2}))[-1]
     assert last["error_type"] == "stopped" and reading.runs == 0
 
 
-def test_the_look_at_a_video_goes_on_too(client, monkeypatch):
-    """A link: the server fetches the video itself, which takes a while."""
+def test_a_song_called_off_while_it_is_being_saved_is_not_kept(client, reading, monkeypatch):
+    from src import storage
+
+    store = storage.get_store()
+    save = store.save
+
+    def and_cancel(*song):
+        job = save(*song)
+        assert client.delete(f"/api/uploads/{reading.upload}").get_json() == {"ok": True}
+        return job
+
+    monkeypatch.setattr(store, "save", and_cancel)
+    reading.finish.set()
+    last = _events(client.post("/api/process", json=reading.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "stopped")
+    assert client.get("/api/jobs").get_json()["jobs"] == []
+
+
+def test_whoever_calls_a_song_off_too_late_is_told(client, reading):
+    """It was finished while they pressed the button."""
+    reading.finish.set()
+    song = _events(client.post("/api/process", json=reading.ask))[-1]["job"]["job_id"]
+    assert client.delete(f"/api/uploads/{reading.upload}").get_json() == {"ok": False, "job_id": song}
+    assert [job["job_id"] for job in client.get("/api/jobs").get_json()["jobs"]] == [song]
+
+
+def test_a_page_that_had_to_make_room_asks_without_driving_out_others(client, reading):
+    crowded, ask = {"event": "ping", "crowded": True}, {**reading.ask, "after": 0}
+    streams = [client.post("/api/process", json=ask, buffered=False) for _ in range(5)]
+    for stream in streams:
+        next(iter(stream.response))
+    assert _some_events(streams[0], 2000)[-1] == crowded
+    again = _some_events(client.post("/api/process", json={**ask, "crowded": True}, buffered=False), 2000)
+    assert again[0]["event"] == "started" and again[-1] == crowded
+    reading.finish.set()
+    assert [_events(stream)[-1]["event"] for stream in streams[2:]] == ["done"] * 3, "the others hear it to the end"
+
+
+def test_the_same_request_twice_at_once_is_done_once(client, reading, monkeypatch):
+    """The connection breaks right at the start, and the page asks again while the first request is being prepared."""
+    monkeypatch.setattr(reading.web.works, "find", lambda *_: None)             # neither knows of the other
+    streams = [client.post("/api/process", json=reading.ask, buffered=False) for _ in range(2)]
+    reading.finish.set()
+    first, second = map(_events, streams)
+    assert first == second and first[-1]["event"] == "done" and reading.runs == 1
+    _until(lambda: os.listdir(reading.web.WORK_DIR) == [])
+
+
+def test_a_link_sent_twice_at_once_is_fetched_once(client, monkeypatch):
     import app as web
 
-    go, fetched = threading.Event(), []
+    go, folders = threading.Event(), []
 
-    def download(url, folder):
+    def download(url, folder, *_):
+        folders.append(folder)
         go.wait(10)
-        fetched.append(url)
         path = os.path.join(folder, "download.mp4")
         with open(path, "wb") as f:
             f.write(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
         return path, "A song", "abcdefghijk"
 
+    monkeypatch.setattr(web, "works", web.Works())
+    monkeypatch.setattr(web.works, "find", lambda *_: None)
     monkeypatch.setattr(web.downloader, "download_youtube_video", download)
     monkeypatch.setattr(web.inspection, "inspect_video", lambda path: ({"found": None}, None))
     ask = {"youtube_url": "https://youtu.be/abcdefghijk", "work_id": "12345678-1234-4123-8123-123456789abc"}
-    first = _some_events(client.post("/api/inspect", json=ask, buffered=False), 2)
+    streams = [client.post("/api/inspect", json=ask, buffered=False) for _ in range(2)]
     go.set()
-    last = _events(client.post("/api/inspect", json={**ask, "after": len(first)}))[-1]
+    first, second = map(_events, streams)
+    assert first == second and first[-1]["event"] == "done"
+    video = first[-1]["inspection"]["upload_id"]
+    assert folders == [os.path.join(web.WORK_DIR, video)] and os.listdir(web.WORK_DIR) == [video]
+
+
+TROUBLE = "Your library can't be reached just now. Trying again."
+
+
+def test_a_finished_song_waits_until_the_library_is_back(client, cloud, reading, monkeypatch):
+    from src import storage
+
+    store, tries = storage.get_store(), []
+    save = store.save
+
+    def unsteady(*args):
+        tries.append(args)
+        cloud(*[(), ("_bucket",), ("_db",), ("_db", "_bucket"), ()][len(tries)])
+        return save(*args)
+
+    monkeypatch.setattr(store, "save", unsteady)
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (0,) * 5)
+    reading.finish.set()
+    events = _events(client.post("/api/process", json=reading.ask))
+    assert [e["message"] for e in events if e.get("stage") == "save"] == ["", TROUBLE, TROUBLE, TROUBLE]
+    assert events[-1]["event"] == "done" and reading.runs == 1
+    assert events[-1]["job"] == client.get(f"/api/jobs/{reading.ask['work_id']}").get_json()
+
+
+def test_a_song_that_cannot_be_saved_is_given_up_with_a_word(client, cloud, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (0, 0))
+    cloud("_db")
+    reading.finish.set()
+    last = _events(client.post("/api/process", json=reading.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "unavailable")
+    assert last["error"].startswith("The song is finished, but it couldn't be saved")
+    cloud()
+    assert client.get("/api/jobs").get_json()["jobs"] == [] and cloud.files == {}, "nothing half-saved stays behind"
+    # The video is still there, so it only takes another press of the button.
+    again = _events(client.post("/api/process", json={"upload_id": reading.upload}))
+    assert again[-1]["event"] == "done"
+
+
+def test_a_song_that_waits_to_be_saved_can_be_called_off(client, cloud, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (3600,))
+    cloud("_db")
+    reading.finish.set()
+    heard = 0
+    for part in client.post("/api/process", json=reading.ask, buffered=False).response:
+        heard += len(part.splitlines())
+        if TROUBLE in part.decode():
+            break
+    client.delete(f"/api/uploads/{reading.upload}")
+    last = _events(client.post("/api/process", json={**reading.ask, "after": heard}))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "stopped")
+    cloud()
+    assert client.get("/api/jobs").get_json()["jobs"] == [] and cloud.files == {}
+
+
+MEGABYTE = 1024 * 1024
+VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+@pytest.fixture()
+def link(client, monkeypatch):
+    """A link to a video that has as many bytes as ``size`` says, and is fetched as soon as it may ``go``."""
+    import app as web
+
+    link = SimpleNamespace(web=web, go=threading.Event(), fetched=[], size=len(VIDEO),
+                           ask={"youtube_url": "https://youtu.be/abcdefghijk", "work_id": "12345678-1234-4123-8123-123456789abc"})
+
+    def download(url, folder, arriving):
+        link.go.wait(10)
+        arriving(0, link.size)
+        link.fetched.append(url)
+        path = os.path.join(folder, "download.mp4")
+        with open(path, "wb") as f:
+            f.write(VIDEO)
+        arriving(len(VIDEO), link.size)
+        return path, "A song", "abcdefghijk"
+
+    monkeypatch.setattr(web.downloader, "download_youtube_video", download)
+    monkeypatch.setattr(web.inspection, "inspect_video", lambda path: ({"found": None}, None))
+    monkeypatch.setattr(web, "works", web.Works())
+    return link
+
+
+def test_the_look_at_a_video_goes_on_too(client, link):
+    """A link: the server fetches the video itself, which takes a while."""
+    first = _some_events(client.post("/api/inspect", json=link.ask, buffered=False), 2)
+    link.go.set()
+    last = _events(client.post("/api/inspect", json={**link.ask, "after": len(first)}))[-1]
     assert last["inspection"]["upload_id"] == first[0]["upload_id"] and last["inspection"]["title"] == "A song"
-    assert len(fetched) == 1
+    assert len(link.fetched) == 1
+
+
+def test_a_link_can_be_transcribed_right_away(client, link, reading):
+    link.go.set()
+    reading.finish.set()
+    events = _events(client.post("/api/process", json=link.ask))
+    assert events[-1]["event"] == "done"
+    assert (reading.told["title"], reading.told["source"]) == (
+        "A song", {"source_type": "youtube", "source_url": "https://youtu.be/abcdefghijk", "video_id": "abcdefghijk"})
+    _until(lambda: os.listdir(link.web.WORK_DIR) == [reading.upload])          # what was fetched is gone
+
+
+def test_a_file_can_come_along_with_the_request(client, reading):
+    reading.finish.set()
+    events = _events(client.post("/api/process", data={"video_file": (io.BytesIO(VIDEO), "Für Elise.mp4")}))
+    assert events[-1]["event"] == "done"
+    assert (reading.told["title"], reading.told["source"]) == (
+        "Für Elise", {"source_type": "upload", "source_filename": "Für Elise.mp4"})
+    _until(lambda: os.listdir(reading.web.WORK_DIR) == [reading.upload])
+
+
+# ---------------------------------------------------------------------------
+# Room for videos
+# ---------------------------------------------------------------------------
+
+def _announce(client, megabytes):
+    return client.post("/api/uploads", json={"filename": "x.mp4", "size": megabytes * MEGABYTE})
+
+
+def _forget(web, upload_id, minutes):
+    """Let a video lie there as if nobody had touched it for so long."""
+    long_ago = time.time() - 60 * minutes
+    os.utime(web._upload_dir(upload_id), (long_ago, long_ago))
+
+
+def test_videos_that_were_left_behind_make_room_for_the_next_one(client):
+    import app as web
+
+    a, b, c = (_announce(client, 180).get_json()["upload_id"] for _ in range(3))
+    for upload_id, minutes in ((a, 10), (b, 30), (c, 1)):
+        _forget(web, upload_id, minutes)
+    d = _announce(client, 200).get_json()["upload_id"]
+    assert sorted(os.listdir(web.WORK_DIR)) == sorted([a, c, d]), "the longest forgotten one goes, and no more than needed"
+    e = _announce(client, 150).get_json()["upload_id"]
+    assert sorted(os.listdir(web.WORK_DIR)) == sorted([c, d, e])
+    # The page of whoever comes back hears that, and sends the video once more.
+    assert client.get(f"/api/uploads/{a}").get_json()["error_type"] == "upload_gone"
+
+
+def test_when_there_is_no_room_people_are_told_to_come_back(client):
+    import app as web
+
+    kept = _announce(client, 400).get_json()["upload_id"]
+    refused = _announce(client, 300)
+    assert refused.status_code == 503 and refused.get_json()["error_type"] == "busy"
+    assert "try again in a few minutes" in refused.get_json()["error"]
+    assert os.listdir(web.WORK_DIR) == [kept]
+    assert _announce(client, 200).status_code == 200
+
+
+def test_a_video_that_is_being_read_stays_however_long_it_takes(client, reading):
+    """The server stands still while a phone is locked, and then hours have gone by."""
+    _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
+    with open(os.path.join(reading.web._upload_dir(reading.upload), "upload.json"), encoding="utf-8") as f:
+        about = json.load(f)
+    reading.web._write_upload_meta(reading.upload, {**about, "size": 400 * MEGABYTE})
+    _forget(reading.web, reading.upload, 600)
+    assert _announce(client, 300).get_json()["error_type"] == "busy"
+    assert os.path.isdir(reading.web._upload_dir(reading.upload))
+    reading.finish.set()
+    assert _events(client.post("/api/process", json={**reading.ask, "after": 2}))[-1]["event"] == "done"
+    assert _announce(client, 300).status_code == 200
+
+
+def test_a_link_needs_room_too(client, link):
+    link.size = 300 * MEGABYTE
+    link.go.set()
+    _announce(client, 400)
+    last = _events(client.post("/api/inspect", json=link.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "busy") and not link.fetched
+    _until(lambda: len(os.listdir(link.web.WORK_DIR)) == 1)
 
 
 # ---------------------------------------------------------------------------
@@ -564,3 +894,105 @@ def test_videos_cannot_be_sent_back_to_back(signed_in, monkeypatch):
     again = send("ana")
     assert again.status_code == 429 and again.get_json()["error_type"] == "rate_limited"
     assert send("ben").status_code == 200                       # the limit is per person
+
+
+# ---------------------------------------------------------------------------
+# Connections that go dead, with gunicorn's own code and the options in start.sh
+# ---------------------------------------------------------------------------
+
+EVER = 1e9
+
+
+class _Line:
+    """A connection by script: bytes that come in, and between them seconds of silence. Nobody really waits."""
+
+    def __init__(self, *script, speed=1e6):
+        self.script, self.speed = [*script, EVER], speed            # speed: the bytes that get through to them in a second
+        self.said, self.waited, self.patience = b"", 0, None
+
+    def setblocking(self, waits):
+        self.patience = None if waits else 0
+
+    def settimeout(self, seconds):
+        self.patience = seconds
+
+    def _wait(self, seconds):
+        patience = EVER if self.patience is None else self.patience
+        self.waited += min(seconds, patience)
+        if seconds >= min(patience, EVER):
+            raise TimeoutError("timed out")
+
+    def recv(self, size):
+        while not isinstance(self.script[0], bytes):
+            self._wait(self.script[0])
+            self.script.pop(0)
+        part = self.script.pop(0)
+        if part[size:]:
+            self.script.insert(0, part[size:])
+        return part[:size]
+
+    def sendall(self, data):                    # Python's limit is for all of it, however well it is getting on
+        self._wait(len(data) / self.speed)
+        self.said += data
+
+    def shutdown(self, how):
+        pass
+
+
+def _answered(line):
+    """Let gunicorn deal with what comes in on a connection. Returns the status and body of the answer."""
+    import app as web
+
+    gthread = pytest.importorskip("gunicorn.workers.gthread")
+    from gunicorn.config import Config
+
+    with open(os.path.join(ROOT, "start.sh"), encoding="utf-8") as f:
+        options = shlex.split(f.read().split("exec gunicorn")[1].replace("\\\n", ""))
+    config = Config()
+    for name, value in vars(config.parser().parse_args(options)).items():
+        if value is not None and name != "args":
+            config.set(name, value)
+    worker = gthread.ThreadWorker(1, os.getppid(), [], None, 0, config, Mock())
+    worker.wsgi = web.app
+    assert not worker.handle(gthread.TConn(config, line, ("127.0.0.1", 1), ("127.0.0.1", 2))), "it is closed after that"
+    head, _, body = line.said.partition(b"\r\n\r\n")
+    return int(head.split()[1]), body
+
+
+def _put(url, length):
+    return f"PUT {url} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n".encode()
+
+
+def test_a_request_that_is_refused_is_not_waited_for(signed_in):
+    line = _Line(_put("/api/uploads/x?offset=0", 8_000_000), b"\0" * 300_000)
+    status, answer = _answered(line)
+    assert status == 401 and json.loads(answer)["error_type"] == "auth"
+    assert line.waited < 3
+
+
+def test_an_upload_that_goes_silent_is_given_up(client):
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 10 ** 6}).get_json()["upload_id"]
+    url = f"/api/uploads/{upload}"
+    line = _Line(_put(f"{url}?offset=0", 10 ** 6), b"\0" * 600_000)
+    status, answer = _answered(line)
+    assert status == 503 and json.loads(answer)["error_type"] == "network", "what the page repeats by itself"
+    assert line.waited < 40
+    arrived = client.get(url).get_json()["received"]
+    assert 300_000 < arrived <= 600_000, "and it goes on from there"
+
+    # However slow it is: as long as something arrives, it may go on.
+    rest = b"\0" * (10 ** 6 - arrived)
+    line = _Line(_put(f"{url}?offset={arrived}", len(rest)), *(part for at in range(0, len(rest), 9000) for part in (25, rest[at:at + 9000])))
+    status, answer = _answered(line)
+    assert (status, json.loads(answer)) == (200, {"received": 10 ** 6, "complete": True}) and line.waited > 1000
+
+
+def test_a_large_answer_may_take_long_if_somebody_is_there(client):
+    from src import storage
+
+    job = "00000000-0000-0000-0000-000000000001"
+    storage.get_store().save("local-dev", job, {"title": "Long"}, {"roll.jpg": bytes(10 ** 6)})
+    ask = f"GET /api/jobs/{job}/files/roll.jpg HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+    slow, gone = _Line(ask, speed=5000), _Line(ask, speed=100)
+    assert _answered(slow) == (200, bytes(10 ** 6)) and slow.waited > 190
+    assert _answered(gone) == (200, b"") and gone.waited < 40

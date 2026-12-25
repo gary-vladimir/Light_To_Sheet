@@ -22,17 +22,22 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
 
 from flask import Flask, Request, Response, abort, jsonify, request, send_from_directory
+from werkzeug.exceptions import ClientDisconnected
 from werkzeug.security import safe_join
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
-from src.errors import AuthError, DownloadFailedError, NotPianoError, TranscriptionError, VideoError
+from src.errors import (AuthError, DownloadFailedError, LibraryUnavailable, NotPianoError, TranscriptionError,
+                        VideoError)
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
+from src.patience import Patience
+from src.turns import Turns
 from src.work import Work, Works
 
 # The slow parts. Naming them here loads nothing: each is imported when it is
@@ -50,6 +55,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 log = logging.getLogger("light_to_sheet")
 
 app = Flask(__name__, static_folder=None)        # "Pages" below serves the files
+app.wsgi_app = Patience(app.wsgi_app)
 
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
@@ -69,12 +75,15 @@ app.request_class = _Request
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
+# All videos together. On Cloud Run this folder is in memory, and reading two of them needs the rest of it.
+ROOM_FOR_VIDEOS_BYTES = 600 * 1024 * 1024
+LEFT_ALONE_SECONDS = 120                # after that, a video that nobody is busy with makes room for others
 UPLOAD_BLOCK_BYTES = 256 * 1024
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
 
 # Two videos at a time is what a 2-CPU instance decodes comfortably.
-_decoding = threading.BoundedSemaphore(2)
+_decoding = Turns(2)
 works = Works()
 # Single frames for the alignment screen: quick, but a scrubbing finger asks for many.
 _peeking = threading.BoundedSemaphore(3)
@@ -128,6 +137,10 @@ def api(handler):
             return jsonify({"error_type": "upload_gone", "error": str(e)}), 400
         except ValueError as e:
             return jsonify({"error_type": "validation", "error": str(e)}), 400
+        except LibraryUnavailable as e:
+            return jsonify({"error_type": "unavailable", "error": str(e)}), 503
+        except TranscriptionError as e:             # there is no room for a video
+            return jsonify({"error_type": e.kind, "error": str(e)}), 503
     wrapper.__name__ = handler.__name__
     return wrapper
 
@@ -149,7 +162,7 @@ class _Line:
 _lines: dict[tuple[str, str], _Line] = {}       # by song, for as long as anybody is there
 _joining = threading.Lock()
 PATIENCE_SECONDS = 20
-LONGEST_LINE = 3                # one at work and two waiting: there are eight threads for everybody
+LONGEST_LINE = 3                # one at work and two waiting: each of them keeps a thread
 
 
 def in_turn(handler):
@@ -211,6 +224,13 @@ def _compress(response):
 @app.errorhandler(413)
 def _too_large(_):
     return jsonify({"error_type": "validation", "error": "That request is too large."}), 413
+
+
+@app.errorhandler(ClientDisconnected)
+def _broken_off(_):
+    # Its own number, 400, blames what was asked for, and the page would take a correction back
+    # because of it. But only the connection was bad: if this gets through, it asks again.
+    return jsonify({"error_type": "network", "error": "The connection was interrupted. Please try again."}), 503
 
 
 @app.errorhandler(500)
@@ -363,7 +383,7 @@ def _clean_work_dir() -> None:
     try:
         for name in os.listdir(WORK_DIR):
             path = os.path.join(WORK_DIR, name)
-            if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
+            if os.path.isdir(path) and os.path.getmtime(path) < cutoff and not works.busy_with(name):
                 shutil.rmtree(path, ignore_errors=True)
     except OSError:
         pass
@@ -412,12 +432,41 @@ def _uploaded_video(upload_id: str, uid: str) -> tuple[str, dict]:
     return path, meta
 
 
+def _make_room(size: int, upload_id: str) -> None:
+    """Make sure that there is room for a video. (Call it with ``_uploads_lock``, and announce the video at once.)
+
+    Those that were left behind go if need be, the longest forgotten ones first. Should
+    somebody come back to one of them after all, their page sends it once more.
+    """
+    there = []
+    for name in os.listdir(WORK_DIR) if os.path.isdir(WORK_DIR) else ():
+        if name == upload_id:
+            continue
+        try:
+            with open(os.path.join(WORK_DIR, name, "upload.json"), encoding="utf-8") as f:
+                there.append((os.path.getmtime(_upload_dir(name)), name, int(json.load(f)["size"])))
+        except (OSError, ValueError, KeyError):
+            continue                                # it is being deleted at this moment
+    room = ROOM_FOR_VIDEOS_BYTES - sum(taken for _, _, taken in there)
+    for touched, name, taken in sorted(there):
+        if room >= size:
+            break
+        if time.time() - touched > LEFT_ALONE_SECONDS and not works.busy_with(name):
+            shutil.rmtree(_upload_dir(name), ignore_errors=True)
+            room += taken
+    if room < size:
+        raise TranscriptionError("Several large videos are being read at the moment. Please try again in a few minutes.",
+                                 "busy")
+
+
 def _new_upload(meta: dict) -> str:
     """Make room for a video; returns its id."""
     _clean_work_dir()
     upload_id = str(uuid.uuid4())
-    os.makedirs(_upload_dir(upload_id), exist_ok=True)
-    _write_upload_meta(upload_id, meta)
+    with _uploads_lock:
+        _make_room(meta["size"], upload_id)
+        os.makedirs(_upload_dir(upload_id), exist_ok=True)
+        _write_upload_meta(upload_id, meta)
     return upload_id
 
 
@@ -484,6 +533,20 @@ def api_upload_chunk(user, upload_id: str):
             return jsonify({"received": offset, "complete": offset == meta["size"]})
 
 
+def _taken_in(file, uid: str) -> str:
+    """Keep a video that came along with a request, which may have 32 MB, like one that was uploaded; returns its id."""
+    about = {"uid": uid, "filename": file.filename[:255]}
+    upload_id = _new_upload({**about, "size": request.content_length or 0})
+    try:
+        file.save(os.path.join(_upload_dir(upload_id), "video"))
+        _write_upload_meta(upload_id, {**about, "size": _received(upload_id)})
+        _uploaded_video(upload_id, uid)
+    except Exception:
+        shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
+        raise
+    return upload_id
+
+
 # Magic bytes of the containers FFmpeg will be asked to open.
 _VIDEO_SIGNATURES = [
     (4, b"ftyp"),                 # MP4 / M4V / MOV
@@ -506,10 +569,15 @@ def _looks_like_video(path: str) -> bool:
 @app.route("/api/uploads/<upload_id>", methods=["DELETE"])
 @api
 def api_upload_delete(user, upload_id: str):
-    """Forget a video that will not be transcribed after all, and stop what is being done with it."""
+    """Forget a video that will not be transcribed after all, and stop what is being done with it.
+
+    If its song was finished a moment before, that is in the library, and the answer names it.
+    """
     upload_id = valid_id(upload_id)
+    song = works.stop(upload_id, user["uid"])
+    if song:
+        return jsonify({"ok": False, "job_id": song})
     _read_upload_meta(upload_id, user["uid"])
-    works.stop(upload_id)
     with _uploads_lock:                             # some of it may be coming in at this moment
         shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
     return jsonify({"ok": True})
@@ -526,7 +594,8 @@ def api_upload_delete(user, upload_id: str):
 #     {"work_id": …, "upload_id": …, "after": 12}    go on listening
 #
 # The work has gone on in the meantime (src/work.py), and nothing is done twice.
-# Should the server have been started anew, it simply begins again.
+# Should the server have been started anew, it simply begins again. A page that had to
+# make room for others says so when it asks again ("crowded": true), and leaves them theirs.
 
 def _work_asked_for(uid: str, form) -> tuple[str, Response | None]:
     """The id of the work, and what there is still to hear of it if it is known already."""
@@ -536,7 +605,7 @@ def _work_asked_for(uid: str, form) -> tuple[str, Response | None]:
         after = max(0, int(form.get("after") or 0))
     except (TypeError, ValueError):
         raise ValueError("Invalid number of events")
-    return work_id, _stream(work.listen(after)) if work else None
+    return work_id, _stream(work.listen(after, crowded=bool(form.get("crowded")))) if work else None
 
 
 def _too_soon(uid: str, what: str):
@@ -580,7 +649,8 @@ def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = No
 
     ``started`` comes first, with the fields of ``first``, and ``done`` or one
     ``error`` last. ``video`` is the upload that it works on: the work stops at its
-    next step when that is deleted.
+    next step when that is deleted. ``cleanup`` removes what this request has
+    prepared, when the work is over or somebody else has begun it already.
     """
     name = f"Work {work_id[:8]}"
 
@@ -601,7 +671,7 @@ def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = No
         finally:
             cleanup()
 
-    return _stream(works.start(work_id, uid, run, video).listen())
+    return _stream(works.start(work_id, uid, run, video, otherwise=cleanup).listen())
 
 
 def _stream(lines) -> Response:
@@ -611,12 +681,57 @@ def _stream(lines) -> Response:
     })
 
 
-def _claim_decoder(work: Work) -> None:
-    for _ in range(600):
-        if _decoding.acquire(timeout=1):
-            return
-        work.check()
-    raise TranscriptionError("The server is busy. Please try again in a minute.", "busy")
+def _its_turn(work: Work):
+    """A place at the decoder: ``with _its_turn(work): …``. Until it is free, people hear how many come first."""
+    return _decoding.turn(work.check, lambda ahead: work.say("waiting", ahead=ahead))
+
+
+def _fetch(url: str, upload_id: str, uid: str, on_progress) -> None:
+    """Get the video that a link leads to. From then on it is like one that was uploaded."""
+    folder, doing = _upload_dir(upload_id), "Fetching the video from YouTube"
+    about = {"uid": uid, "filename": "", "source_type": "youtube", "source_url": url}
+    on_progress("download", 0.0, doing)
+
+    def arriving(got: int, size: int) -> None:
+        if not got:                                 # now it is known how large it is
+            with _uploads_lock:
+                _make_room(size, upload_id)
+                _write_upload_meta(upload_id, {**about, "size": size})
+        on_progress("download", got / size if size else 0.0, doing)
+
+    path, title, video_id = downloader.download_youtube_video(url, folder, arriving)
+    os.replace(path, os.path.join(folder, "video"))
+    _write_upload_meta(upload_id, {**about, "size": _received(upload_id), "title": title, "video_id": video_id})
+    on_progress("download", 1.0, "Video downloaded")
+
+
+# Seconds between the tries to save a song. Each may take 20 itself, so it is given up after four to
+# eight minutes. (They are counted rather than timed: without a visitor, the app may stand still.)
+SAVING_AGAIN = (5, 10, 20, 30, 30, 30, 30, 30, 30, 30)
+
+
+def _save(work: Work, on_progress, uid: str, job_id: str, meta: dict, files: dict[str, bytes]) -> dict:
+    """Put a finished song into the library. It took minutes to make, so it isn't lost as soon as that is out of reach."""
+    message = ""
+    try:
+        for pause in (0, *SAVING_AGAIN):
+            on_progress("save", 0.0, message)
+            for _ in range(pause):
+                time.sleep(1)
+                work.check()
+            try:
+                job = storage.get_store().save(uid, job_id, meta, files)
+                work.finish()                       # unless it was called off while it was being saved
+                return job
+            except LibraryUnavailable:
+                message = "Your library can't be reached just now. Trying again."
+        raise TranscriptionError("The song is finished, but it couldn't be saved, because your library can't be reached. "
+                                 "Please try again in a few minutes.", "unavailable")
+    except Exception:
+        # Given up or called off. Some of its files may have arrived.
+        with suppress(LibraryUnavailable):
+            storage.get_store().delete(uid, job_id)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -654,25 +769,14 @@ def api_inspect(user):
     finished = threading.Event()
 
     def look(work, on_progress) -> None:
-        folder = _upload_dir(upload_id)
         if fetched:
-            on_progress("download", 0.0, "Fetching the video from YouTube")
-            path, title, video_id = downloader.download_youtube_video(youtube_url, folder)
-            os.replace(path, os.path.join(folder, "video"))
-            path = os.path.join(folder, "video")
-            _write_upload_meta(upload_id, {
-                "uid": uid, "size": os.path.getsize(path), "filename": "", "title": title,
-                "source_type": "youtube", "source_url": youtube_url, "video_id": video_id})
-            on_progress("download", 1.0, "Video downloaded")
+            _fetch(youtube_url, upload_id, uid, on_progress)
         path, meta = _uploaded_video(upload_id, uid)
         on_progress("survey", 0.0, "Looking for the keyboard")
-        _claim_decoder(work)
-        try:
+        with _its_turn(work):
             about, plate = inspection.inspect_video(path)
-        finally:
-            _decoding.release()
         if plate is not None:
-            cv2.imwrite(os.path.join(folder, "plate.png"), plate)
+            cv2.imwrite(os.path.join(_upload_dir(upload_id), "plate.png"), plate)
         title = meta.get("title") or os.path.splitext(os.path.basename(meta["filename"]))[0]
         on_progress("survey", 1.0, f"Found {about['found']['keys']}" if about["found"] else "")
         finished.set()
@@ -827,62 +931,37 @@ def api_process(user):
 
     alignment = keyboard.Alignment.from_dict(form.get("alignment"))
 
+    if upload_id:
+        upload_id = valid_id(upload_id)
+        _uploaded_video(upload_id, uid)
+
     refused = _too_soon(uid, "process")
     if refused:
         return refused
 
-    if upload_id:
-        upload_id = valid_id(upload_id)
-        uploaded_path, meta = _uploaded_video(upload_id, uid)
-    _clean_work_dir()
-    folder = os.path.join(WORK_DIR, f"job-{job_id}")
-    os.makedirs(folder, exist_ok=True)
-
-    # Everything that touches the request object happens here, before the
-    # worker thread starts.
-    source = {"source_type": "upload", "source_url": None, "source_filename": None, "video_id": None}
-    video_path = uploaded_path if upload_id else None
-    title = ""
-    if youtube_url and not upload_id:
-        source.update(source_type="youtube", source_url=youtube_url)
-    elif upload_id:
-        # A link that was inspected first is an upload by now, and remembers where it came from.
-        for name in ("source_type", "source_url", "video_id"):
-            source[name] = meta.get(name) or source[name]
-        source["source_filename"] = meta["filename"] or None
-        title = meta.get("title") or os.path.splitext(os.path.basename(meta["filename"]))[0]
-    else:
-        video_path = os.path.join(folder, "video")
-        direct_file.save(video_path)
-        source["source_filename"] = direct_file.filename
-        title = os.path.splitext(os.path.basename(direct_file.filename))[0]
-
-    if not upload_id and video_path and not _looks_like_video(video_path):
-        shutil.rmtree(folder, ignore_errors=True)
-        raise ValueError("That file doesn't look like a video. MP4, MOV, WebM, MKV and AVI work.")
+    known_to_them = bool(upload_id)
+    link = "" if upload_id else youtube_url
+    if link:
+        upload_id = _new_upload({"uid": uid, "size": 0, "filename": ""})
+    elif not upload_id:
+        upload_id = _taken_in(direct_file, uid)
 
     def transcribe_it(work, on_progress) -> None:
-        nonlocal video_path, title
-        if video_path is None:
-            on_progress("download", 0.0, "Fetching the video from YouTube")
-            video_path, yt_title, video_id = downloader.download_youtube_video(youtube_url, folder)
-            title = yt_title or title
-            source["video_id"] = video_id
-            on_progress("download", 1.0, "Video downloaded")
-
-        _claim_decoder(work)
-        try:
+        if link:
+            _fetch(link, upload_id, uid, on_progress)
+        path, about = _uploaded_video(upload_id, uid)
+        title = about.get("title") or os.path.splitext(os.path.basename(about["filename"]))[0]
+        source = {"source_type": about.get("source_type", "upload"), "source_url": about.get("source_url"),
+                  "source_filename": about["filename"] or None, "video_id": about.get("video_id")}
+        with _its_turn(work):
             result = pipeline.transcribe(
-                video_path,
-                title=(title or "").strip()[:MAX_TITLE_LEN] or f"Untitled · {job_id[:8]}",
+                path,
+                title=title.strip()[:MAX_TITLE_LEN] or f"Untitled · {job_id[:8]}",
                 trim_start=trim_start, trim_end=trim_end, alignment=alignment,
                 source={k: v for k, v in source.items() if v},
                 progress=on_progress,
             )
-        finally:
-            _decoding.release()
 
-        on_progress("save", 0.0, "Saving to your library")
         files = {
             "transcription.json": _as_stored(result.document),
             "sheet.musicxml": result.musicxml.encode("utf-8"),
@@ -896,17 +975,19 @@ def api_process(user):
             "title": result.title, "original_title": result.title, **source,
             "summary": _summary_for_card(result.document),
         }
-        job = storage.get_store().save(uid, job_id, meta, files)
+        job = _save(work, on_progress, uid, job_id, meta, files)
         work.say("done", job=_job_payload(job, result.document))
         log.info("Job %s: %d notes in %.1fs", job_id, result.document["summary"]["notes"],
                  result.document["engine"].get("seconds", 0))
         # The video has served its purpose. (After an error it stays a while,
         # so that it can be aligned differently without being sent again.)
-        if upload_id:
+        shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
+
+    def cleanup() -> None:
+        if not known_to_them:
             shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)
 
-    return _follow(job_id, uid, transcribe_it, {"job_id": job_id}, upload_id or None,
-                   lambda: shutil.rmtree(folder, ignore_errors=True))
+    return _follow(job_id, uid, transcribe_it, {"job_id": job_id}, upload_id, cleanup)
 
 
 # ---------------------------------------------------------------------------
@@ -937,9 +1018,11 @@ def _as_stored(document: dict) -> bytes:
 def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription) -> dict:
     """Store a re-notated transcription; returns its document."""
     store.write(uid, job_id, {
-        "transcription.json": _as_stored(result.document),
         "sheet.musicxml": result.musicxml.encode("utf-8"),
         "song.mid": result.midi,
+        # Last, because it says what the others were made from. If one of them can't be
+        # written, this is still the old one, and all of it is done again the next time.
+        "transcription.json": _as_stored(result.document),
     })
     store.update(uid, job_id, {"summary": _summary_for_card(result.document)})
     return result.document
@@ -960,6 +1043,8 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
         # together rather than showing a new document against an old score.
         try:
             document = _save_notation(store, uid, job_id, pipeline.reinterpret(document))
+        except LibraryUnavailable:
+            raise
         except Exception:
             log.exception("Job %s could not be brought up to date", job_id)
     return document
@@ -989,9 +1074,15 @@ def api_job_update(user, job_id: str):
     are others by now, the answer is 409 with the song as it is. A page that
     is closed can't wait for the answer to the change before: it sends that
     one's corrections along as ``edits_sent``, and those are fine as well.
+
+    The page forgets what it hasn't saved yet when the answer is
+    ``validation`` (what was asked for makes no sense) or ``not_found`` (the
+    song was deleted). Whatever else goes wrong must not be called that.
     """
     body = request.get_json(silent=True)        # before its turn comes: a connection that is stuck holds up nobody
-    return _update(user, job_id, body if isinstance(body, dict) else {})
+    if not isinstance(body, dict):
+        return jsonify({"error_type": "unreadable", "error": "That request couldn't be read. Please try again."}), 400
+    return _update(user, job_id, body)
 
 
 def _changed_elsewhere(body: dict, edits: pipeline.Edits, document: dict) -> bool:
@@ -1027,8 +1118,8 @@ def _update(user, job_id: str, body: dict):
     document = _load_document(store, uid, job_id)
     renotate = "settings" in body or "edits" in body
     if renotate and document is None:
-        raise ValueError("This song was made with an older version and can't be re-notated. "
-                         "Run the video again to get sheet music.")
+        return jsonify({"error_type": "no_score", "error": "This song was made with an older version and can't be "
+                                                           "re-notated. Run the video again to get sheet music."}), 409
     if document is not None and (renotate or title is not None):
         # A new title alone also goes through here: it is printed on the score.
         settings = pipeline.Settings.from_dict(body["settings"]) if "settings" in body else None

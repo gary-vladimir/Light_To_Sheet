@@ -114,6 +114,21 @@ test("a link to a song says that the song is being opened, and never shows the s
   assert.deepEqual(await page.eval(() => [...window.scenes]), ["scene-opening", "scene-studio"]);
 });
 
+test("a song that can't be had just now is there after a reload, one that is gone isn't asked for again", async () => {
+  const instead = async (status, says) => {
+    gate.fail(status, Infinity, { of: (path) => path.startsWith("/api/jobs/"), says });
+    await page.goto("about:blank");
+    await page.goto(`${gate.url}/#${SONG_ID}`);
+    await until("start-error", says.error);
+    return page.eval(() => location.hash);
+  };
+  assert.equal(await instead(404, { error_type: "not_found", error: "That song is no longer in your library." }), "");
+  assert.equal(await instead(503, { error_type: "unavailable", error: "Your library can't be reached at the moment." }), `#${SONG_ID}`);
+  gate.awake();
+  await page.reload();
+  await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
+});
+
 test("the way back is open while a song is on its way", async () => {
   asleep();
   await page.goto(`${gate.url}/#${SONG_ID}`);

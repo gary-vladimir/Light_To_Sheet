@@ -31,7 +31,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from .edges import Edges, follow, follow_back
+from .edges import Edges, Steps, chunks, follow, follow_back
 from .keyboard import KeyboardLayout
 from .roll import Roll
 
@@ -108,8 +108,12 @@ class _BlockShape:
 
 def _thresholds(activity: np.ndarray) -> tuple[float, float]:
     """Activity levels separating background noise from a drawn block."""
-    strong = activity[activity > 60]
-    level = float(np.median(strong)) if strong.size else 120.0
+    # The median of what is brighter than 60, counted level by level: in a long video it is millions of values.
+    counts = sum(np.bincount(activity[rows].ravel(), minlength=256) for rows, _, _ in chunks(len(activity)))
+    counts[:61] = 0
+    below, strong = np.cumsum(counts), int(counts.sum())
+    middle = [int(np.searchsorted(below, place, side="right")) for place in ((strong - 1) // 2, strong // 2)]
+    level = sum(middle) / 2 if strong else 120.0
     lo = max(40.0, 0.22 * level)
     hi = max(lo + 25.0, 0.42 * level)
     return lo, hi
@@ -282,12 +286,15 @@ def _agreed(roll: Roll) -> np.ndarray:
     """
     if roll.confirm is None:
         return roll.activity
-    second = roll.confirm
-    near = second.copy()
-    for d in (1, 2):
-        np.maximum(near[d:], second[:-d], out=near[d:])
-        np.maximum(near[:-d], second[d:], out=near[:-d])
-    return np.minimum(roll.activity, near)
+    seen = np.empty_like(roll.activity)
+    for wide, wanted, here in chunks(roll.rows, reach=2):
+        np.minimum(roll.activity[here], _nearby(roll.confirm[wide])[wanted], out=seen[here])
+    return seen
+
+
+def _nearby(look: np.ndarray) -> np.ndarray:
+    """The brightest that each column gets within two rows."""
+    return cv2.dilate(look, np.ones((5, 1), np.uint8), borderType=cv2.BORDER_REPLICATE)
 
 
 def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[Note], dict, Roll]:
@@ -295,7 +302,8 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
 
     Also returns what was left out although it may well be a note, some
     statistics, and the roll with its lanes moved to where the blocks turned
-    out to be (see ``lanes.py``).
+    out to be (see ``lanes.py``). That is done in place: the roll of a long
+    video takes hundreds of megabytes, and there is no room for a second one.
     """
     from .lanes import bend_roll, fit_lanes
 
@@ -304,7 +312,7 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
     lo, hi = _thresholds(edges.light)
     fit = fit_lanes(roll, layout, edges.light, lo, hi)
     if fit.moved:
-        del seen, edges                 # hundreds of megabytes in a long video
+        del seen, edges
         roll = bend_roll(roll, layout, fit)
         seen = _agreed(roll)
         edges = follow(roll, seen)
@@ -343,7 +351,8 @@ def _look_again(reader: _Reader, roll: Roll, edges: Edges, seen: np.ndarray, bus
     """
     if roll.confirm is None:
         return []
-    stray = reader.stray(edges, seen).sum(axis=1) >= 3
+    stray = np.concatenate([reader.stray(edges.light[rows], seen[rows]).sum(axis=1) >= 3
+                            for rows, _, _ in chunks(roll.rows)])
     near = np.convolve(stray & ~busy, np.ones(int(roll.rows_per_second)), mode="same") > 0.5
     found: list[_Block] = []
     for first, last in _runs(near):
@@ -351,7 +360,8 @@ def _look_again(reader: _Reader, roll: Roll, edges: Edges, seen: np.ndarray, bus
         for look, other in ((part.activity, part.confirm), (part.confirm, part.activity)):
             # Where the other line is dark there is no block. Where it is lit, it may just be covered.
             alone = follow(replace(part, activity=look, confirm=None), look)
-            alone.light[cv2.dilate(other, np.ones((5, 1), np.uint8)) < reader.hi] = 1
+            for wide, wanted, here in chunks(part.rows, reach=2):
+                alone.light[here][_nearby(other[wide])[wanted] < reader.hi] = 1
             alone.light[skip] = 0
             found += [b for b in reader.read(part, alone, look)[0] if b.clear_ends and min(b.came, b.left) >= THIN]
         leaving = follow_back(part, lit)
@@ -435,20 +445,21 @@ class _Reader:
         self.lanes = [(key, _lane(key, layout, shape, s, self.weight)) for key in layout.keys]
 
     def _keys_on(
-        self, light: np.ndarray, stray: np.ndarray, rows_per_second: float,
+        self, light: np.ndarray, seen: np.ndarray, rows_per_second: float,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Which white and which black keys sound in every row, and which rows can't be music."""
         n_rows, n_white = len(light), self.layout.n_white
         white_on = np.zeros((n_rows, n_white), dtype=bool)
         black_on = np.zeros((n_rows, n_white + 1), dtype=bool)
         busy = np.zeros(n_rows, dtype=bool)
-        lit = np.flatnonzero((light >= (self.lo + self.hi) / 2).any(axis=1))        # no key is on in the others
+        lit = np.flatnonzero(np.concatenate([(light[part] >= (self.lo + self.hi) / 2).any(axis=1)
+                                             for part, _, _ in chunks(n_rows)]))    # no key is on in the other rows
         for at in range(0, len(lit), 4096):
             rows = lit[at:at + 4096]
             soft = np.clip((light[rows].astype(np.float32) - self.lo) / (self.hi - self.lo), 0.0, 1.0)
             # A flash or fade lights up the whole width at once; no chord does.
             busy[rows] = (soft > 0.5).mean(axis=1) > 0.4
-            unknown = stray[rows]
+            unknown = self.stray(light[rows], seen[rows])
             weight = np.where(unknown, np.float32(0), self.weight) if unknown.any() else self.weight
             white_on[rows], black_on[rows] = _explain_rows(
                 soft, self.layout, self.footprints, weight, white_penalty=WHITE_PENALTY, black_penalty=BLACK_PENALTY)
@@ -457,14 +468,12 @@ class _Reader:
         black_on[busy] = False
         return white_on, black_on, busy
 
-    def stray(self, edges: Edges, seen: np.ndarray) -> np.ndarray:
+    def stray(self, light: np.ndarray, seen: np.ndarray) -> np.ndarray:
         """Where it is as bright as a block, but nothing came down the lane.
 
         There may be a block in it or not, so these places don't count when rows are explained.
         """
-        stray = seen >= self.hi
-        stray &= edges.light == 0
-        return stray
+        return (seen >= self.hi) & (light == 0)
 
     def read(self, roll: Roll, edges: Edges, seen: np.ndarray) -> tuple[list[_Block], np.ndarray]:
         """Every block in the light that falls, and the rows that were skipped because they can't be music.
@@ -472,8 +481,7 @@ class _Reader:
         ``seen`` is all the light there is, whether it falls or not.
         """
         n_rows = len(seen)
-        stray = self.stray(edges, seen)
-        white_on, black_on, busy = self._keys_on(edges.light, stray, roll.rows_per_second)
+        white_on, black_on, busy = self._keys_on(edges.light, seen, roll.rows_per_second)
         own = _OwnColumns(white_on, black_on, self.footprints, self.sharp)
         min_rows = max(2, int(round(MIN_NOTE_SECONDS * roll.rows_per_second)))
         max_seam = max(4, int(round(MAX_SEAM_SECONDS * roll.rows_per_second)))
@@ -487,9 +495,10 @@ class _Reader:
             def light(cols, first: int, last: int) -> np.ndarray:
                 """How bright the lane is, row by row."""
                 rows = slice(first, last)
+                falling, all_light = edges.light[rows][:, cols], seen[rows][:, cols]
                 # Where a block passes over another one's end, some of its columns were lit before it came.
-                covered = stray[rows][:, cols] & on[rows, None]
-                return np.where(covered, seen[rows][:, cols], edges.light[rows][:, cols]).mean(axis=1)
+                covered = self.stray(falling, all_light) & on[rows, None]
+                return np.where(covered, all_light, falling).mean(axis=1)
 
             def edge(a: int, b: int, direction: int, limit: int) -> float:
                 """Where a block really starts (-1) or ends (+1), judged by what only it lights up."""
@@ -519,7 +528,7 @@ class _Reader:
                 touches = r0 - arrived_until <= max_seam + 1
                 hidden = came < FAINT and not touches
                 if hidden:
-                    r0 = _faint_rise(edges.arrive[:, own.alone(key, r0)], r0, r1 - min_rows)
+                    r0 += _faint_rise(edges.arrive[r0:max(r1 - min_rows, r0), own.alone(key, r0)])
                 else:
                     arrived_until = r1
                 bright = own.level(edges.light, key, r0, r1)
@@ -596,7 +605,7 @@ class _OwnColumns:
         middle = slice(first, last) if last - first < 24 else slice(first, last, (last - first) // 12)
         return float(np.median(image[middle][:, self.alone(key, (first + last) // 2)]))
 
-    def change(self, steps: np.ndarray, seen: np.ndarray, key, row: int, first: int, last: int) -> float | None:
+    def change(self, steps: Steps, seen: np.ndarray, key, row: int, first: int, last: int) -> float | None:
         """How much of the light of a block (rows ``first`` to ``last``) came or went at ``row``.
 
         None if that can't be told, because the blocks beside it are in the way.
@@ -692,16 +701,16 @@ def _steady_runs(on: np.ndarray, light: Callable[[int, int], np.ndarray]) -> lis
     return merged
 
 
-def _faint_rise(arrive: np.ndarray, first: int, last: int) -> int:
-    """The row where the light in some columns rises most, however little: a block that comes in smoke."""
-    rise = arrive[first:max(last, first)].mean(axis=1)
+def _faint_rise(arrive: np.ndarray) -> int:
+    """The row where the light rises most, however little: a block that comes in smoke. 0 if it hardly rises."""
+    rise = arrive.mean(axis=1)
     if len(rise) < 2 or rise.max() < 5:
-        return first
+        return 0
     # An edge is felt for a few rows on either side of it.
     a = b = int(np.argmax(rise))
     while b + 1 < len(rise) and rise[b + 1] >= 0.9 * rise[a]:
         b += 1
-    return first + (a + b + 1) // 2
+    return (a + b + 1) // 2
 
 
 def _split_at_seams(

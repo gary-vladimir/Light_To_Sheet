@@ -211,23 +211,32 @@ function startSteps(doing, what, length = 0) {
   setScene("working");
 }
 
-/** Tell those who listen to the page instead of looking at it. */
+/** Tell those who listen to the page instead of looking at it; the same thing only once. */
 function say(words) {
+  if ($("steps-said").lastElementChild?.textContent === words) return;
   $("steps-said").append(Object.assign(document.createElement("p"), { textContent: words }));
 }
 
 const onStep = (event) => {
   if (event.upload_id) state.upload = event.upload_id;         // the server fetches it, and can be told to stop
+  if (event.event === "waiting") { waitInLine(event.ahead); return; }
   if (event.event !== "progress") return;
   const step = STEP_OF[event.stage];
   if (!step) return;
   if (step === "fetch") { setStep(step, event.fraction, event.message); return; }
   if (step === "roll") { setStep(step, event.fraction, soFar(event.fraction)); return; }
-  // What was found out is worth reading: "Found 88 keys".
-  const fact = event.fraction >= 1 && step !== "save" ? event.message : undefined;
+  // What was found out is worth reading: "Found 88 keys". So is why saving takes longer than usual.
+  const fact = event.stage === "save" || (event.fraction >= 1 && step !== "save") ? event.message : undefined;
   setStep(step, event.fraction, fact);
   if (fact) say(fact);
 };
+
+/** The server reads two videos at a time, in the order in which they came. This many have to be done before ours. */
+function waitInLine(ahead) {
+  const words = ahead > 1 ? `Waiting for ${ahead} other videos` : ahead ? "Waiting for another video" : "";
+  setStep("survey", 0, words);
+  if (words) say(words);
+}
 
 /** How far into the video the reading is, for that takes longest: "0:12 of 0:36". */
 function soFar(read) {
@@ -331,11 +340,17 @@ function giveUp(err) {
 /** Back to the start. What is being done with the video is called off, here and on the server. */
 function leaveVideo() {
   state.abort?.abort();
-  if (state.upload) api.dropUpload(state.upload);
+  if (state.upload) api.dropUpload(state.upload).then((song) => { if (song) tooLate(); });
   state.upload = null;
   rememberWork(null);
   align.close();
   setScene("idle");
+}
+
+/** What was called off had been finished a moment before. */
+function tooLate() {
+  library.refresh();
+  if (scene() === "idle") showMessage("The song was finished already.", "You'll find it in your songs.");
 }
 
 $("cancel").addEventListener("click", leaveVideo);

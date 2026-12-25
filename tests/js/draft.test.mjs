@@ -25,7 +25,7 @@ class Server {
   song() { return { transcription: { edits: copyOf(this.edits), edits_version: this.version() } }; }
   change({ edits, edits_version: based, edits_sent: before }) {
     const refusal = this.refuses(edits);
-    if (refusal) throw Object.assign(new Error(refusal), { status: 400 });
+    if (refusal) throw Object.assign(new Error(refusal), { status: 400, type: "validation" });
     const known = [based, this.version(edits), before && this.version(before)];
     if (based !== undefined && !known.includes(this.version())) {
       throw Object.assign(new Error("Changed elsewhere."), { status: 409, type: "changed_elsewhere", job: this.song() });
@@ -349,6 +349,105 @@ test("after a lost answer it goes back to what the server has", async () => {
   is(server.edits, { deleted: [1] });
   is(one.draft.edits, server.edits);
   assert.equal(one.said.at(-1), "That couldn't be saved, so it is back as it was. Not this one.");
+});
+
+test("one correction that is refused doesn't cost the others", async () => {
+  // Without a connection there may be many at once. The server only says that something is wrong with them.
+  for (const bad of [[7], [1], [25], [3, 4, 20]]) {
+    const server = new Server(), one = new Device(server, { fates: Array(100).fill("lost") });
+    server.refuses = (edits) => edits.deleted.some((id) => bad.includes(id)) && "Not this one.";
+    one.correct({ hands: { 99: "L" } });
+    for (let id = 1; id <= 25; id++) {
+      one.correct({ deleted: [...one.draft.edits.deleted, id] });
+      await pass(1500);
+    }
+    assert.ok(!one.draft.saved && server.changes === 0);
+    one.fates = [];
+    await pass(120000, 100);
+    const good = Array.from({ length: 25 }, (_, i) => i + 1).filter((id) => !bad.includes(id));
+    is(server.edits, { hands: { 99: "L" }, deleted: good }, `without ${bad}:`);
+    is(one.draft.edits, server.edits);
+    assert.ok(one.draft.saved && !one.kept.size);
+    assert.equal(one.said.filter((text) => text.endsWith("so it is back as it was. Not this one.")).length, bad.length, "each is told of");
+    // It is gone for good: no step back or forth brings it in again.
+    while (one.draft.undo()) assert.ok(!one.draft.edits.deleted.some((id) => bad.includes(id)));
+    while (one.draft.redo()) assert.ok(!one.draft.edits.deleted.some((id) => bad.includes(id)));
+    is(one.draft.edits, server.edits);
+  }
+});
+
+test("a correction that is refused after the song was left is told of when it is opened again", async () => {
+  const server = new Server(), one = new Device(server, { fates: ["lost", "lost"] });
+  server.refuses = (edits) => edits.deleted.includes(2) && "Not this one.";
+  one.correct({ deleted: [1, 2, 3, 4] });
+  await pass(1000);
+  one.draft.leave();
+  await pass(60000, 100);
+  assert.ok(!one.draft.saved && one.kept.size, "nobody has been told yet");
+  one.close(true);
+  one.open();
+  await pass(10000);
+  is(server.edits, { deleted: [1, 3, 4] });
+  is(one.draft.edits, server.edits);
+  assert.ok(one.draft.saved && !one.kept.size);
+  assert.equal(one.said.at(-1), "That couldn't be saved, so it is back as it was. Not this one.");
+});
+
+test("two devices, a bad line, and now and then something that is refused: all that is good arrives", async () => {
+  for (let seed = 1; seed <= 8; seed++) {
+    const any = chance(seed), server = new Server(), devices = [new Device(server), new Device(server)];
+    const ids = Array.from({ length: 40 }, (_, i) => i + 1), isBad = (id) => id % 6 === 0;
+    server.refuses = (edits) => edits.deleted.some(isBad) && "Not this one.";
+    for (const id of ids) {
+      const one = devices[any(2)];
+      one.fates.push(...[["lost"], ["unheard"], ["lost", "unheard", "lost"], [], [], []][any(6)]);
+      one.correct({ deleted: [...one.draft.edits.deleted, id] });
+      if (any(10) === 0) { one.close(any(2) === 0); await pass(any(3000)); one.open(); }
+      await pass(any(2500));
+    }
+    for (const one of devices) one.fates = [];
+    await pass(100000, 100);
+    is(server.edits, { deleted: ids.filter((id) => !isBad(id)) }, `seed ${seed}:`);
+    for (const { draft, kept } of devices) assert.ok(draft.saved && !kept.size && !draft.edits.deleted.some(isBad), `seed ${seed}`);
+  }
+});
+
+test("whatever the server says, nothing is forgotten that may still be saved", async () => {
+  // Whoever has these numbers isn't always our server, and not everything it says is about the corrections.
+  const answers = [[400, "unknown"], [400, "unreadable"], [401, "auth"], [403, "unknown"], [404, "unknown"], [405, "unknown"], [409, "no_score"],
+    [409, "changed_elsewhere"], [413, "unknown"], [429, "busy"], [500, "unknown"], [502, "unknown"], [503, "unavailable"], [0, "network"], [undefined, undefined]];
+  for (const [status, type] of answers) {
+    const server = new Server(), one = new Device(server), change = server.change.bind(server);
+    server.change = () => { throw Object.assign(new Error("Something else."), { status, type }); };
+    one.correct({ deleted: [1] });
+    await pass(1500);
+    one.correct({ deleted: [1, 2] });
+    await pass(20000, 100);
+    is(one.draft.edits, { deleted: [1, 2] }, `${status} ${type}:`);
+    assert.ok(!one.draft.saved && one.kept.size, `${status} ${type}: it is kept on the device`);
+    assert.match(one.said.at(-1), /Your corrections are kept here|They are kept here/);
+    one.close(true);                                                   // even when the page is closed meanwhile
+    server.change = change;
+    one.open();
+    await pass(2000);
+    is(server.edits, { deleted: [1, 2] }, `${status} ${type}:`);
+    assert.ok(one.draft.saved && !one.kept.size);
+  }
+});
+
+test("only when the song was deleted there is nothing left to save", async () => {
+  const server = new Server(), one = new Device(server);
+  one.correct({ deleted: [1] });
+  await pass(2000);
+  server.change = () => { throw Object.assign(new Error("That song is no longer in your library."), { status: 404, type: "not_found" }); };
+  one.correct({ deleted: [1, 2] });
+  await pass(2000);
+  is(one.draft.edits, { deleted: [1] });
+  assert.ok(one.draft.saved && !one.kept.size);
+  assert.equal(one.said.at(-1), "That couldn't be saved, so it is back as it was. That song is no longer in your library.");
+  const asked = one.requests.length;
+  await pass(60000, 1000);
+  assert.equal(one.requests.length, asked, "it isn't tried again");
 });
 
 test("whoever needs all of it saved doesn't have to wait for a pause", async () => {

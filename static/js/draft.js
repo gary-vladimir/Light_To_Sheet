@@ -4,15 +4,17 @@
 // moment after the last one.
 //
 // What isn't on the server yet is kept on this device as well, so neither a
-// lost connection nor a closed page loses it. Only what the server refuses is
-// taken back. And when the song has been corrected on another device in the
+// lost connection nor a closed page loses it. It is only forgotten when it can
+// never be saved: a correction that the server refuses even by itself, or all of
+// them once the song was deleted. Whatever else the server says, they are kept and
+// sent again. And when the song has been corrected on another device in the
 // meantime, the server says so and both are put together (merge.js).
 //
 // Nothing in here knows the page: corrections.js shows what it says, and
 // tests/js/draft.test.mjs lets two devices and an unreliable line loose on it.
 
 import { forget, recall, remember } from "./util.js";
-import { FIRST_ADDED, History, copyOf, difference, sameEdits } from "./edits.js";
+import { FIRST_ADDED, History, copyOf, difference, sameEdits, takenApart, taking, unlike } from "./edits.js";
 import { fitting } from "./merge.js";
 
 const SETTLE_MS = 900;                                   // of quiet before changes are sent
@@ -44,6 +46,7 @@ export class Draft {
     // what happened.
     this.follower = null;
     this._under = null;                  // the request that is under way: a promise
+    this._most = Infinity;               // how many new corrections go out at once: fewer while one that is refused is looked for
     this._failures = 0;
     this._collisions = 0;
   }
@@ -164,7 +167,7 @@ export class Draft {
 
   async _exchange() {
     // What went out before without an answer goes first, just as it was: perhaps it did arrive.
-    const asked = this.asked || { made: this.made, edits: this.edits, history: this.history.copy() };
+    const asked = this.asked || this._next();
     this.asked = asked;
     if (!this.tried.includes(asked.edits)) this.tried.push(asked.edits);
     this._keep();
@@ -173,8 +176,16 @@ export class Draft {
     this._under = null;
     if (job) this._accepted(asked, job);
     else if (err.type === "changed_elsewhere" && err.job) this._collided(err.job);
-    else if (err.status >= 400 && err.status < 500 && ![401, 408, 429].includes(err.status)) this._refused(asked, err);
+    else if (err.type === "validation") this._refused(asked, err);
+    else if (err.type === "not_found") this._deleted(err);
     else this._failed(err);
+  }
+
+  /** What goes out next: everything or, while one that is refused is looked for, only some of what is new. */
+  _next() {
+    const { agreed, edits } = this, news = unlike(agreed.edits, edits);
+    if (news.length <= this._most) return { made: this.made, edits, history: this.history.copy() };
+    return { made: this.sent, edits: taking(agreed.edits, edits, news.slice(0, this._most)), history: agreed.history };
   }
 
   _accepted(asked, job) {
@@ -182,6 +193,7 @@ export class Draft {
     this.agreed = { edits: copyOf(edits), version, history: asked.history };
     this._settled();
     this.sent = asked.made;
+    this._most = Infinity;
     this._failures = this._collisions = 0;
     if (this.saved) {
       this.edits = this.agreed.edits;
@@ -200,15 +212,48 @@ export class Draft {
     if (!this.saved) this._plan(this._collisions++ ? RETRY_MS[0] : 0);
   }
 
+  /**
+   * The server will never take that. One correction is enough for it, and the others
+   * mustn't suffer: it is sent half of them, and half of those, until it has refused
+   * one by itself. Only this one is taken back, and out of every step of the history.
+   */
   _refused(asked, err) {
+    this._settled();
+    const { agreed } = this, news = unlike(agreed.edits, asked.edits), [about] = news;
+    if (news.length > 1) {
+      this._most = Math.floor(news.length / 2);
+      this._plan(0);
+      return;
+    }
+    if (!this.follower) return;                          // said when the song is opened again
+    const refused = takenApart(asked.edits).get(about);
+    const without = (set) => (takenApart(set).get(about) === refused ? taking(set, agreed.edits, [about]) : set);
+    this.edits = without(this.edits);
+    this.history = this.history.fitted(without, this.edits);
+    this._most = Infinity;
+    if (this.tried.length || !sameEdits(this.edits, agreed.edits)) {
+      this._keep();
+      this._plan(0);
+    } else {
+      this.sent = this.made;
+      this._drop();
+    }
+    this._takenBack(err);
+  }
+
+  /** The song isn't there any more, and so there is nothing left to correct. */
+  _deleted(err) {
     this.asked = null;
-    if (this.made !== asked.made) { this._plan(0); return; }          // perhaps it likes the newer ones
-    if (!this.follower && err.status !== 404) return;    // said when the song is opened again
+    this.tried = [];
     this.edits = this.agreed.edits;
     this.history = this.agreed.history.copy();
-    this.tried = [];
     this.sent = this.made;
     this._drop();
+    this._takenBack(err);
+  }
+
+  _takenBack(err) {
+    this._failures = 0;                                  // the server is there: no need to say that later
     if (this.follower) this.follower.renewed(null, false);
     this._say(`That couldn't be saved, so it is back as it was. ${err.message}`, 12000);
   }

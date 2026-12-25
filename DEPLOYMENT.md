@@ -185,8 +185,9 @@ Each command takes about 10-30 seconds. You'll see "Operation finished successfu
 ## Step 6b: Create the Firestore database + GCS bucket
 
 These are one-time resources used by the per-user library ("Your songs").
-Without them the app still works, but songs are kept on the instance's
-temporary disk and disappear whenever Cloud Run restarts it.
+To try the app without them, leave `GCS_BUCKET` out in Step 7: songs are then
+kept on the instance's temporary disk and disappear whenever Cloud Run restarts
+it. With `GCS_BUCKET` both have to be there.
 
 ```bash
 # Firestore database (Native mode, same region as Cloud Run)
@@ -257,7 +258,7 @@ gcloud run deploy light-to-sheet \
 | `--source .` | Builds the Docker image from your Dockerfile |
 | `--region us-central1` | Deploys to Iowa, USA (good free tier coverage) |
 | `--max-instances 1` | Keeps all requests on one server. Uploads arrive in 8 MB pieces and must all reach the instance that will process them |
-| `--memory 2Gi` | 2 GB RAM. Uploads are held on the instance's in-memory disk while they are processed, so this bounds the upload size (500 MB). The first look at a 1080p video takes about 1 GB more for a few seconds, which is why videos take turns there |
+| `--memory 2Gi` | 2 GB RAM. Videos are held on the instance's in-memory disk while they are read. That is why one may have 500 MB and all together 600 (`ROOM_FOR_VIDEOS_BYTES` in `app.py`; those that were left behind make room for new ones). The first look at a video takes about 0.9 GB more for a few seconds, however large its picture is, and videos take turns there. Reading the notes takes up to 0.6 GB, for two videos at a time |
 | `--cpu 2` | 2 CPU cores for FFmpeg; two videos can be decoded at once |
 | `--timeout 900` | Allows up to 15 minutes per request. A transcription keeps its request open and streams progress; most finish in under a minute |
 | `--allow-unauthenticated` | Lets anyone visit the page (Firebase handles login, not Cloud Run) |
@@ -536,8 +537,14 @@ cloudflared tunnel run piano-proxy
 
 ### "Your songs" is empty after a redeploy
 
-- `GCS_BUCKET` is not set (or the service account lacks access), so songs were kept on the instance's temporary disk. See Step 6b and Step 7
+- `GCS_BUCKET` is not set, so songs were kept on the instance's temporary disk. See Step 6b and Step 7
 - Songs saved by the first version of the app (before sheet music) are still listed; they offer their original files and a note to transcribe the video again
+
+### "Your library can't be reached at the moment"
+
+- `GCS_BUCKET` is set, but Firestore or the bucket doesn't answer, or doesn't let the app in. The songs in it are safe, and corrections wait in the browser. The app tries to save a song that was just finished for some minutes; then it has to be transcribed again
+- If it doesn't go away by itself, the log says why, below "The library can't be reached" or "The library could not be opened": `gcloud run services logs read light-to-sheet --region us-central1`
+- Check that the database and the bucket exist (Step 6b) and that the service account has its roles (Step 7)
 
 ### Deployment fails with "build error"
 

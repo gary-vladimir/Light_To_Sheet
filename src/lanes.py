@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from .edges import chunks
 from .keyboard import KeyboardLayout
 from .roll import Roll
 
@@ -87,7 +88,8 @@ def _lane_edges(fit: LaneFit, layout: KeyboardLayout, s: int) -> np.ndarray:
 
 def _pick_rows(activity: np.ndarray, threshold: float, s: int) -> np.ndarray:
     """Rows worth looking at: every lane that is ever used gets its share."""
-    lit = (activity >= threshold).reshape(activity.shape[0], -1, s).mean(axis=2) > 0.5
+    lit = np.concatenate([(activity[part] >= threshold).reshape(part.stop - part.start, -1, s).mean(axis=2) > 0.5
+                          for _, _, part in chunks(len(activity))])
     # A wall of light is a title card or a flash, not music.
     sane = lit.mean(axis=1) < 0.35
     chosen: set[int] = set()
@@ -168,25 +170,17 @@ def fit_lanes(roll: Roll, layout: KeyboardLayout, evidence: np.ndarray, low: flo
 
 
 def bend_roll(roll: Roll, layout: KeyboardLayout, fit: LaneFit) -> Roll:
-    """The same roll with its columns moved to where the blocks are."""
+    """The roll with its columns moved to where the blocks are, in place: there may be no room for two of them."""
     if not fit.moved:
         return roll
     edges = _lane_edges(fit, layout, roll.cols_per_white)
     n = roll.activity.shape[1]
-
-    def bend(image: np.ndarray) -> np.ndarray:
-        out = np.empty((image.shape[0], n) + image.shape[2:], dtype=np.uint8)
-        for r in range(0, image.shape[0], 4096):
-            out[r:r + 4096] = np.clip(_resample(image[r:r + 4096], edges) + 0.5, 0, 255)
-        return out
+    for image in (roll.rgb, roll.activity, roll.confirm):
+        if image is not None:
+            for r in range(0, len(image), 4096):
+                image[r:r + 4096] = np.clip(_resample(image[r:r + 4096], edges) + 0.5, 0, 255)
 
     coverage = roll.coverage if roll.coverage is not None else np.ones(n, np.float32)
     at = np.clip(edges, 0.0, float(n))
     inside = np.clip((at[1:] - at[:-1]) / np.maximum(edges[1:] - edges[:-1], 1e-6), 0.0, 1.0)
-    return replace(
-        roll,
-        rgb=bend(roll.rgb),
-        activity=bend(roll.activity),
-        confirm=bend(roll.confirm) if roll.confirm is not None else None,
-        coverage=(_resample(coverage[None], edges)[0] * inside).astype(np.float32),
-    )
+    return replace(roll, coverage=(_resample(coverage[None], edges)[0] * inside).astype(np.float32))

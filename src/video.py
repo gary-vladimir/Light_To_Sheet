@@ -25,7 +25,9 @@ import numpy as np
 from .errors import VideoError
 
 # Frames are analysed at this width at most. Synthesia-style videos carry no
-# useful detail beyond it, and 4K sources would only cost decode time.
+# useful detail beyond it, and 4K sources would only cost decode time. Upright
+# ones (a phone's recording of its own screen) get no more pixels than one of
+# 1280x720, because the first look has 256 frames in memory at once.
 MAX_ANALYSIS_WIDTH = 1280
 
 
@@ -45,8 +47,12 @@ class VideoInfo:
             return ""
         return f"rotate=a={math.radians(self.tilt):.6f}:ow=iw:oh=ih:c=black:bilinear=1,"
 
-    def analysis_size(self, max_width: int = MAX_ANALYSIS_WIDTH) -> tuple[int, int]:
-        """Frame size used for analysis: never upscaled, even dimensions."""
+    def analysis_size(self) -> tuple[int, int]:
+        """Frame size used for analysis."""
+        return self.size_at(min(MAX_ANALYSIS_WIDTH, int(MAX_ANALYSIS_WIDTH * (9 / 16 * self.width / self.height) ** 0.5)))
+
+    def size_at(self, max_width: int) -> tuple[int, int]:
+        """Frame size for a width: never upscaled, even dimensions."""
         width = min(self.width, max_width)
         width -= width % 2
         height = int(round(self.height * width / self.width))
@@ -75,6 +81,50 @@ def check_ffmpeg() -> None:
         subprocess.run([program, "-version"], stdout=subprocess.DEVNULL, check=True)
 
 
+def run(cmd: list[str], seconds: int, text: bool = False) -> subprocess.CompletedProcess:
+    """Run a program and collect its output. Raises ``subprocess.TimeoutExpired`` if it takes longer.
+
+    Only the seconds count in which we are awake. Cloud Run freezes the app while
+    nobody is connected, for as long as a phone stays locked, and by the clock
+    the time would be up the moment it goes on.
+    """
+    process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text)
+    for _ in range(seconds):
+        try:
+            out, err = process.communicate(timeout=1)       # what has arrived isn't lost if there is more to come
+            return subprocess.CompletedProcess(cmd, process.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            continue
+    process.kill()
+    process.communicate()
+    raise subprocess.TimeoutExpired(cmd, seconds)
+
+
+class Watch:
+    """Ends a program that has given nothing for so many seconds, counted as in ``run``."""
+
+    def __init__(self, process: subprocess.Popen, seconds: int) -> None:
+        self._process, self._patience, self._left = process, seconds, seconds
+        self._over = threading.Event()
+        self.lost = False                       # whether it had to be ended
+        threading.Thread(target=self._wait, daemon=True).start()
+
+    def _wait(self) -> None:
+        while not self._over.wait(1):
+            self._left -= 1
+            if self._left <= 0:
+                self.lost = True
+                self._process.kill()
+                return
+
+    def fed(self) -> None:
+        """Something has arrived."""
+        self._left = self._patience
+
+    def end(self) -> None:
+        self._over.set()
+
+
 def probe(path: str) -> VideoInfo:
     """Read basic stream facts with ffprobe."""
     cmd = [
@@ -85,7 +135,7 @@ def probe(path: str) -> VideoInfo:
         "-of", "json", path,
     ]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        out = run(cmd, 60, text=True)
     except FileNotFoundError as e:
         raise VideoError("FFmpeg is not installed (ffprobe not found).") from e
     except subprocess.TimeoutExpired as e:
@@ -180,18 +230,20 @@ def grab_burst(
         "-vf", f"fps={fps:.6f},{straighten}scale={width}:{height}:flags=area",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
+    # One thread: every other one keeps some pictures of its own, which are 25 MB each in a phone's 4K
+    # recording, and several bursts are read at the same time anyway.
+    cmd[1:1] = ["-threads", "1"]
     # Straight into the array: pictures are big, and collecting them first would take twice the memory.
     frames = np.empty((count, height, width, 3), dtype=np.uint8)
     try:
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     except FileNotFoundError as e:
         raise VideoError("FFmpeg is not installed.") from e
-    stuck = threading.Timer(180, process.kill)
-    stuck.start()
+    watch = Watch(process, 180)
     try:
         got = process.stdout.readinto(memoryview(frames).cast("B"))
     finally:
-        stuck.cancel()
+        watch.end()
         process.kill()
         process.stdout.close()
         process.wait()
