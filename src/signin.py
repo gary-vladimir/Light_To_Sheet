@@ -20,7 +20,8 @@ from .errors import AuthError
 
 log = logging.getLogger(__name__)
 
-firebase_admin.initialize_app()
+# Google's keys are there in a moment or not at all. (It would wait for two minutes.)
+firebase_admin.initialize_app(options={"httpTimeout": 10})
 
 
 def check(token: str) -> dict:
