@@ -836,7 +836,7 @@ def test_a_song_can_be_deleted_while_it_is_being_corrected(busy, tmp_path):
 
 
 def test_only_a_few_wait_for_the_same_song(busy):
-    """Everyone who waits keeps the server, which does eight things at a time, from doing something else."""
+    """Everyone who waits keeps a thread of the server."""
     changes = [busy.meanwhile("PATCH", edits={"deleted": [k]}) for k in range(8)]
     refused = [change.result() for change in islice(as_completed(changes, timeout=30), 5)]
     for status, answer in refused:

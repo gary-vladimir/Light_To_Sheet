@@ -102,7 +102,7 @@ test("an upload that is called off leaves nothing on the server", async () => {
   assert.ok(offsets().length <= 2);
 });
 
-test("a transcription survives a server that is busy, one that forgets, a tunnel and a reload", async () => {
+test("a transcription survives a server that is busy, one that forgets, a tunnel, a reload and a late cancel", async () => {
   const slow = { timeout: 120000 };
   const scene = (name) => page.waitFor((n) => document.querySelector("#app").dataset.scene === n, { args: [name], ...slow });
   const asked = () => gate.took("POST /api/process").length;
@@ -141,15 +141,27 @@ test("a transcription survives a server that is busy, one that forgets, a tunnel
   gate.awake();
   await gate.took.soon("POST /api/process");
   // Then the phone puts the page away. It comes back to the same work.
+  const work = await page.eval(() => sessionStorage.getItem("video2notes.work"));
   await page.reload();
   await scene("studio");
   assert.equal(await page.eval(() => document.querySelector("#song-title").textContent), "ode-to-joy");
   assert.deepEqual([asked(), gate.took("POST /api/uploads").length], [2, 0]);
-  const again = await page.eval(async () => {
-    await fetch(`/api/jobs/${location.hash.slice(1)}`, { method: "DELETE" });
-    return sessionStorage.getItem("video2notes.work");
-  });
-  assert.equal(again, null, "it is over, and doesn't come back a second time");
+  assert.equal(await page.eval(() => sessionStorage.getItem("video2notes.work")), null, "it is over, and doesn't come back a second time");
+  // Somebody cancels in the moment in which it is finished, before the page has heard of that.
+  gate.sleep(Infinity, { of: (path) => path === "/api/process" });
+  const song = await page.eval((order) => {
+    const id = location.hash.slice(1);
+    history.replaceState(null, "", "/");
+    sessionStorage.setItem("video2notes.work", order);
+    return id;
+  }, work);
+  await page.reload();
+  await shown("#work-title");
+  gate.forget();
+  await page.click("#cancel");
+  assert.match(await shown("#start-error"), /^The song was finished already/);
+  await gate.took.soon("GET /api/jobs");                // so that it is in the list
+  await page.eval((id) => fetch(`/api/jobs/${id}`, { method: "DELETE" }), song);
 });
 
 test("a page that was put away comes back to its work, which may be called off or gone by now", async () => {

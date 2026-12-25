@@ -204,11 +204,13 @@ export async function uploadFile(file, onProgress, signal, { patience = 30000 } 
 }
 
 /**
- * Forget a video on the server, and stop what is being done with it. Best effort:
- * the server tidies up by itself in the end. It gets through even if the page is
- * closed right away.
+ * Forget a video on the server, and stop what is being done with it. Resolves to
+ * the id of its song if that was finished a moment before: then it is in the
+ * library. Best effort: the server tidies up by itself in the end. It gets through
+ * even if the page is closed right away.
  */
-export const dropUpload = (id) => request(`/api/uploads/${id}`, { method: "DELETE", keepalive: true }).catch(() => {});
+export const dropUpload = (id) => json(`/api/uploads/${id}`, { method: "DELETE", keepalive: true })
+  .then((answer) => answer?.job_id, () => {});
 
 /** A picture from an uploaded video: query is "t=<seconds>" or "plate=1". */
 export async function getFrame(uploadId, query) {
@@ -250,26 +252,28 @@ export const transcribe = (body, onEvent, signal, options) =>
  */
 async function follow(path, body, onEvent, signal, { again = false, patience = 30000 } = {}) {
   let heard = again ? 0 : undefined;                 // events; undefined: it was never asked for
+  let crowded;                                       // others are listening, and there is no room for us
   for (let begun = 0, vain = 0; ;) {
     let trouble = new ApiError(0, { error: "The connection dropped before the video was finished. Try again.", error_type: "network" });
     try {
       const response = await request(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, after: heard }),
+        body: JSON.stringify({ ...body, after: heard, crowded }),
         signal,
       });
       if (notOurs(response)) throw trouble;
       if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
       for await (const event of eventsOf(response, patience)) {
         vain = 0;
-        if (event.event === "ping") continue;
+        if (event.event === "ping") { crowded = event.crowded; continue; }
         if (event.event === "started") { heard = 0; begun++; }
         heard++;
         if (event.event === "error") throw new ApiError(200, event);
         onEvent(event);
         if (event.event === "done") return event;
       }
+      if (crowded) { await pause(10000, signal); continue; }         // now and then is enough to know how it is going
     } catch (err) {
       if (err.wait) { await pause(err.wait * 1000, signal); continue; }
       if (err.type !== "network" && err.status !== 503) throw err;

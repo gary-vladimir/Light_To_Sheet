@@ -19,14 +19,14 @@ afterEach(async () => { await page.close(); });
 
 const APP = "export const initializeApp = (config) => config;";
 const AUTH = `
-  const google = window.google;          // { user, after, popup, token, slow }: who is signed in, how long it takes to say so, what the window does
+  const google = window.google;          // { user, unsaid, popup, token, slow }: who is signed in, whether that waits for say(), what the window does
   const auth = { get currentUser() { return google.known ? google.user && person(google.user) : null; } };
   const person = (name) => ({ uid: name, displayName: name, email: name + "@example.com", photoURL: "",
     getIdToken: async () => { google.wanted = true; await google.slow; if (google.token) throw Object.assign(new Error(google.token), { code: google.token }); return "token of " + name; } });
   let tell;
   export const getAuth = () => auth;
   export class GoogleAuthProvider {}
-  export function onAuthStateChanged(_, fn) { tell = fn; setTimeout(() => { google.known = true; fn(auth.currentUser); }, google.after); }
+  export function onAuthStateChanged(_, fn) { tell = fn; google.say = () => { google.known = true; fn(auth.currentUser); }; if (!google.unsaid) setTimeout(google.say); }
   export async function signInWithPopup() {
     google.asked = (google.asked || 0) + 1;
     if (google.popup) throw Object.assign(new Error("Firebase: Error (" + google.popup + ")."), { code: google.popup });
@@ -51,19 +51,22 @@ async function firebase() {
 const google = (more) => page.before((settings) => {
   if (location.protocol === "about:") return;
   const changed = sessionStorage.getItem("signed in");
-  window.google = { user: null, after: 0, ...settings, ...(changed && { user: JSON.parse(changed) }) };
+  window.google = { user: null, ...settings, ...(changed && { user: JSON.parse(changed) }) };
 }, more);
 const visible = (selector) => page.eval((s) => { const el = document.querySelector(s); return Boolean(el.getClientRects().length) && getComputedStyle(el).visibility === "visible"; }, selector);
 const songs = () => page.eval(() => document.querySelector("#library").hidden ? 0 : document.querySelectorAll("#library-list li").length);
 const known = () => page.waitFor(() => document.querySelector("#account.known"));
+/** Google says who is signed in, after google({ unsaid: true }). */
+const say = async () => { await page.waitFor(() => Boolean(window.google.say)); await page.eval(() => window.google.say()); };
 const messages = () => page.eval(() => document.querySelector("#start-error").hidden ? "" : document.querySelector("#start-error").innerText);
 
 test("a visitor who isn't signed in wakes nobody up before doing something", async () => {
-  await google({ after: 300 });
+  await google({ unsaid: true });
   await page.goto(gate.url);
   await page.waitFor(() => window.video2notes);
   assert.equal(await visible("#sign-in"), false, "it isn't known yet");
   const height = await page.eval(() => document.querySelector(".topbar").offsetHeight);
+  await say();
   await known();
   assert.equal(await visible("#sign-in"), true);
   assert.equal(await page.eval(() => document.querySelector(".topbar").offsetHeight), height, "and nothing moves when it is");
@@ -75,12 +78,13 @@ test("a visitor who isn't signed in wakes nobody up before doing something", asy
 });
 
 test("a press before that shows at once that it counts, and is carried out after signing in", async () => {
-  await google({ after: 700 });
+  await google({ unsaid: true });
   await page.goto(gate.url);
   await page.waitFor(() => window.video2notes);
   const button = () => page.eval(() => { const b = document.querySelector("#try-sample"); return [b.textContent, b.getAttribute("aria-busy")]; });
   await page.click("#try-sample");
   assert.deepEqual(await button(), ["One moment", "true"]);
+  await say();
   await page.waitFor(() => document.querySelector("#scene-working:not([hidden])"));
   assert.deepEqual(await button(), ["Try it with a sample", null]);
   assert.equal(await page.eval(() => window.google.asked), 1);
@@ -91,11 +95,12 @@ test("a press before that shows at once that it counts, and is carried out after
 });
 
 test("pressed twice before it is known who is signed in, it is still one video", async () => {
-  await google({ user: "ada", after: 700 });
+  await google({ user: "ada", unsaid: true });
   await page.goto(gate.url);
   await page.waitFor(() => window.video2notes);
   await page.click("#try-sample");
   await page.click("#try-sample");
+  await say();
   await gate.took.soon("PUT /api/uploads/");
   await page.sleep(300);
   await page.click("#cancel");
@@ -124,7 +129,7 @@ test("a video that was called off doesn't get in the way of the next one", async
 });
 
 test("when Google doesn't answer at all, the press doesn't hang", async () => {
-  await google({ after: 1e9 });
+  await google({ unsaid: true });
   await page.before(() => {
     const { setTimeout } = window;
     window.setTimeout = (fn, ms, ...more) => setTimeout(fn, ms === 10000 ? 300 : ms, ...more);        // our patience, shortened
@@ -180,16 +185,19 @@ test("signing out clears the screen, whatever was on it", async () => {
 });
 
 test("the songs of the person who was here last show at once, and only while it is the same person", async () => {
-  await google({ user: "ada", after: 600 });
+  await google({ user: "ada", unsaid: true });
   await page.goto(gate.url);
+  await say();
   await page.waitFor(() => document.querySelector("#library-list li"));
   await page.goto("about:blank");
   await page.goto(gate.url);
-  await page.waitFor(() => document.querySelector("#library-list li"), { timeout: 500 });
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  await say();
   await known();
   assert.ok(await songs() > 0);
-  await page.click("#sign-out");
-  await page.waitFor(() => document.querySelector("#library")?.hidden);
+  await page.eval(() => { window.same = true; });
+  await page.click("#sign-out");                    // which loads the page anew
+  await page.waitFor(() => !window.same && document.querySelector("#library")?.hidden);
   assert.equal(await page.eval(() => localStorage.getItem("video2notes.library")), "null");
 
   // Signed out elsewhere, or someone else is signed in now: gone as soon as that is known.
@@ -200,10 +208,11 @@ test("the songs of the person who was here last show at once, and only while it 
       localStorage.setItem("video2notes.library",
         JSON.stringify({ owner: "ada", persistent: true, jobs: [{ job_id: "1", title: "Hers", created_at: "2026-01-01" }] }));
     });
-    await google({ user, after: 300 });
+    await google({ user, unsaid: true });
     await page.goto("about:blank");
     await page.goto(gate.url);
-    await page.waitFor(() => document.querySelector("#library-list li"));
+    await page.waitFor(() => document.querySelector("#library-list").textContent.includes("Hers"));
+    await say();
     await known();
     assert.ok(!(await page.eval(() => document.querySelector("#library-list").textContent)).includes("Hers"));
   }

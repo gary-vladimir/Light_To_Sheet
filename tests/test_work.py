@@ -44,6 +44,41 @@ def test_a_stream_in_which_nothing_happens_stays_open(monkeypatch):
     assert all(event == {"event": "ping"} for event in _events(stream))         # and then it ends
 
 
+def test_connections_that_broke_make_room_for_the_next_ones(monkeypatch):
+    """A phone may lose its connection again and again, and for us the old ones look alive. Each keeps a thread."""
+    monkeypatch.setattr(working, "PING_SECONDS", 0.01)
+    works, go, crowded = Works(), threading.Event(), {"event": "ping", "crowded": True}
+    work = works.start("a", "ana", lambda work: go.wait(5))
+    streams = [work.listen() for _ in range(5)]
+    assert _events(next(stream) for stream in streams) == [{"event": "ping"}] * 5
+    assert _events(streams[0]) == _events(streams[1]) == [crowded]
+
+    # Whoever had to go may ask again, and hears what there is. But nobody has to go because of that.
+    work.say("progress")
+    assert _events(work.listen(crowded=True)) == [{"event": "progress"}, crowded]
+    assert _events(work.listen(after=1, crowded=True)) == [crowded]
+    assert _events(next(stream) for stream in streams[2:]) == [{"event": "progress"}] * 3
+    streams[3].close()                               # until there is room again
+    back = work.listen(after=1, crowded=True)
+    assert _events(next(stream) for stream in (streams[2], streams[4], back)) == [{"event": "ping"}] * 3
+    go.set()
+
+
+def test_the_same_work_asked_for_twice_at_once_is_done_once():
+    works, go, runs, spare = Works(), threading.Event(), [], []
+
+    def run(work):
+        runs.append(work)
+        go.wait(5)
+        work.say("done")
+
+    first = works.start("a", "ana", run, otherwise=lambda: spare.append("first"))
+    second = works.start("a", "ana", run, otherwise=lambda: spare.append("second"))
+    go.set()
+    assert _events(first.listen()) == _events(second.listen()) == [{"event": "done"}]
+    assert len(runs) == 1 and spare == ["second"]
+
+
 def test_work_is_called_off_by_its_video():
     works, ready, go = Works(), threading.Event(), threading.Event()
     ended = []
@@ -59,12 +94,33 @@ def test_work_is_called_off_by_its_video():
 
     one = works.start("a", "ana", run, video="v1")
     ready.wait(5)
-    works.stop("v1")
+    works.stop("v1", "ben")
+    assert not one.stopped, "that is Ana's"
+    works.stop("v1", "ana")
     go.set()
     list(one.listen())
     assert ended == ["stopped"]
     list(works.start("b", "ana", run, video="v2").listen())
     assert ended == ["stopped"]
+
+
+def test_what_is_finished_cannot_be_called_off_any_more():
+    works, late = Works(), []
+
+    def run(work):
+        if late:
+            work.finish()
+        assert works.stop("v", "ana") == (late[0] if late else None)
+        try:
+            work.finish()
+            work.say("done")
+        except Stopped:
+            work.say("stopped")
+
+    assert _events(works.start("a", "ana", run, video="v").listen()) == [{"event": "stopped"}]
+    late.append("b")
+    assert _events(works.start("b", "ana", run, video="v").listen()) == [{"event": "done"}]
+    assert works.stop("v", "ana") == "b" and works.stop("v", "ben") is None
 
 
 def test_work_that_breaks_off_is_over(monkeypatch):

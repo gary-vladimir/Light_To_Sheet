@@ -10,8 +10,13 @@
 
 # - workers 1: one process, so uploads, progress streams and the in-memory rate
 #   limiter all live in the same place
-# - threads 8: a transcription holds one request open while it streams progress;
-#   the rest keep the library, downloads and uploads responsive
+# - threads 40: every open request keeps one, and hearing how a video is read takes
+#   minutes. Some belong to phones that are long gone (src/patience.py, src/work.py).
+#   When none is left, nobody gets the page. They mostly wait, and that takes less
+#   than a megabyte each
+# - keep-alive 0: each connection carries one request. So what is left of a request
+#   that was refused can't be mistaken for the next one, and Google never sends one
+#   into a connection that is being closed here at that moment
 # - timeout 0: Cloud Run ends requests that take too long. Between requests it
 #   gives the app hardly any processor time, which gunicorn would mistake for a
 #   worker that hangs
@@ -24,7 +29,8 @@ exec gunicorn \
     --bind "0.0.0.0:${PORT:-8080}" \
     --worker-class gthread \
     --workers 1 \
-    --threads 8 \
+    --threads 40 \
+    --keep-alive 0 \
     --timeout 0 \
     --no-control-socket \
     app:app
