@@ -298,6 +298,16 @@ def test_the_first_note_of_each_hand_has_a_number(songs):
         assert first.find("notations/technical/fingering") is not None
 
 
+def test_a_chord_on_the_page_is_one_grip():
+    """However unevenly it was struck. Here the top note of every second chord comes early, and stands above the others all the same."""
+    notes = [Note(midi=pitch(name), start=.5 * i + (.06 if i % 2 and name != "Bb5" else 0), end=.5 * i + .45)
+             for i in range(16) for name in ("A4", "C5", "F5", "A5", "Bb5")]
+    song = interpret(numbered(notes), Settings(fingering=True, split_point=48))
+    for i in range(16):
+        chord = sorted((n for n in song.notes_list() if abs(n["start"] - .5 * i) < .1), key=lambda n: n["midi"])
+        assert [n.get("finger") for n in chord] == [1, 2, 3, 4, 5]
+
+
 def test_corrected_notes_are_fingered_too():
     """A note written in by hand has its finger, and the others make room for it."""
     notes = numbered(as_notes(demo_song(seconds=20)))

@@ -102,11 +102,12 @@ def _place(pitch: int) -> int:
     return _OCTAVE * (pitch // 12) + _PLACES[pitch % 12]
 
 
-def moments_of(notes, hand: str, window: float = .045) -> list[Moment]:
-    """The hand's line as a list of moments."""
+def moments_of(notes, hand: str, grips: dict | None = None, window: float = .045) -> list[Moment]:
+    """The hand's line as a list of moments. grips: for a note's id, the chord on the page that it belongs to."""
+    grips = grips or {}
     groups: list[list] = []
     for note in sorted((n for n in notes if n.hand == hand), key=lambda n: (n.start, n.midi)):
-        if groups and note.start - groups[-1][0].start <= window:
+        if groups and (note.start - groups[-1][0].start <= window or note.id in grips and grips[note.id] == grips.get(groups[-1][0].id)):
             groups[-1].append(note)
         else:
             groups.append([note])
@@ -396,17 +397,39 @@ def _cheapest(costs: list, moves: list) -> list[int]:
     return line[::-1]
 
 
-def finger_notes(notes, key=None) -> dict[int, int]:
+def finger_notes(notes, key=None, score=None) -> dict[int, int]:
     """The finger (1 is the thumb) for each note by its id. Notes a hand can't reach along with the others have none."""
     player, fingers = Player(), {}
     tonic = None if key is None else (7 * key.fifths + 9 * key.minor) % 12
-    for hand in "RL":
-        moments = moments_of(notes, hand)
+    for hand, staff in (("R", TREBLE), ("L", BASS)):
+        moments = moments_of(notes, hand, _grips(score, staff) if score else {})
         for moment, way in zip(moments, player.play(moments, None if tonic is None else _pitch(tonic, hand) % 12)):
             for (_, _, how), ids, finger in zip(moment.keys, moment.ids, way):
                 if how == STRUCK and finger:
                     fingers.update((i, int(finger)) for i in ids)
     return fingers
+
+
+def _chords(score, staff: int):
+    """What a staff's hand plays: when, in ticks, and the symbols it is written with."""
+    for bar, measure in enumerate(score.measures):
+        together: dict[int, list] = {}
+        for segment in (s for voice in measure.voices(staff) for s in voice):
+            if not segment.is_rest and not segment.tie_in:
+                together.setdefault(segment.start, []).append(segment)
+        for start, chord in sorted(together.items()):
+            yield bar * score.measure_ticks + start, chord
+
+
+def _grips(score, staff: int) -> dict[int, int]:
+    """Which notes are one chord on the page, and so one grip, however unevenly they were struck. A chord
+    rolled because no hand can hold it isn't: the hand goes through it."""
+    grips = {}
+    for now, chord in _chords(score, staff):
+        keys = {_place(midi) for s in chord for midi in s.pitches}
+        if not any(s.rolled for s in chord) or len(keys) <= 5 and max(keys) - min(keys) <= 9 * _KEY:
+            grips.update((i, now) for s in chord for i in s.ids)
+    return grips
 
 
 def write_fingers(score, fingers: dict[int, int]) -> None:
@@ -421,21 +444,15 @@ def write_fingers(score, fingers: dict[int, int]) -> None:
     for staff, hand in ((TREBLE, "R"), (BASS, "L")):
         lying: list = []                           # (place, finger) of the notes just played
         until, lately = 0, {}                      # when they end; what was printed, and when
-        for bar, measure in enumerate(score.measures):
-            together: dict[int, list] = {}
-            for segment in (s for voice in measure.voices(staff) for s in voice):
-                if not segment.is_rest and not segment.tie_in:
-                    together.setdefault(segment.start, []).append(segment)
-            for start, segments in sorted(together.items()):
-                played = sorted((_place(_pitch(midi, hand)), fingers.get(i, 0)) for s in segments for midi, i in zip(s.pitches, s.ids))
-                now = bar * score.measure_ticks + start
-                rested, until = now - until >= 2 * score.beat_ticks, now + max(s.ticks for s in segments)
-                what, expected = _expected(played, lying)
-                if not lying or rested or not (expected or now - lately.get(what, -_FORGOTTEN) < _FORGOTTEN):
-                    lately[what] = now
-                    for segment in segments:
-                        segment.fingers = tuple(fingers.get(i, 0) for i in segment.ids)
-                lying = played
+        for now, chord in _chords(score, staff):
+            played = sorted((_place(_pitch(midi, hand)), fingers.get(i, 0)) for s in chord for midi, i in zip(s.pitches, s.ids))
+            rested, until = now - until >= 2 * score.beat_ticks, now + max(s.ticks for s in chord)
+            what, expected = _expected(played, lying)
+            if not lying or rested or not (expected or now - lately.get(what, -_FORGOTTEN) < _FORGOTTEN):
+                lately[what] = now
+                for segment in chord:
+                    segment.fingers = tuple(fingers.get(i, 0) for i in segment.ids)
+            lying = played
 
 
 def _expected(played: list, lying: list) -> tuple:

@@ -31,9 +31,7 @@ export function mend(library) {
     return found;
   };
   MusicSheetCalculator.prototype.calculateFingerings = function () {
-    for (const staff of this.musicSystems.flatMap((system) => system.StaffLines)) {
-      for (const bar of staff.Measures) for (const entry of bar.staffEntries) placeFingers(entry, bar, staff, library);
-    }
+    for (const staff of this.musicSystems.flatMap((system) => system.StaffLines)) placeFingers(staff, this.rules, library);
   };
 }
 
@@ -42,24 +40,36 @@ export function mend(library) {
  * order of the keys, whichever voices these belong to. They keep clear of the
  * stems: beside one, a 1 would look like two.
  */
-function placeFingers(entry, bar, staff, { GraphicalLabel, Label, TextAlignmentEnum }) {
-  const rules = bar.rules, edge = staff.SkyBottomLineCalculator, above = bar.isUpperStaffOfInstrument();
-  const x = bar.PositionAndShape.RelativePosition.x + entry.PositionAndShape.RelativePosition.x;
-  const side = above ? TextAlignmentEnum.CenterBottom : TextAlignmentEnum.CenterTop;
-  const fingers = entry.graphicalVoiceEntries.flatMap((voice) => voice.parentVoiceEntry.TechnicalInstructions);
-  fingers.sort((a, b) => (a.sourceNote.Pitch.getHalfTone() - b.sourceNote.Pitch.getHalfTone()) * (above ? 1 : -1));
-  entry.FingeringEntries = fingers.map(({ value }, i) => {
-    const label = new GraphicalLabel(new Label(value, side), rules.FingeringTextSize, side, rules, staff.PositionAndShape);
-    const place = label.PositionAndShape, gap = i ? rules.FingeringPaddingY : 0.1;
-    label.setLabelPositionAndShapeBorders();
-    place.RelativePosition.x = x;
-    place.RelativePosition.y = above ? edge.getSkyLineMinInRange(x - 1, x + 1) - gap : edge.getBottomLineMaxInRange(x - 1, x + 1) + gap;
-    place.calculateBoundingBox();
-    const from = x + place.BorderLeft, to = x + place.BorderRight;
-    if (above) edge.updateSkyLineInRange(from, to, place.RelativePosition.y + place.BorderTop);
-    else edge.updateBottomLineInRange(from, to, place.RelativePosition.y + place.BorderBottom);
-    return label;
-  });
+function placeFingers(staff, rules, { GraphicalLabel, Label, TextAlignmentEnum }) {
+  const edge = staff.SkyBottomLineCalculator, above = staff.Measures[0].isUpperStaffOfInstrument();
+  const side = above ? TextAlignmentEnum.CenterBottom : TextAlignmentEnum.CenterTop, away = above ? -1 : 1;
+  const chords = staff.Measures.flatMap((bar) => bar.staffEntries.map((entry) => {
+    const x = bar.PositionAndShape.RelativePosition.x + entry.PositionAndShape.RelativePosition.x;
+    const fingers = entry.graphicalVoiceEntries.flatMap((voice) => voice.parentVoiceEntry.TechnicalInstructions);
+    fingers.sort((a, b) => (b.sourceNote.Pitch.getHalfTone() - a.sourceNote.Pitch.getHalfTone()) * away);
+    // Looked up before there is any number, or the numbers would push each other further and further out.
+    const from = above ? edge.getSkyLineMinInRange(x - 1, x + 1) : edge.getBottomLineMaxInRange(x - 1, x + 1);
+    return { entry, fingers, x, from: from + 0.1 * away };
+  }));
+  let last = { right: -Infinity };
+  for (const { entry, fingers, x, from } of chords.filter((chord) => chord.fingers.length)) {
+    let y = from;
+    entry.FingeringEntries = fingers.map(({ value }, i) => {
+      const label = new GraphicalLabel(new Label(value, side), rules.FingeringTextSize, side, rules, staff.PositionAndShape);
+      label.setLabelPositionAndShapeBorders();
+      const place = label.PositionAndShape, left = x + place.BorderLeft, right = x + place.BorderRight;
+      if (!i && left < last.right && y * away < last.y * away) y = last.y;
+      place.RelativePosition.x = x;
+      place.RelativePosition.y = y;
+      place.calculateBoundingBox();
+      y += (above ? place.BorderTop : place.BorderBottom);
+      if (above) edge.updateSkyLineInRange(left, right, y);
+      else edge.updateBottomLineInRange(left, right, y);
+      if (i === fingers.length - 1) last = { right, y };
+      y += rules.FingeringPaddingY * away;
+      return label;
+    });
+  }
 }
 
 // Distances are in staff spaces, the unit of an engraver and of the library.
