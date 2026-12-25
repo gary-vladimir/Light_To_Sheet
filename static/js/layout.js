@@ -8,9 +8,11 @@ import { shortcut, showShortcuts } from "./keys.js";
 import { on, player, sheet, state } from "./studio.js";
 import { SHARE, nextView, shareAfter, shareAt, viewFor } from "./views.js";
 import { wentRound } from "./follow.js";
-import { STEPS, onsetsPerBar, zoomFor } from "./notesize.js";
+import { countOnsets, nextStep, zoomFor } from "./notesize.js";
 
-const small = window.matchMedia("(max-width: 900px)");
+// Small: a phone, on its side or not, or a tablet held upright. (app.css asks the same questions.)
+const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
+const small = window.matchMedia(`(max-width: 900px), ${lying.media}`);
 // A tablet held upright: small, but with room for one pane above the other.
 const upright = window.matchMedia("(min-width: 640px) and (min-height: 860px)");
 const benches = $("benches"), divider = $("divider");
@@ -154,40 +156,40 @@ on("frame", (time) => {
 });
 
 // ---- how large the notes are ----------------------------------------------
-const lying = window.matchMedia("(max-height: 500px) and (max-width: 1000px)");
-let onsets = 0;                    // how much happens in a bar of this song
+let onsets;                        // how much happens in the bars of this song
 on("song", (doc) => {
+  // On a phone lying on its side the time signature stands for all that is in force.
+  $("time-sign").replaceChildren(...doc.music.time_signature_name.split("/").map((n) => Object.assign(document.createElement("span"), { textContent: n })));
   // Not after every correction: the notes would change their size a little each time.
-  const now = onsetsPerBar(doc.music.noteheads);
-  if (Math.abs(now / onsets - 1) > 0.15 || !onsets) onsets = now;
+  const now = countOnsets(doc.music.noteheads);
+  if (!onsets || !now || Math.abs(now.mean / onsets.mean - 1) > 0.15) onsets = now;
 });
-const sizeFor = (width, step) => zoomFor(width, { onsets: onsets || undefined, lying: lying.matches, step });
+const sizeFor = (width, step) => zoomFor(width, { height: window.innerHeight, lying: lying.matches, onsets, step });
 sheet.zoom = (width) => sizeFor(width, recall("notes", 0));
 
-function writeLarger(by) {
-  if (!canWrite(by)) return;
-  remember("notes", recall("notes", 0) + by);
-  markSizes();
-  sheet.engrave();
-}
-
-/** Whether the notes can be a step larger (1) or smaller (-1) than they are. */
-function canWrite(by) {
-  const width = $("osmd").clientWidth || 800, step = recall("notes", 0);
-  return step + by >= STEPS.least && step + by <= STEPS.most && sizeFor(width, step + by) !== sizeFor(width, step);
-}
+const sizes = { "notes-smaller": -1, "notes-larger": 1 };
+const nextSize = (by) => nextStep(recall("notes", 0), by, (step) => sizeFor($("osmd").clientWidth || 800, step));
 function markSizes() {
-  for (const [id, by] of [["notes-smaller", -1], ["notes-larger", 1]]) $(id).setAttribute("aria-disabled", String(!canWrite(by)));
+  for (const [id, by] of Object.entries(sizes)) $(id).setAttribute("aria-disabled", String(nextSize(by) === null));
 }
-$("notes-smaller").addEventListener("click", () => writeLarger(-1));
-$("notes-larger").addEventListener("click", () => writeLarger(1));
+for (const [id, by] of Object.entries(sizes)) {
+  $(id).addEventListener("click", () => {
+    const step = nextSize(by);
+    if (step === null) return;
+    remember("notes", step);
+    markSizes();
+    sheet.engrave();
+  });
+}
 on("drawn", markSizes);
 
 // ---- little room --------------------------------------------------------
-// On a phone the tools and the facts about the song are in the menu.
+// On a phone the tools and the facts about the song are in the menu, and the
+// way back to the detected notation is where it can be changed.
 function place() {
   (small.matches ? $("song-about") : $("song")).append($("song-facts"));
   if (small.matches) $("song-panel").prepend($("studio-tools")); else $("head-end").prepend($("studio-tools"));
+  if (small.matches) $("notation").append($("reset-notation")); else $("notation-more").after($("reset-notation"));
   arrange();
 }
 for (const query of [small, upright]) query.addEventListener("change", place);
