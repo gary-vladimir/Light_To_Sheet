@@ -124,7 +124,7 @@ function changeOver() {
 
 if (workers) {
   workers.addEventListener("message", ({ data }) => {
-    if (!data || !data.version || data.version === VERSION) return;
+    if (!data || data.version === undefined || data.version === VERSION) return;
     newer = true;
     changeOver();
   });
@@ -137,5 +137,5 @@ document.addEventListener("visibilitychange", async () => {
   }
   const away = Date.now() - left;
   setTimeout(() => { if (!document.hidden) server.wake(); }, 1000);      // not for a tab that is only passed by
-  if (away > LONG && workers) (await workers.getRegistration("/"))?.update().catch(() => {});
+  if (away > LONG) workers?.controller?.postMessage({ look: true });
 });

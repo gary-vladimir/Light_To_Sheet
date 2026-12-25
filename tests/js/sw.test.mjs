@@ -43,7 +43,8 @@ function start(net) {
   const self = {
     PAGE: { version: OURS, files: ["js/main.js", "css/app.css"] },
     location: new URL(HERE), addEventListener: (type, fn) => { listeners[type] = fn; }, skipWaiting: async () => { did.skipped = true; },
-    registration: { update: async () => { did.updates++; }, navigationPreload: { enable: async () => { did.preload = true; } } },
+    registration: { update: async () => { did.updates++; }, unregister: async () => { did.left = true; },
+      navigationPreload: { enable: async () => { did.preload = true; } } },
     clients: { claim: async () => {}, matchAll: async () => [{ postMessage: (message) => did.told.push(message) }] },
   };
   vm.runInNewContext(SOURCE, { self, caches, fetch, URL, Response, Error, setTimeout, console });
@@ -61,6 +62,7 @@ function start(net) {
 const server = (version = OURS) => async (url) => {
   const { pathname } = new URL(url);
   if (pathname === "/") return html(version);
+  if (pathname === "/sw.js") return new Response("a worker");
   return pathname.startsWith(`/static/${version}/`) ? new Response(`file of ${version}`) : new Response("gone", { status: 404 });
 };
 async function installed(net = server()) {
@@ -143,9 +145,41 @@ test("another version on the server is fetched for the next visit, however late 
   await settled();
   mock.timers.tick(1000);
   assert.match(await (await slow.answer).text(), new RegExp(OURS));
+  worker.network(server(NEXT));
   wake(html(NEXT));                                     // the page may be closed by now
   await slow.done();
   assert.equal(worker.did.updates, 2);
+  await worker.send("message", { data: { look: true } }).done();      // or it has been open for days
+  assert.equal(worker.did.updates, 3);
+  assert.ok(!worker.did.left);
+});
+
+test("back at a version from before there was a worker, it goes, with all that it kept", async () => {
+  const before = async (url) => (new URL(url).pathname === "/" ? new Response("the page of yesterday") : new Response("Not Found", { status: 404 }));
+  const worker = await installed();
+  await worker.caches.open("others");
+  worker.did.told.length = 0;
+  worker.network(before);
+  const visit = worker.visit();
+  assert.equal(await (await visit.answer).text(), "the page of yesterday");
+  await visit.done();
+  assert.ok(worker.did.left);
+  assert.equal(worker.did.updates, 0);
+  assert.deepEqual(await worker.caches.keys(), []);
+  assert.deepEqual({ ...worker.did.told[0] }, { version: "" }, "a page that is open hears of it");
+
+  // An error is no version, and neither is a server that says nothing about its worker.
+  for (const status of [404, 403, 503]) {
+    const other = await installed();
+    other.network(async (url) => (new URL(url).pathname === "/" && status !== 503 ? new Response("no", { status }) : new Response("Error", { status })));
+    await other.visit().done();
+    assert.ok(!other.did.left, String(status));
+  }
+  const half = await installed();
+  half.network(async (url) => (new URL(url).pathname === "/" ? html(NEXT) : new Response("Error", { status: 503 })));
+  await half.visit().done();
+  assert.ok(!half.did.left);
+  assert.equal((await half.caches.keys()).length, 1);
 });
 
 test("a request the browser has already sent ahead is used", async () => {
