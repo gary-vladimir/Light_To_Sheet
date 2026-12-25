@@ -153,7 +153,7 @@ Set the proxy URL and API key as environment variables on your Cloud Run service
 ```bash
 gcloud run services update light-to-sheet \
   --region us-central1 \
-  --set-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-secret-from-step-1"
+  --update-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-secret-from-step-1"
 ```
 
 **That's it!** Pasting a YouTube link into your web app will now work.

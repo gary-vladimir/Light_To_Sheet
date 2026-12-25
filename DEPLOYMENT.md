@@ -372,7 +372,7 @@ For full setup instructions, see **[DOWNLOAD_PROXY_SETUP.md](DOWNLOAD_PROXY_SETU
 ```bash
 gcloud run services update light-to-sheet \
   --region us-central1 \
-  --set-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-key"
+  --update-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-key"
 ```
 
 The proxy URL `proxy.video2notes.app` is permanent — it never changes when you restart the tunnel.
