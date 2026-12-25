@@ -79,6 +79,38 @@ test("so is a setting, and pressing twice prints once", async () => {
   await engraved();
 });
 
+test("so is a correction, and a file has it too", async () => {
+  const pitches = (xml) => xml.split("<pitch>").length;
+  const before = await page.eval(() => { window.printed = []; window.slow = 800; return window.video2notes.sheet.xml; });
+  const spot = await page.eval(() => {
+    const { roll, player } = window.video2notes, box = roll.canvas.getBoundingClientRect(), g = roll.geometry();
+    const note = roll.notes.find((n) => {
+      const [left, width] = g.blockX(n.midi), y = (g.yOf(n.start) + g.yOf(n.end)) / 2;
+      return n.start > player.time && y > 20 && y < g.laneH - 10 && roll.noteAt(left + width / 2, y)?.id === n.id;
+    });
+    const [left, width] = g.blockX(note.midi);
+    return { x: box.left + left + width / 2, y: box.top + (g.yOf(note.start) + g.yOf(note.end)) / 2 };
+  });
+  await page.click(spot);
+  await page.key("Delete");
+  await press("Print");
+  await page.waitFor(() => window.printed.length, { timeout: 30000 });
+  assert.ok(pitches(await page.eval(() => window.printed[0])) < pitches(before));
+  assert.equal(await page.eval(() => window.video2notes.state.job.transcription.edits.deleted.length), 1);
+
+  await page.key("z", { meta: true });
+  await page.eval(() => {
+    window.saved = null;
+    URL.createObjectURL = (blob) => { window.saved = blob; return "data:,"; };
+    HTMLAnchorElement.prototype.click = () => {};
+  });
+  await press("Download MusicXML");
+  await page.waitFor(() => window.saved, { timeout: 30000 });
+  assert.equal(pitches(await page.eval(() => window.saved.text())), pitches(before));
+  await page.eval(() => { window.slow = 0; });
+  await engraved();
+});
+
 test("another song's score is not shown under this one's title", async () => {
   await page.eval(() => { window.hold = new Promise((go) => { window.letGo = go; }); });
   await page.eval((id) => { location.hash = id; }, SECOND);
