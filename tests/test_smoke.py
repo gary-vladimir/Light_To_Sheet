@@ -112,13 +112,13 @@ def test_a_key_that_takes_over_from_the_ones_beside_it_is_no_doubt():
 
 
 @pytest.mark.parametrize("what, crack", [
-    ({}, True), ({"seconds": 0.09}, False), ({"clear_ends": True}, False), ({"beside": False}, False), ({"left": 0.7}, False)])
+    ({}, True), ({"seconds": 0.09}, False), ({"clear_ends": True}, False), ({"company": 0.5}, False), ({"left": 0.7}, False)])
 def test_what_opens_between_two_blocks_is_no_note(what, crack):
     # Where a block fades out beside another one, the black key between them seems to light up for a moment.
     # A very short note is only left out if everything speaks against it.
-    seen = {"seconds": 0.06, "came": 0.33, "left": 0.33, "clear_ends": False, "touches": False, "beside": True, **what}
+    seen = {"seconds": 0.06, "came": 0.33, "left": 0.33, "clear_ends": False, "touches": False, "company": 1.0, **what}
     note = Note(70, 22.09, 22.09 + seen.pop("seconds"))
-    assert _Block(note, is_black=True, light=250.0, company=1.0, tiny=False, **seen).is_crack == crack
+    assert _Block(note, is_black=True, light=250.0, tiny=False, **seen).is_crack == crack
 
 
 @pytest.mark.parametrize("start, end, is_note", [(3.0, 3.4, False), (3.02, 3.4, False), (3.42, 3.52, True), (3.45, 3.6, True)])
@@ -131,6 +131,19 @@ def test_only_what_comes_and_goes_with_the_block_beside_it_is_its_shine(start, e
     s = score(COMPANY + [bright, dim] if is_note else COMPANY + [bright], notes, 0.03)
     assert not s.missed and not s.extra
     assert not maybe
+
+
+@pytest.mark.parametrize("midi, aside", [(61, -1), (61, 0), (61, 1), (66, 0), (66, 1)])
+def test_a_black_key_in_thin_smoke_is_no_doubt(midi, aside):
+    # Its block is narrow, and not always exactly where the lane says: its middle tells for sure.
+    song, block = COMPANY + [TruthNote(midi, 3.0, 3.4)], _paint([TruthNote(midi, 3.0, 3.4)])
+    roll = _over(_paint(COMPANY), replace(block, activity=np.roll(block.activity, aside, axis=1),
+                                          confirm=np.roll(block.confirm, aside, axis=1)))
+    for look in (roll.activity, roll.confirm):
+        _smoke(look, midi, 2.0, 5.0, light=90)
+    notes, maybe = _read(roll)
+    assert score(song, notes, 0.02).recall == score(song, notes, 0.02).precision == 1.0
+    assert not maybe and not any(n.unsure for n in notes)
 
 
 def test_smoke_alone_is_no_note():

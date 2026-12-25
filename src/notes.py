@@ -326,7 +326,7 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
     notes, strays = _drop_strays(notes)
 
     doubtful = [b for b in blocks if b.only_left] + _look_again(reader, roll, edges, seen, busy)
-    maybe = _worth_asking([b for b in doubtful if not (b.beside and b.light < 0.75 * usual[b.is_black])], notes)
+    maybe = _worth_asking([b for b in doubtful if not (b.in_company and b.light < 0.75 * usual[b.is_black])], notes)
     for b in real:
         if b.is_thin:
             b.note.unsure, b.note.why = True, "Hard to make out in the smoke"
@@ -399,8 +399,7 @@ class _Block:
     clear_ends: bool    # both could be judged: the blocks beside it weren't in the way
     light: float        # how bright it is where nothing else shines, without the smoke behind it
     touches: bool       # it follows another block of its key without a rest
-    beside: bool        # there is a block right beside it when it comes
-    company: float      # for how much of its time there is one (0..1)
+    company: float      # for how much of its time there is a block right beside it (0..1)
     tiny: bool          # shorter than notes usually are
 
     @property
@@ -409,9 +408,14 @@ class _Block:
         return self.touches or self.came >= FAINT
 
     @property
+    def in_company(self) -> bool:
+        """Whether there is a block right beside it nearly all the while."""
+        return self.company > 0.8
+
+    @property
     def only_left(self) -> bool:
-        """Whether it was seen to go, but not to come. Beside another block that takes more to be believed."""
-        return not self.arrived and self.left >= (THIN if self.beside else FAINT)
+        """Whether it was seen to go, but not to come. In company that takes more to be believed."""
+        return not self.arrived and self.left >= (THIN if self.in_company else FAINT)
 
     @property
     def is_thin(self) -> bool:
@@ -424,7 +428,7 @@ class _Block:
 
         That is very short, and the two hide where it would begin or end.
         """
-        return self.is_thin and self.beside and not self.clear_ends and self.note.duration < MIN_DOUBT_SECONDS
+        return self.is_thin and self.in_company and not self.clear_ends and self.note.duration < MIN_DOUBT_SECONDS
 
     def is_shine(self, usual: dict[bool, float]) -> bool:
         """Whether it is only the edge of the block beside it, shining on smoke.
@@ -432,7 +436,7 @@ class _Block:
         That comes and goes with the block, but its light is much weaker than
         that of other blocks on such keys.
         """
-        return (self.company > 0.8 and not self.touches and self.light < 0.55 * usual[self.is_black]
+        return (self.in_company and not self.touches and self.light < 0.55 * usual[self.is_black]
                 and (self.tiny or max(self.came, self.left) < CLEAR))
 
 
@@ -495,7 +499,8 @@ class _Reader:
         """
         n_rows = len(seen)
         white_on, black_on, busy = self._keys_on(edges.light, seen, roll.rows_per_second)
-        own = _OwnColumns(white_on, black_on, self.footprints, self.sharp)
+        cores = {key.midi: lane.core for key, lane in self.lanes}
+        own = _OwnColumns(white_on, black_on, self.footprints, cores, self.sharp)
         min_rows = max(2, int(round(MIN_NOTE_SECONDS * roll.rows_per_second)))
         max_seam = max(4, int(round(MAX_SEAM_SECONDS * roll.rows_per_second)))
 
@@ -517,11 +522,7 @@ class _Reader:
                 """Where a block really starts (-1) or ends (+1), judged by what only it lights up."""
                 row = a if direction < 0 else b
                 first, last = max(row - 40, 0), min(row + 40, n_rows)
-                columns, alone = own.of(key, row)
-                # The middle of a block tells best: its corners may be rounded.
-                middle = alone & (columns >= lane.core.start) & (columns < lane.core.stop)
-                columns = columns[middle if middle.any() else alone if alone.any() else ~alone]
-                profile = light(columns, first, last)
+                profile = light(own.middle(key, row), first, last)
                 return first + _refine_edge(profile, max(a - first, 0), min(b, last) - first, direction, limit - first)
 
             previous_end = 0
@@ -564,7 +565,7 @@ class _Reader:
                         color=(int(bgr[2]), int(bgr[1]), int(bgr[0])),
                     )
                     blocks.append(_Block(note, key.is_black, came, left, clear_ends, bright, touches,
-                                         own.beside(key, r0), own.company(key, r0, r1), b - a < min_rows))
+                                         own.company(key, r0, r1), b - a < min_rows))
                     previous_end = b
         return blocks, busy
 
@@ -572,8 +573,10 @@ class _Reader:
 class _OwnColumns:
     """The columns of the roll that show one key's block and nothing of the blocks beside it."""
 
-    def __init__(self, white_on: np.ndarray, black_on: np.ndarray, footprints: np.ndarray, sharp: float) -> None:
-        self.white_on, self.black_on, self.footprints, self.sharp = white_on, black_on, footprints, sharp
+    def __init__(self, white_on: np.ndarray, black_on: np.ndarray, footprints: np.ndarray, cores: dict[int, slice],
+                 sharp: float) -> None:
+        self.white_on, self.black_on, self.footprints = white_on, black_on, footprints
+        self.cores, self.sharp = cores, sharp
         self.n_white, _, self.s = footprints.shape
 
     def _reaching(self, span: int) -> Iterator[tuple[int, np.ndarray]]:
@@ -602,9 +605,6 @@ class _OwnColumns:
             alone.append(self.footprints[span, self._around(span, row) & ~bit][block] <= 0.35)
         return np.concatenate(columns), np.concatenate(alone)
 
-    def beside(self, key, row: int) -> bool:
-        return any(self._around(span, row) & ~bit for span, bit in self._spans(key))
-
     def company(self, key, first: int, last: int) -> float:
         """For how much of the time between two rows there is a block right beside this one."""
         others = [on[first:last] for span, own in self._spans(key) for bit, on in self._reaching(span) if bit != own]
@@ -620,6 +620,16 @@ class _OwnColumns:
         columns, alone = self.of(key, row)
         return columns[alone] if alone.any() else columns
 
+    def middle(self, key, row: int) -> np.ndarray:
+        """Those of them in the middle of the block, if there are any.
+
+        They tell best when it comes and goes: its corners may be rounded, and
+        its sides aren't always exactly where the lane says.
+        """
+        columns = self.alone(key, row)
+        middle = (columns >= self.cores[key.midi].start) & (columns < self.cores[key.midi].stop)
+        return columns[middle] if middle.any() else columns
+
     def level(self, image: np.ndarray, key, first: int, last: int) -> float:
         """How bright a block is between two rows."""
         middle = slice(first, last) if last - first < 24 else slice(first, last, (last - first) // 12)
@@ -630,12 +640,10 @@ class _OwnColumns:
 
         None if that can't be told, because the blocks beside it are in the way.
         """
-        columns, alone = self.of(key, row)
-        if alone.any():
-            columns = columns[alone]
+        columns = self.middle(key, row)
         step = steps[max(row - 3, 0):row + 4, columns].max(axis=0).mean()
         share = float(step) / max(float(np.median(seen[first:last, columns])), 40.0) / self.sharp
-        return share if alone.any() or share >= CLEAR else None
+        return share if self.of(key, row)[1].any() or share >= CLEAR else None
 
 
 def _drop_rattles(notes: list[Note]) -> tuple[list[Note], int]:
