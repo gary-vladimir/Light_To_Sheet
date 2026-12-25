@@ -298,6 +298,7 @@ for (const type of ["state", "seek", "ended", "hands", "loop"]) {
 }
 
 function frame() {
+  requestAnimationFrame(frame);                    // first: if something goes wrong below, the page doesn't stand still for good
   if (scene() === "studio" && (player.playing || state.dirty)) {
     state.dirty = false;
     if (!state.covered) {
@@ -307,7 +308,6 @@ function frame() {
     }
     emit("frame", player.time);
   }
-  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
