@@ -7,6 +7,7 @@
 /** Mend the library itself, once, as soon as it is there. */
 export function mend(library) {
   mendText(library);
+  mendTitle(library);
   mendRests(library);
   mendColumns(library);
   mendWidths(library);
@@ -23,6 +24,67 @@ export function mend(library) {
 function mendText({ VexFlowConverter }) {
   const { font } = VexFlowConverter;
   VexFlowConverter.font = (...asked) => font.apply(VexFlowConverter, asked).replace(`'${FONTS}'`, FONTS);
+}
+
+/**
+ * Titles from the web are long. The library writes any title in one line, and
+ * lets both ends of it run off the paper. Here it is broken between words into
+ * two lines; if these are too long its letters get smaller, and then there is a
+ * third. This happens at every drawing, so it suits the width of each.
+ */
+function mendTitle({ VexFlowMusicSheetCalculator, GraphicalLabel, Label }) {
+  const { prototype: calculator } = VexFlowMusicSheetCalculator, { calculateSheetLabelBoundingBoxes } = calculator;
+  calculator.calculateSheetLabelBoundingBoxes = function () {
+    calculateSheetLabelBoundingBoxes.call(this);
+    const { rules, graphicalMusicSheet: sheet } = this;
+    if (!sheet.Title) return;
+    const { Label: whole } = sheet.Title, room = sheet.ParentMusicSheet.pageWidth - 2 * BESIDE_TITLE;
+    // Emoji are the wider the smaller they are. Measured in small print, they have room at any size.
+    const widthOf = (text) => VexFlowMusicSheetCalculator.TextMeasurer.computeTextWidthToHeightRatio(text, whole.font, whole.fontStyle, whole.fontFamily, 10);
+    const { lines, height } = breakTitle(whole.text, room, widthOf);
+    const broken = Object.assign(new Label(), whole, { text: lines.join("\n") });     // the next drawing needs it whole again
+    sheet.Title = new GraphicalLabel(broken, height, whole.textAlignment, rules);
+    sheet.Title.setLabelPositionAndShapeBorders();
+    rules.SheetTitleHeight = height * lines.length;       // the room that is kept for it
+  };
+}
+
+/** Where to break a title that has this much room, and how high its letters are. widthOf tells how wide a text is when they are 1 high. */
+function breakTitle(title, room, widthOf) {
+  const words = title.trim().split(/\s+(?![-–—|]\s)/);        // a dash stays with the word before it
+  /** How many letters fit, with something behind them. */
+  const fit = (letters, most, end = "") => {
+    let fits = 1, tooMany = letters.length + 1;
+    while (tooMany - fits > 1) {
+      const middle = (fits + tooMany) >> 1;
+      if (widthOf(letters.slice(0, middle).join("") + end) <= most) fits = middle; else tooMany = middle;
+    }
+    return fits;
+  };
+  /** Line after line, each as full as it gets. A word that is wider than a line is cut. */
+  const fill = (most) => {
+    const lines = [];
+    for (const word of words) {
+      const longer = lines.length ? `${lines[lines.length - 1]} ${word}` : word;
+      if (widthOf(longer) <= most) lines.splice(-1, 1, longer);
+      else for (const rest = [...word]; rest.length;) lines.push(rest.splice(0, fit(rest, most)).join(""));
+    }
+    return lines;
+  };
+  for (const [height, count] of TITLES) {
+    const most = room / height, needed = fill(most).length;
+    if (needed > count) continue;
+    // Lines of about the same length look better than a full one and a single word. So they get as narrow as they can.
+    let narrow = Math.min(most, Math.max(...words.map(widthOf))), wide = most;
+    for (let i = 0; i < 8; i++) {
+      const middle = (narrow + wide) / 2;
+      if (fill(middle).length > needed) narrow = middle; else wide = middle;
+    }
+    return { lines: fill(wide), height };
+  }
+  const [height, count] = TITLES[TITLES.length - 1], most = room / height, lines = fill(most);
+  const last = [...lines.slice(count - 1).join(" ")];
+  return { lines: [...lines.slice(0, count - 1), `${last.slice(0, fit(last, most, "…")).join("").trimEnd()}…`], height };
 }
 
 function mendRests({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
@@ -68,17 +130,29 @@ function mendColumns({ VexFlowMusicSheetCalculator: { prototype: calculator }, V
     calculateXPosition.call(other);
     this.PositionAndShape.RelativePosition.x = other.PositionAndShape.RelativePosition.x;
   };
-  // Such names belong to the bar for the library, and at a second drawing it may leave them where they were at the first.
+  // Such names belong to the bar for the library. It guesses where in the bar they are, may leave them at a second
+  // drawing where they were at the first, and looks at the beginning of the bar for how high they must stand.
   const toColumn = (entry) => {
     for (const { PositionAndShape: name } of entry.graphicalChordContainers) {
       if (name.Parent !== entry.PositionAndShape) name.RelativePosition.x = entry.PositionAndShape.RelativePosition.x;
     }
+  };
+  const reach = ({ Parent: { AbsolutePosition: { x } }, RelativePosition, BorderMarginLeft, BorderMarginRight }) =>
+    [x + RelativePosition.x + BorderMarginLeft, x + RelativePosition.x + BorderMarginRight];
+  calculator.calculateAlignedChordSymbolsOffset = (entries, edge) => {
+    const names = entries.flatMap((entry) => entry.graphicalChordContainers);
+    return Math.min(Number.MAX_SAFE_INTEGER, ...names.map((name) => edge.getSkyLineMinInRange(...reach(name.PositionAndShape))));
   };
   calculator.calculateChordSymbols = function () {
     const entries = this.graphicalMusicSheet.MeasureList.flat().flatMap((measure) => measure?.staffEntries ?? []);
     entries.forEach(toColumn);
     calculateChordSymbols.call(this);
     entries.forEach(toColumn);
+    for (const { parentMeasure: bar, graphicalChordContainers: names } of entries) {
+      for (const { PositionAndShape: name, GraphicalLabel: { PositionAndShape: text } } of names) {
+        bar.ParentStaffLine.SkyBottomLineCalculator.updateSkyLineInRange(...reach(name), text.RelativePosition.y + text.BorderMarginTop);
+      }
+    }
   };
 }
 
@@ -185,17 +259,25 @@ function placeFingers(staff, rules, { GraphicalLabel, Label, TextAlignmentEnum }
 
 /**
  * Pedal lines keep a little away from the notes above them. They run on to the
- * bar line where a system ends, not just to its last note.
+ * bar line where a system ends, not just to its last note. Under a rest that
+ * fills the bar they change where the bar begins, with the notes of the other
+ * hand. And they stay level: where an 8vb line begins, the library would let
+ * them bend out of its way, though they have been given a place below it already.
  */
 function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
   const place = calculator.calculatePedalSkyBottomLine, seen = new WeakSet();
+  const level = (stave) => Object.create(stave, { options: { value: { ...stave.options, bottom_text_position: stave.options.num_lines } } });
+  const inPlace = (note, entry) => Object.create(note, {
+    getStave: { value: () => level(note.getStave()) },
+    getAbsoluteX: { value: () => (note.isCenterAligned() ? 10 * (entry.parentStaffEntry.PositionAndShape.AbsolutePosition.x - HALF_A_HEAD) : note.getAbsoluteX()) },
+  });
   calculator.calculatePedalSkyBottomLine = function (start, end, pedal, staffLine) {
     const { getPedalMarking } = pedal, { BottomLine: bottom } = staffLine;
     pedal.getPedalMarking = () => {
       const marking = getPedalMarking.call(pedal), { BRACKET_OPEN_END, BRACKET_OPEN_BOTH } = marking.constructor.Styles;
       if ([BRACKET_OPEN_END, BRACKET_OPEN_BOTH].includes(marking.style)) Object.assign(marking, { EndsStave: true, endStaveAddedWidth: 0 });
-      marking.notes = marking.notes.map((note) => (note.isCenterAligned()
-        ? Object.create(note, { getAbsoluteX: { value: () => note.getStave().getNoteStartX() } }) : note));
+      const entries = [pedal.startVfVoiceEntry, pedal.endVfVoiceEntry];
+      marking.notes = marking.notes.map((note, i) => inPlace(note, entries[i]));
       return marking;
     };
     if (!seen.has(staffLine)) bottom.forEach((y, i) => { bottom[i] = y + ABOVE_PEDAL; });
@@ -206,7 +288,9 @@ function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
 
 const FONTS = "Times New Roman, STIXGeneral, Arial Unicode MS, Apple Symbols, Segoe UI Symbol, serif";
 // Distances are in staff spaces, the unit of an engraver and of the library.
-const ABOVE_PEDAL = 0.6;
+const TITLES = [[4, 2], [3.4, 2], [2.8, 3]];  // how high the letters are, and how many lines there may be of them
+const BESIDE_TITLE = 2;
+const ABOVE_PEDAL = 0.6, HALF_A_HEAD = 0.6;
 const BETWEEN_NAMES = 1;
 const BEFORE_NOTES = 0.5, AFTER_NOTES = 1;   // what the library leaves free in a bar
 const ON_SCREEN = {
@@ -215,6 +299,7 @@ const ON_SCREEN = {
   VoiceSpacingAddendVexflow: 2,
   MinimumStaffLineDistance: 4,               // between the two staves
   MinSkyBottomDistBetweenStaves: 1,          // ... and between what sticks out of them
+  MinSkyBottomDistBetweenSystems: 3,         // enough to see which line a chord name or a pedal belongs to
   PageBottomMargin: 0,
 };
 const ON_PAPER = {
@@ -225,14 +310,15 @@ const ON_PAPER = {
   MinSkyBottomDistBetweenStaves: 1.5,
   PageBottomMargin: 60,                      // makes more pages than it takes: fillPages drops the rest
 };
-/** Printed 186 mm wide, this gives staves 7 mm high. */
-const PAPER_ZOOM = 0.76;
+/** Printed 186 mm wide, this gives staves 7 mm high. A song may be a little smaller where that fills its pages. */
+const PAPER_ZOOM = 0.76, SIZES = [1, 0.97, 0.94, 0.91, 0.88];
 /** Finger numbers are this large, on a small page larger, so that they can still be read from the piano. */
 const fingerSize = (zoom) => Math.max(1.6, 1.15 / zoom);
 // On paper two systems keep this distance from staff to staff, and at least as
 // much air between whatever sticks out of them. A little more is better, a lot
-// more pulls a page apart. Only that far is the last page stretched to be full.
-const BETWEEN_SYSTEMS = 8, CLEAR = 2, BETTER = 4, LOOSEST = 10;
+// more pulls a page apart: with TORN more than that it is as bad as a page too
+// many. No page is stretched beyond LOOSEST to be full.
+const BETWEEN_SYSTEMS = 8, CLEAR = 2, BETTER = 4, LOOSEST = 10, TORN = 16;
 const PAGE_FOOT = 0.5;                       // the last line of a page is not cut in half
 
 /** Settings for a new drawing, whatever score it will show. */
@@ -245,15 +331,40 @@ export function settle(osmd) {
   rules.resetChordAccidentalTexts(rules.ChordAccidentalTexts, true);  // F♯m, not F#m
 }
 
-/** The next drawing is for A4 pages. */
+/**
+ * The next drawing is for A4 pages. Its notes are as large as they usually are,
+ * or a little smaller where that saves more of the pages than it takes off the
+ * notes, or keeps pages with few systems from being pulled apart.
+ */
 export function toPaper(osmd) {
-  Object.assign(osmd.EngravingRules, ON_PAPER, { FingeringTextSize: fingerSize(PAPER_ZOOM) });
+  const { GraphicSheet: sheet, EngravingRules: rules } = osmd, calculator = sheet.GetCalculator;
+  Object.assign(rules, ON_PAPER);
   osmd.setPageFormat("A4_P");
   osmd.zoom = PAPER_ZOOM;
   // The library leaves this step empty. It comes when all systems have their
   // places and nothing has been drawn from them yet.
-  const { GraphicSheet: sheet } = osmd;
-  sheet.GetCalculator.calculateComments = () => fillPages(sheet, osmd.EngravingRules);
+  let filled;
+  calculator.calculateComments = () => { filled = fillPages(sheet, rules); };
+  // And this one comes when the paper has been measured, just before all that.
+  sheet.reCalculate = () => {
+    const { pageWidth } = osmd.Sheet, { PageHeight } = rules;
+    const layOut = (size) => {
+      osmd.zoom = PAPER_ZOOM * size;
+      osmd.Sheet.pageWidth = pageWidth / size;
+      Object.assign(rules, { PageHeight: PageHeight / size, FingeringTextSize: fingerSize(osmd.zoom) });
+      calculator.calculate();
+      return { size, cost: filled.cost * (2 - size), needed: filled.needed };
+    };
+    const usual = layOut(SIZES[0]);
+    let best = usual, last = usual;
+    for (const size of SIZES.slice(1)) {
+      // Smaller notes make fewer systems, and more of them fit on a page. If even full pages were no gain, this need not be tried.
+      if (Math.ceil(usual.needed * size * size) * (2 - size) >= best.cost) continue;
+      last = layOut(size);
+      if (last.cost < best.cost) best = last;
+    }
+    if (last !== best) layOut(best.size);
+  };
 }
 
 /** The next drawing is for the screen: one endless page, written this large. */
@@ -262,12 +373,17 @@ export function toScreen(osmd, zoom) {
   osmd.setPageFormat("Endless");
   osmd.zoom = zoom;
   delete osmd.GraphicSheet.GetCalculator.calculateComments;
+  delete osmd.GraphicSheet.reCalculate;
 }
 
 /**
  * Share the systems out over the pages. The library fills page after page as
  * far as they go, cuts off what it misjudged, and leaves the foot of the pages
- * empty. Here every page is full, and only the last one may end earlier.
+ * empty. Here every page is full, unless that would pull its systems apart, and
+ * only the last one may end earlier.
+ *
+ * Returns { cost, needed }, both in pages: how many there are, a bad one counting
+ * for more than one, and how many it would take if systems could be cut in two.
  */
 function fillPages(sheet, rules) {
   const pages = sheet.MusicPages, systems = pages.flatMap((page) => page.MusicSystems);
@@ -293,26 +409,25 @@ function fillPages(sheet, rules) {
   /** ... and how much of it goes between any two of them. */
   const share = (from, to) => free(from, to) / Math.max(1, to - from - 1);
 
-  // best[n]: the best way to end a page after system n, as [pages, how far they are from good ones, where the page began].
-  // The last page may stay as empty as it likes, but no system stands there alone.
-  const best = [[0, 0, 0]];
+  // best[n]: the best way to end a page after system n, as [cost of the pages so far, where the last of them began].
+  // The last page of all may stay as empty as it likes, but a system should not stand there alone.
+  const best = [[0, 0]];
   for (let to = 1; to <= systems.length; to++) {
     for (let from = to - 1; from >= 0; from--) {
       const room = share(from, to), last = to === systems.length;
       if (room < 0 && from < to - 1) break;
-      const off = last && from === to - 1 ? rules.PageHeight : last ? Math.min(0, room - BETTER) : room - BETTER;
-      const [count, sum] = best[from];
-      const way = [count + 1, sum + off * off, from];
-      if (!best[to] || way[0] < best[to][0] || (way[0] === best[to][0] && way[1] < best[to][1])) best[to] = way;
+      const off = !last ? room - BETTER : from && from === to - 1 ? TORN : Math.min(0, room - BETTER);
+      const cost = best[from][0] + 1 + (off / TORN) ** 2;
+      if (!best[to] || cost < best[to][0]) best[to] = [cost, from];
     }
   }
   const starts = [];
-  for (let to = systems.length; to > 0; to = best[to][2]) starts.unshift(best[to][2]);
+  for (let to = systems.length; to > 0; to = best[to][1]) starts.unshift(best[to][1]);
 
   let more = BETTER;
   starts.forEach((from, n) => {
     const to = starts[n + 1] ?? systems.length, room = Math.max(0, share(from, to));
-    if (to < systems.length || room <= LOOSEST) more = room;
+    if (to < systems.length || room <= LOOSEST) more = Math.min(room, LOOSEST);
     // Afterwards the library moves the whole page down by what sticks out above its first staff.
     let y = n ? 0 : title;
     for (let i = from; i < to; i++) {
@@ -323,4 +438,5 @@ function fillPages(sheet, rules) {
     }
   });
   pages.length = starts.length;
+  return { cost: best[systems.length][0], needed: steps.reduce((sum, step) => sum + step, title) / rules.PageHeight };
 }
