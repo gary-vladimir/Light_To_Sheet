@@ -180,6 +180,36 @@ def test_who_needs_the_engine_meanwhile_waits_for_it(fresh, tmp_path, monkeypatc
     assert notes[0] > 20 and notes == [notes[0]] * 3
 
 
+def test_googles_keys_are_there_before_the_first_sign_in(fresh):
+    """They come with the check of a token that is bound to fail, so this depends on how Firebase goes about it."""
+    asked = fresh("""
+        import json
+        import firebase_admin, requests
+        from firebase_admin import credentials
+        from google.auth.credentials import AnonymousCredentials
+
+        class Nobody(credentials.Base):
+            def get_credential(self):
+                return AnonymousCredentials()
+
+        begin = firebase_admin.initialize_app
+        firebase_admin.initialize_app = lambda: begin(Nobody(), {"projectId": "demo"})
+        asked = []
+
+        def request(session, method, url, **how):
+            asked.append(url)
+            answer = requests.Response()
+            answer.status_code, answer._content = 200, b"{}"
+            return answer
+
+        requests.Session.request = request
+        from src import signin
+        signin.fetch_keys()
+        print(json.dumps(asked))
+    """)
+    assert asked == ["https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"]
+
+
 def test_the_first_sign_ins_after_waking_up_work(fresh, tmp_path):
     codes = fresh(f"""
         import json, threading
