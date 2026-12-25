@@ -346,11 +346,12 @@ def test_a_long_rise_gets_a_hairpin_and_a_sudden_one_does_not():
     assert ("wedge", "diminuendo") in [mark[2:] for mark in fall]
 
 
-def _pedalled(rings: list[float]) -> list[tuple[int, int, str]]:
-    """The pedal marks (bar, tick, which) when the notes of each bar ring on for so many seconds."""
+def _pedalled(rings: list[float | None]) -> list[tuple[int, int, str]]:
+    """The pedal marks (bar, tick, which) when the notes of each bar ring on for so many seconds. None: nothing is struck in it."""
     notes = _tune([80] * len(rings))
     for n in notes:
         n.ring = rings[int((n.start - 1.0) / 2)]
+    notes = [n for n in notes if n.ring is not None]
     return [(bar, tick, which) for bar, tick, what, which in _directions(notes, dynamics=True) if what == "pedal"]
 
 
@@ -367,6 +368,19 @@ def test_the_pedal_is_written_once_for_every_harmony():
 def test_a_single_bar_does_not_interrupt_the_pedal():
     assert [bar for bar, _, _ in _pedalled([2.0] * 3 + [0.0] + [2.0] * 3)] == [1, 2, 3, 4, 5, 6, 7, 7]
     assert _pedalled([0.0] * 3 + [2.0] + [0.0] * 3) == []
+
+
+def test_where_nothing_is_struck_the_pedal_is_not_changed():
+    # What was struck in the second bar sounds through the third one. A change would end it.
+    assert _pedalled([2.0, 3.0, None, 2.0]) == [(1, 0, "start"), (2, 0, "change"), (4, 0, "change"), (4, WHOLE, "stop")]
+    # Here it ends in the third bar, and so does the pedal, until there is something new to hold.
+    assert _pedalled([2.0, 1.5, None, None, 2.0]) == [(1, 0, "start"), (2, 0, "change"), (3, WHOLE, "stop"),
+                                                      (5, 0, "start"), (5, WHOLE, "stop")]
+    # A chord that the fingers hold for two bars has its pedal once.
+    held = _tune([80] * 3, ring=2.0) + [_n(60, 12, 8, velocity=80), _n(48, 12, 8, "L", velocity=80)]
+    assert [mark for mark in _directions(held, dynamics=True) if mark[2] == "pedal"] == [
+        (1, 0, "pedal", "start"), (2, 0, "pedal", "change"), (3, 0, "pedal", "change"), (4, 0, "pedal", "change"),
+        (5, WHOLE, "pedal", "stop")]
 
 
 def test_the_pedal_goes_down_with_the_left_hand():
