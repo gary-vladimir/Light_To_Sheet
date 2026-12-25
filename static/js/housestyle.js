@@ -142,6 +142,7 @@ const ON_SCREEN = {
   VoiceSpacingAddendVexflow: 2,
   MinimumStaffLineDistance: 4,               // between the two staves
   MinSkyBottomDistBetweenStaves: 1,          // ... and between what sticks out of them
+  MinSkyBottomDistBetweenSystems: 3,         // enough to see which line a chord name or a pedal belongs to
   PageBottomMargin: 0,
 };
 const ON_PAPER = {

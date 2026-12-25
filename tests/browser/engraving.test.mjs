@@ -17,7 +17,8 @@ after(() => browser.close());
 
 /**
  * A piece in 4/4 whose bars take turns: two long chord names, a short one in
- * the middle, the same notes without a name, and a name over a bar's rest.
+ * the middle, the same notes without a name, and a name over a bar's rest. The
+ * left hand is pedalled throughout, and dips below an 8vb line now and then.
  */
 function piece() {
   const long = ["B", -1, "major-seventh", "maj7", "F"], longToo = ["F", 1, "minor-seventh", "m7", "C"], short = ["G", 0, "diminished", "dim"];
@@ -25,6 +26,7 @@ function piece() {
     <kind text="${text}">${kind}</kind>${bass ? `<bass><bass-step>${bass}</bass-step></bass>` : ""}<staff>1</staff></harmony>`;
   const mark = (staff, what) => `<direction placement="below"><direction-type>${what}</direction-type><staff>${staff}</staff></direction>`;
   const pedal = (type) => mark(2, `<pedal type="${type}" line="yes" sign="no"/>`);
+  const octave = (type) => mark(2, `<octave-shift type="${type}" size="8" number="1"/>`);
   const sound = (staff, what, ticks) => `<note>${what}<duration>${ticks}</duration><voice>${staff === 1 ? 1 : 5}</voice>
     <type>${{ 1: "quarter", 2: "half", 4: "whole" }[ticks]}</type><staff>${staff}</staff></note>`;
   const note = (staff, [step, octave], ticks) => sound(staff, `<pitch><step>${step}</step><octave>${octave}</octave></pitch>`, ticks);
@@ -37,10 +39,11 @@ function piece() {
   ];
   const middle = "<rest><display-step>D</display-step><display-octave>3</display-octave></rest>";
   const below = (bass) => note(2, bass, 2) + sound(2, middle, 1) + note(2, "A2", 1);
+  const left = (i) => (i % 8 === 5 ? octave("up") + below("C1") + octave("stop") : below(i % 8 ? "C3" : "F1"));
   const start = `<attributes><divisions>1</divisions><key><fifths>-1</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>
     <clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>`;
   const bars = Array.from({ length: BARS }, (_, i) => `<measure number="${i + 1}">${i ? "" : start}${above[i % 4]}<backup><duration>4</duration></backup>
-    ${pedal(i ? "change" : "start")}${below(i % 8 ? "C3" : "F1")}${i === BARS - 1 ? pedal("stop") : ""}</measure>`);
+    ${pedal(i ? "change" : "start")}${left(i)}${i === BARS - 1 ? pedal("stop") : ""}</measure>`);
   return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>Made up</work-title></work>
     <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${bars.join("")}</part></score-partwise>`;
 }
@@ -113,19 +116,31 @@ test("rests stand where the score says, also in the bass clef", async () => {
   assert.ok(Math.max(...off) < 0.5, `${Math.max(...off)} spaces beside the middle line`);
 });
 
-test("a pedal line runs below the notes, to the end of the line", async () => {
+test("a pedal line runs below everything else, level, to the end of the line", async () => {
   const lines = await page.eval(() => [...document.querySelectorAll("#osmd .staffline")].filter((_, i) => i % 2).map((staff) => {
-    const boxes = (selector) => [...staff.querySelectorAll(selector)].map((el) => el.getBoundingClientRect()).filter((box) => box.width);
-    const pedal = boxes(":scope > path");
+    const boxes = (selector) => [...staff.querySelectorAll(selector)].map((el) => el.getBoundingClientRect()).filter((box) => box.width || box.height);
+    const octave = "text + path, text + path + path";            // an 8vb line and its hook, behind "8vb"
+    const pedal = boxes(`:scope > path:not(${octave})`), feet = pedal.map((box) => box.bottom);
     return {
-      below: Math.min(...pedal.map((box) => box.top)) - Math.max(...boxes(".vf-stavenote").map((box) => box.bottom)),
+      below: Math.min(...pedal.map((box) => box.top)) - Math.max(...boxes(`.vf-stavenote, ${octave}`).map((box) => box.bottom)),
+      bent: Math.max(...feet) - Math.min(...feet),
       short: Math.max(...boxes(".vf-measure > path").map((box) => box.right)) - Math.max(...pedal.map((box) => box.right)),
     };
   }));
-  lines.forEach(({ below, short }, i) => {
-    assert.ok(below > 0, `line ${i + 1}: the pedal line crosses notes (${below})`);
+  lines.forEach(({ below, bent, short }, i) => {
+    assert.ok(below > 0, `line ${i + 1}: the pedal line crosses something (${below})`);
+    assert.ok(bent < 1, `line ${i + 1}: the pedal line is bent by ${bent}`);
     assert.ok(Math.abs(short) < 12, `line ${i + 1}: the pedal line ends ${short} too early`);
   });
+});
+
+test("there is more air between two lines of music than within one", async () => {
+  const air = await page.eval(() => {
+    const space = 10 * window.video2notes.sheet.osmd.zoom, staves = [...document.querySelectorAll("#osmd .staffline")].map((staff) => staff.getBoundingClientRect());
+    return staves.flatMap((box, i) => (i && i % 2 === 0 ? [(box.top - staves[i - 1].bottom) / space] : []));
+  });
+  assert.ok(air.length > 10);
+  assert.ok(Math.min(...air) > 2, `${Math.min(...air)} spaces between two lines`);
 });
 
 test("a printed score fills its pages, and nothing is cut off", async () => {
