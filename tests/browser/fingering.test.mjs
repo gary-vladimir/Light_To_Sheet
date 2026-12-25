@@ -30,7 +30,10 @@ const look = () => page.eval(() => {
       const top = measure.ParentStaffLine.PositionAndShape.AbsolutePosition.y;
       for (const entry of measure.staffEntries) {
         const height = (label) => label.PositionAndShape.AbsolutePosition.y - top, labels = entry.FingeringEntries;
-        for (const label of labels) numbers.push([staff, label.Label.text, height(label)]);
+        const tips = entry.graphicalVoiceEntries.map((voice) => voice.vfStaveNote)
+          .filter((note) => note.stem && !note.isRest() && note.getStemDirection() === (staff ? -1 : 1))
+          .map((note) => (note.getStemExtents().topY - measure.getVFStave().getYForLine(0)) / 10);
+        for (const label of labels) numbers.push([staff, label.Label.text, height(label), tips]);
         if (labels.length < 2) continue;
         const wanted = entry.graphicalVoiceEntries.flatMap((voice) => voice.parentVoiceEntry.TechnicalInstructions)
           .sort((a, b) => b.sourceNote.halfTone - a.sourceNote.halfTone).map((finger) => finger.value).join("");
@@ -64,9 +67,10 @@ test("switched on, they stand above the right hand, below the left, and on the b
   const seen = await look();
   assert.ok(seen.numbers.length > 8 && seen.drawn >= seen.numbers.length, "numbers in the score");
   assert.ok(seen.numbers.length < seen.notes, "not on every note");
-  for (const [staff, text, y] of seen.numbers) {
+  for (const [staff, text, y, tips] of seen.numbers) {
     assert.match(text, /^[1-5]$/);
     assert.ok(staff === 0 ? y <= 0.5 : y >= 3.5, `${text} on staff ${staff + 1} stands at ${y}`);
+    for (const tip of tips) assert.ok(staff === 0 ? y <= tip : y >= tip, `${text} on staff ${staff + 1} stands at ${y}, beside a stem that goes to ${tip}`);
   }
   for (const [wanted, found] of seen.chords) assert.equal(found, wanted, "in a chord, the upper number is for the upper key");
   assert.ok(seen.fingered > seen.notes * 0.95, "nearly every note has its finger");

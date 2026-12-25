@@ -6,7 +6,7 @@
 
 /** Mend the library itself, once, as soon as it is there. */
 export function mend(library) {
-  const { AccidentalCalculator, ClefEnum, MusicSheetCalculator, VexFlowConverter } = library;
+  const { AccidentalCalculator, ClefEnum, MusicSheetCalculator, VexFlowConverter, VexFlowMusicSheetCalculator } = library;
   // Rests stand where the score says. The library would push them on, taking the first voice for the upper one.
   const staveNote = VexFlowConverter.StaveNote;
   VexFlowConverter.StaveNote = (entry) => {
@@ -30,42 +30,75 @@ export function mend(library) {
     }
     return found;
   };
+  const { calculateSkyBottomLines } = VexFlowMusicSheetCalculator.prototype;
+  VexFlowMusicSheetCalculator.prototype.calculateSkyBottomLines = function () { outline(this.musicSystems, () => calculateSkyBottomLines.call(this)); };
   MusicSheetCalculator.prototype.calculateFingerings = function () {
     for (const staff of this.musicSystems.flatMap((system) => system.StaffLines)) placeFingers(staff, this.rules, library);
   };
 }
 
 /**
+ * To see how far the notes reach up and down, the library draws every bar
+ * alone. There a tie from the bar before goes right across the whole bar, and
+ * would keep names and numbers away from all of its notes. So these ties are
+ * left out of it, and count where they really are.
+ */
+function outline(systems, find) {
+  const ties = [];
+  for (const bar of systems.flatMap((system) => system.StaffLines).flatMap((staff) => staff.Measures)) {
+    for (const { vfTie: tie, EndNote: end } of bar.staffEntries.flatMap((entry) => entry.GraphicalTies)) {
+      const next = end.parentVoiceEntry.parentStaffEntry.parentMeasure;
+      if (next === bar || !tie.first_note || !tie.last_note) continue;       // without one of them it ends with the line
+      next.vfTies.splice(next.vfTies.indexOf(tie), 1);
+      ties.push({ tie, bar, next });
+    }
+  }
+  find();
+  for (const { tie, bar, next } of ties) {
+    next.vfTies.push(tie);
+    const edge = next.ParentStaffLine.SkyBottomLineCalculator, down = tie.direction || tie.last_note.getStemDirection();
+    const from = bar.PositionAndShape.RelativePosition.x + tie.first_note.getTieRightX() / 10;
+    const to = next.PositionAndShape.RelativePosition.x + tie.last_note.getTieLeftX() / 10;
+    const y = (tie.last_note.getYs()[tie.last_indices[0]] - next.getVFStave().getYForLine(0)) / 10 + 1.3 * down;
+    if (down > 0) edge.updateBottomLineInRange(from, to, y);
+    else if (y < 0) edge.updateSkyLineInRange(from, to, y);
+  }
+}
+
+/**
  * Finger numbers stand above the right hand and below the left one, in the
- * order of the keys, whichever voices these belong to. They keep clear of the
- * stems: beside one, a 1 would look like two.
+ * order of the keys, whichever voices these belong to. They go beyond the
+ * stem: beside it, a 1 would look like two.
  */
 function placeFingers(staff, rules, { GraphicalLabel, Label, TextAlignmentEnum }) {
   const edge = staff.SkyBottomLineCalculator, above = staff.Measures[0].isUpperStaffOfInstrument();
   const side = above ? TextAlignmentEnum.CenterBottom : TextAlignmentEnum.CenterTop, away = above ? -1 : 1;
+  // Where the notes leave room is looked up before there is any number, or these would push each other out and out.
   const chords = staff.Measures.flatMap((bar) => bar.staffEntries.map((entry) => {
-    const x = bar.PositionAndShape.RelativePosition.x + entry.PositionAndShape.RelativePosition.x;
     const fingers = entry.graphicalVoiceEntries.flatMap((voice) => voice.parentVoiceEntry.TechnicalInstructions);
     fingers.sort((a, b) => (b.sourceNote.Pitch.getHalfTone() - a.sourceNote.Pitch.getHalfTone()) * away);
-    // Looked up before there is any number, or the numbers would push each other further and further out.
-    const from = above ? edge.getSkyLineMinInRange(x - 1, x + 1) : edge.getBottomLineMaxInRange(x - 1, x + 1);
-    return { entry, fingers, x, from: from + 0.1 * away };
-  }));
+    const stems = entry.graphicalVoiceEntries.map((voice) => voice.vfStaveNote).filter((note) => note?.stem && !note.isRest() && note.getStemDirection() === -away);
+    const tips = stems.map((note) => (note.getStemExtents().topY - bar.getVFStave().getYForLine(0)) / 10);
+    const x = bar.PositionAndShape.RelativePosition.x + entry.PositionAndShape.RelativePosition.x;
+    const from = x - 0.5, to = x + 0.5 - 1 / edge.SamplingUnit;                         // it looks one step further by itself
+    const y = above ? Math.min(edge.getSkyLineMinInRange(from, to), ...tips) : Math.max(edge.getBottomLineMaxInRange(from, to), ...tips);
+    return { entry, fingers, x, y: y + 0.1 * away };
+  })).filter((chord) => chord.fingers.length);
   let last = { right: -Infinity };
-  for (const { entry, fingers, x, from } of chords.filter((chord) => chord.fingers.length)) {
-    let y = from;
+  for (const { entry, fingers, x, y: nearest } of chords) {
+    let y = nearest;
     entry.FingeringEntries = fingers.map(({ value }, i) => {
       const label = new GraphicalLabel(new Label(value, side), rules.FingeringTextSize, side, rules, staff.PositionAndShape);
       label.setLabelPositionAndShapeBorders();
       const place = label.PositionAndShape, left = x + place.BorderLeft, right = x + place.BorderRight;
-      if (!i && left < last.right && y * away < last.y * away) y = last.y;
+      if (!i && left < last.right && y * away < last.y * away) y = last.y;               // two chords nearly on top of each other
       place.RelativePosition.x = x;
       place.RelativePosition.y = y;
       place.calculateBoundingBox();
-      y += (above ? place.BorderTop : place.BorderBottom);
+      y += above ? place.BorderTop : place.BorderBottom;
       if (above) edge.updateSkyLineInRange(left, right, y);
       else edge.updateBottomLineInRange(left, right, y);
-      if (i === fingers.length - 1) last = { right, y };
+      last = { right, y };
       y += rules.FingeringPaddingY * away;
       return label;
     });
