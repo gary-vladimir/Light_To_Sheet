@@ -68,17 +68,29 @@ function mendColumns({ VexFlowMusicSheetCalculator: { prototype: calculator }, V
     calculateXPosition.call(other);
     this.PositionAndShape.RelativePosition.x = other.PositionAndShape.RelativePosition.x;
   };
-  // Such names belong to the bar for the library, and at a second drawing it may leave them where they were at the first.
+  // Such names belong to the bar for the library. It guesses where in the bar they are, may leave them at a second
+  // drawing where they were at the first, and looks at the beginning of the bar for how high they must stand.
   const toColumn = (entry) => {
     for (const { PositionAndShape: name } of entry.graphicalChordContainers) {
       if (name.Parent !== entry.PositionAndShape) name.RelativePosition.x = entry.PositionAndShape.RelativePosition.x;
     }
+  };
+  const reach = ({ Parent: { AbsolutePosition: { x } }, RelativePosition, BorderMarginLeft, BorderMarginRight }) =>
+    [x + RelativePosition.x + BorderMarginLeft, x + RelativePosition.x + BorderMarginRight];
+  calculator.calculateAlignedChordSymbolsOffset = (entries, edge) => {
+    const names = entries.flatMap((entry) => entry.graphicalChordContainers);
+    return Math.min(Number.MAX_SAFE_INTEGER, ...names.map((name) => edge.getSkyLineMinInRange(...reach(name.PositionAndShape))));
   };
   calculator.calculateChordSymbols = function () {
     const entries = this.graphicalMusicSheet.MeasureList.flat().flatMap((measure) => measure?.staffEntries ?? []);
     entries.forEach(toColumn);
     calculateChordSymbols.call(this);
     entries.forEach(toColumn);
+    for (const { parentMeasure: bar, graphicalChordContainers: names } of entries) {
+      for (const { PositionAndShape: name, GraphicalLabel: { PositionAndShape: text } } of names) {
+        bar.ParentStaffLine.SkyBottomLineCalculator.updateSkyLineInRange(...reach(name), text.RelativePosition.y + text.BorderMarginTop);
+      }
+    }
   };
 }
 
