@@ -18,15 +18,14 @@ import json
 import math
 import subprocess
 from dataclasses import dataclass
+
 import numpy as np
+
+from .errors import VideoError
 
 # Frames are analysed at this width at most. Synthesia-style videos carry no
 # useful detail beyond it, and 4K sources would only cost decode time.
 MAX_ANALYSIS_WIDTH = 1280
-
-
-class VideoError(RuntimeError):
-    """The file could not be read as a video."""
 
 
 @dataclass(frozen=True)

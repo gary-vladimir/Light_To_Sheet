@@ -29,6 +29,7 @@ import numpy as np
 
 from . import MAX_DURATION_SECONDS
 from .corrections import FIRST_ADDED, Edits
+from .errors import TranscriptionError, VideoError
 from .hands import Track, assign_hands
 from .harmony import Key, detect_key, key_from_fifths, key_regions
 from .keyboard import Alignment, KeyboardNotFound, alignment_of
@@ -42,7 +43,7 @@ from .rhythm import Meter, analyse_meter
 from .roll import Roll, build_roll, measure_look_offset, realign_second_look
 from .score import Score, build_score
 from .survey import NoFallingNotes, Survey, survey_video
-from .video import VideoError, VideoInfo, probe
+from .video import VideoInfo, probe
 
 FORMAT_VERSION = 7
 
@@ -55,14 +56,6 @@ TIME_SIGNATURES = {
 }
 
 ProgressFn = Callable[[str, float, str], None]
-
-
-class TranscriptionError(RuntimeError):
-    """A problem the user can act on (the message is shown verbatim)."""
-
-    def __init__(self, message: str, kind: str = "processing_failed") -> None:
-        super().__init__(message)
-        self.kind = kind
 
 
 def _noop(stage: str, fraction: float, message: str) -> None:

@@ -22,17 +22,7 @@ from urllib.parse import urlparse, parse_qs, unquote
 import requests
 import yt_dlp
 
-
-# --- Custom Exceptions ---
-
-class NotPianoError(RuntimeError):
-    """The video does not appear to be piano-related."""
-    pass
-
-
-class DownloadFailedError(RuntimeError):
-    """The video download failed (network, proxy, yt-dlp)."""
-    pass
+from .errors import DownloadFailedError, NotPianoError
 
 
 # --- Configuration ---
