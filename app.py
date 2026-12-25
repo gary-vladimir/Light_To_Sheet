@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
 
@@ -125,10 +126,17 @@ def valid_id(value: str) -> str:
         raise ValueError("Invalid ID")
 
 
-# A few locks for all songs: two songs that share one wait for each other now
-# and then, and nothing has to be tidied up.
-_turns = [threading.Lock() for _ in range(64)]
+@dataclass
+class _Line:
+    """Those who want something of the same song: one has the lock, the others wait for it."""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    length: int = 0
+
+
+_lines: dict[tuple[str, str], _Line] = {}       # by song, for as long as anybody is there
+_joining = threading.Lock()
 PATIENCE_SECONDS = 20
+LONGEST_LINE = 3                # one at work and two waiting: there are eight threads for everybody
 
 
 def in_turn(handler):
@@ -138,17 +146,29 @@ def in_turn(handler):
     changes overlapped, such as a correction and a setting made within the
     same second, each would write back the song without the other. That is
     a matter of a second or two. Whatever takes much longer is stuck, and must
-    not lock everybody else out: then they go ahead.
+    not lock everybody else out: then they go ahead. And because everyone who
+    waits keeps a thread from doing something else, only a few may.
     """
-    def wrapper(user, job_id: str):
-        job_id = valid_id(job_id)
-        turn = _turns[hash((user["uid"], job_id)) % len(_turns)]
-        mine = turn.acquire(timeout=PATIENCE_SECONDS)
+    def wrapper(user, job_id: str, *args):
+        song = user["uid"], valid_id(job_id)
+        with _joining:
+            line = _lines.setdefault(song, _Line())
+            if line.length >= LONGEST_LINE:
+                return jsonify({
+                    "error_type": "busy",
+                    "error": "Several changes to this song are still under way. Try again in a moment.",
+                }), 429
+            line.length += 1
+        mine = line.lock.acquire(timeout=PATIENCE_SECONDS)
         try:
-            return handler(user, job_id)
+            return handler(user, song[1], *args)
         finally:
             if mine:
-                turn.release()
+                line.lock.release()
+            with _joining:
+                line.length -= 1
+                if not line.length:
+                    del _lines[song]
     wrapper.__name__ = handler.__name__
     return wrapper
 
@@ -899,7 +919,6 @@ def _change() -> dict:
 
 @app.route("/api/jobs/<job_id>", methods=["PATCH"])
 @api
-@in_turn
 def api_job_update(user, job_id: str):
     """Rename a job, re-notate it with different settings, or correct its notes.
 
@@ -909,14 +928,18 @@ def api_job_update(user, job_id: str):
     may come with the ``edits_version`` it is based on. When the corrections
     are others by now, the answer is 409 with the song as it is.
     """
-    job_id = valid_id(job_id)
+    # Read before its turn comes: a connection that is stuck holds up nobody else.
+    return _update(user, job_id, _change())
+
+
+@in_turn
+def _update(user, job_id: str, body: dict):
     uid = user["uid"]
     store = storage.get_store()
     job = store.get(uid, job_id)
     if not job:
         return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
 
-    body = _change()
     title = body.get("title")
     if title is not None:
         title = str(title).strip()

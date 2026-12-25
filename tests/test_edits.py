@@ -9,8 +9,9 @@ import re
 import threading
 import time
 import tracemalloc
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
+from itertools import islice
 from types import SimpleNamespace
 
 import numpy as np
@@ -751,6 +752,40 @@ def test_a_song_can_be_deleted_while_it_is_being_corrected(busy, tmp_path):
     assert correction.result()[0] == 200 and deletion.result() == (200, {"ok": True})
     assert busy.ask("PATCH", edits={})[0] == busy.ask("GET")[0] == 404
     assert not [path for path in tmp_path.rglob("*") if path.is_file()]     # and nothing is left behind
+
+
+def test_only_a_few_wait_for_the_same_song(busy):
+    """Everyone who waits keeps the server, which does eight things at a time, from doing something else."""
+    changes = [busy.meanwhile("PATCH", edits={"deleted": [k]}) for k in range(8)]
+    refused = [change.result() for change in islice(as_completed(changes, timeout=30), 5)]
+    for status, answer in refused:
+        assert (status, answer["error_type"]) == (429, "busy") and "Try again in a moment" in answer["error"]
+    other = f"/api/jobs/{_saved_song()}"
+    assert busy.web.app.test_client().get(other).status_code == 200         # it is only this song that is busy
+    busy.finish.set()
+    assert sorted(change.result()[0] for change in changes) == [200] * 3 + [429] * 5
+    assert busy.ask("GET")[0] == 200 and not busy.web._lines                # and nobody is left standing in line
+
+
+def test_a_slow_connection_holds_up_nobody(client):                         # noqa: F811
+    job, asked, here = f"/api/jobs/{_saved_song()}", threading.Event(), threading.Event()
+
+    class Slow(io.BytesIO):
+        def readinto(self, buffer):
+            asked.set()
+            assert here.wait(30)
+            return super().readinto(buffer)
+
+    text = b'{"title": "Through at last"}'
+    with ThreadPoolExecutor() as pool:
+        change = pool.submit(client.patch, job, input_stream=Slow(text), content_length=len(text),
+                             content_type="application/json")
+        assert asked.wait(30)
+        try:
+            assert pool.submit(client.get, job).result(timeout=10).get_json()["title"] == "Demo"
+        finally:
+            here.set()
+        assert change.result().get_json()["title"] == "Through at last"
 
 
 def test_nobody_waits_for_ever(busy, monkeypatch):
