@@ -52,7 +52,9 @@ class Edits:
             return cls()
 
         def part(name: str, kind: type):
-            value = data.get(name) or kind()
+            value = data.get(name)
+            if value is None:
+                return kind()
             if not isinstance(value, kind):
                 raise ValueError("The corrections couldn't be read. Reload the page and try again.")
             return value
