@@ -807,12 +807,13 @@ kbd {
 }
 @media (pointer: coarse) {
   /* A finger needs 40 pixels. Pills and links keep their looks and catch it around them. */
-  .studio .icon-btn, .studio #fix-mode { min-width: 40px; min-height: 40px; }
+  .studio .icon-btn { min-width: 40px; min-height: 40px; }
   .heads-up summary, .studio-tools button, .studio .check { min-height: 40px; }
   .view-switch button, .choice button, .menu-btn, .in-force,
   .studio .field select, .studio .field input[type="number"], .studio .stepper button, .studio .stepper output { height: 40px; }
   .studio .toggle, .studio .link-btn, .hand { position: relative; }
-  .studio .toggle:not(#fix-mode)::after, .studio .link-btn::after, .hand::after { content: ""; position: absolute; inset: -8px -3px; }
+  .studio .toggle::after, .studio .link-btn::after, .hand::after { content: ""; position: absolute; inset: -8px -3px; }
+  @container (max-width: 520px) { #fix-mode::after { inset: -3px; } }
   .loop-range input, .volume input { height: 40px; }
   .studio .stepper button { min-width: 40px; }
   .home { min-width: 40px; justify-content: center; }
