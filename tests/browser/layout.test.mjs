@@ -257,3 +257,79 @@ describe("on a phone", () => {
     assert.equal(await showing(), "roll");
   });
 });
+
+describe("on every screen", () => {
+  const SCREENS = [[1440, 900], [1024, 768], [768, 1024, true], [375, 812, true], [812, 375, true]];
+  let press;                                   // click or tap, whichever there is
+  /** Go through all of them, with one of the views showing. */
+  async function everywhere(tab, look) {
+    for (const [width, height, mobile = false] of SCREENS) {
+      await page.size({ width, height, mobile });
+      press = (target) => (mobile ? page.tap(target) : page.click(target));
+      await press(tab);
+      await look(`${width}×${height}`, width);
+      assert.equal(await page.eval(() => document.documentElement.scrollWidth - innerWidth), 0, "nothing sticks out");
+    }
+  }
+  before(() => open({ width: 1440, height: 900 }));
+  after(fine);
+
+  test("the tools are in the head as far as there is room", async () => {
+    const shown = [];
+    await everywhere("#tab-sheet", async () => { shown.push((await buttons("#studio-tools")).length); });
+    assert.deepEqual(shown, [3, 3, 2, 0, 0]);
+  });
+
+  test("Loop stays where it is when it is pressed, and nothing else moves", async () => {
+    // The overview gives way, and on a phone lying on its side nobody minds the volume.
+    const places = () => page.eval(() => [...document.querySelectorAll("#transport :is(button, select)")].filter((el) => el.offsetWidth)
+      .map((el) => [el.id, ...["left", "top", "width", "height"].map((side) => Math.round(el.getBoundingClientRect()[side]))].join(" ")));
+    await everywhere("#tab-sheet", async (screen, width) => {
+      const folded = !(await page.box("#loop"));
+      assert.equal(folded, width < 700 || width === 812, `${screen}: Loop is in the bar where there is room for it`);
+      if (folded) await press("#transport-more");
+      const before = await places();
+      await press("#loop");
+      assert.ok(await page.box("#loop-to"), "the bars can be chosen");
+      assert.deepEqual(await places(), before, screen);
+      await press("#loop");
+      assert.equal(await page.box("#loop-to"), null, "the same spot again ends it");
+      if (folded) await press("#transport-more");
+    });
+  });
+
+  test("the repeated bars are marked in the score, whatever becomes of it", async () => {
+    await jump(0);
+    const { last } = await page.eval(() => ({ last: window.video2notes.sheet.measureTimes.length - 1 }));
+    const to = Math.min(6, last);
+    /** The marks and the bars from 2 to this one, by where they begin, end, and how they are told apart. */
+    const look = (to) => page.eval((to) => {
+      const paper = document.querySelector("#paper").getBoundingClientRect(), lines = new Map();
+      for (const bar of window.video2notes.sheet.bars.slice(1, to)) lines.set(bar.line, [lines.get(bar.line)?.[0] ?? bar.x, bar.x + bar.w].map(Math.round));
+      return {
+        marks: [...document.querySelectorAll(".loop-mark")].map((el) => {
+          const { left, right } = el.getBoundingClientRect();
+          return [left - paper.left, right - paper.left].map(Math.round);
+        }),
+        bars: [...lines.values()],
+        ends: [document.querySelectorAll(".loop-mark.begins").length, document.querySelectorAll(".loop-mark.ends").length],
+      };
+    }, to);
+    await page.eval((to) => {
+      document.querySelector("#loop").click();
+      for (const [id, bar] of [["loop-to", to], ["loop-from", 2]]) {
+        document.getElementById(id).value = bar;
+        document.getElementById(id).dispatchEvent(new Event("change"));
+      }
+    }, to);
+    await everywhere("#tab-sheet", async (screen) => {
+      await engraved();
+      const { marks, bars, ends } = await look(to);
+      assert.ok(marks.length, screen);
+      assert.deepEqual(marks, bars, `${screen}: one for each line, as long as the bars`);
+      assert.deepEqual(ends, [1, 1]);
+    });
+    await page.eval(() => document.querySelector("#loop").click());
+    assert.deepEqual((await look(to)).marks, []);
+  });
+});
