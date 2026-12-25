@@ -213,9 +213,11 @@
       <li data-step="music"><span class="step-name">Find the beat and the key</span><span class="step-note"></span></li>
       <li data-step="save"><span class="step-name">Save to your songs</span><span class="step-note"></span></li>
     </ol>
-    <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter">
+    <div class="meter" role="progressbar" aria-labelledby="work-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter">
       <div class="meter-fill" id="meter-fill"></div>
     </div>
+    <!-- Each step as it begins, and what it has found out, for whoever listens. -->
+    <div class="unseen" id="steps-said" role="log" aria-live="polite"></div>
     <p class="waiting" id="work-waiting" data-news="going" role="status"></p>
     <button type="button" class="link-btn" id="cancel">Cancel</button>
   </main>

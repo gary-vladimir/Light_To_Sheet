@@ -7,7 +7,7 @@
 // there some seconds earlier (see shell.js).
 
 import * as api from "./api.js";
-import { $, bytes } from "./util.js";
+import { $, bytes, clock } from "./util.js";
 import { explain, hideMessage, onScene, scene, setScene, showMessage, stage } from "./scenes.js";
 import { AlignView } from "./align.js";
 import { startAuth } from "./auth.js";
@@ -167,13 +167,23 @@ const STEP_OF = { upload: "fetch", download: "fetch", probe: "survey", survey: "
                   notes: "notes", music: "music", render: "save", save: "save" };
 const STEP_SPAN = { fetch: [0, 0.3], survey: [0.3, 0.4], roll: [0.4, 0.86], notes: [0.86, 0.9],
                     music: [0.9, 0.94], save: [0.94, 1] };
+// What the video is called while people wait for it, and how it gets to the server.
+const FETCHING = { "your video": "Upload the video", "the video": "Fetch the video from YouTube", "the sample": "Fetch the sample" };
+
+// The part of the video that is being read: its seconds (0: not known), how much
+// of it has been read, and whether it had to be begun again.
+let part = { length: 0, read: 0, again: false };
 
 function setStep(step, fraction, note) {
   const index = STEP_ORDER.indexOf(step);
   for (const li of $("steps").children) {
-    const i = STEP_ORDER.indexOf(li.dataset.step);
+    const i = STEP_ORDER.indexOf(li.dataset.step), before = li.dataset.state;
     li.dataset.state = i < index ? "done" : i === index ? "active" : "pending";
-    if (i === index && note !== undefined) li.querySelector(".step-note").textContent = note;
+    const words = li.querySelector(".step-note");
+    if (i > index) words.textContent = "";              // from before a new beginning
+    if (i !== index) continue;
+    if (before !== "active") say(li.querySelector(".step-name").textContent);
+    if (note !== undefined) words.textContent = note;
   }
   const [a, b] = STEP_SPAN[step];
   const total = a + (b - a) * Math.min(Math.max(fraction, 0), 1);
@@ -181,14 +191,23 @@ function setStep(step, fraction, note) {
   $("meter").setAttribute("aria-valuenow", String(Math.round(total * 100)));
 }
 
-function startSteps(title, fetchLabel) {
+/** Begin with the first step: "Reading" "the sample", of which this many seconds are wanted. */
+function startSteps(doing, what, length = 0) {
+  part = { length, read: 0, again: false };
   for (const li of $("steps").children) {
     li.dataset.state = "pending";
     li.querySelector(".step-note").textContent = "";
   }
-  if (fetchLabel) $("fetch-label").textContent = fetchLabel;
-  $("work-title").textContent = title;
+  $("fetch-label").textContent = FETCHING[what];
+  $("work-title").textContent = `${doing} ${what}`;
+  $("steps-said").replaceChildren();
+  if (scene() === "working") say($("work-title").textContent);      // it has the focus already, which is why it isn't read out
   setScene("working");
+}
+
+/** Tell those who listen to the page instead of looking at it. */
+function say(words) {
+  $("steps-said").append(Object.assign(document.createElement("p"), { textContent: words }));
 }
 
 const onStep = (event) => {
@@ -196,10 +215,23 @@ const onStep = (event) => {
   if (event.event !== "progress") return;
   const step = STEP_OF[event.stage];
   if (!step) return;
-  // Keep the facts worth reading ("Found 88 keys") under their step.
-  const note = event.fraction >= 1 || step === "fetch" ? event.message : undefined;
-  setStep(step, event.fraction, note);
+  if (step === "fetch") { setStep(step, event.fraction, event.message); return; }
+  if (step === "roll") { setStep(step, event.fraction, soFar(event.fraction)); return; }
+  // What was found out is worth reading: "Found 88 keys".
+  const fact = event.fraction >= 1 && step !== "save" ? event.message : undefined;
+  setStep(step, event.fraction, fact);
+  if (fact) say(fact);
 };
+
+/** How far into the video the reading is, for that takes longest: "0:12 of 0:36". */
+function soFar(read) {
+  part.again ||= read < part.read;
+  part.read = read;
+  return part.length ? `${part.again ? "Once more, " : ""}${clock(read * part.length)} of ${clock(part.length)}` : undefined;
+}
+
+/** The seconds that are wanted of a video, by what was chosen in the alignment. */
+const secondsOf = ({ trim_start, trim_end }, length) => Math.max(0, (Number(trim_end) || length || 0) - Number(trim_start));
 
 // These can be put right by aligning differently, by using another part, or by
 // trying once more. Nothing of what the person has set is lost.
@@ -213,6 +245,7 @@ const TRY_AGAIN = ["no_keyboard", "no_notes", "too_long", "validation", "process
  */
 async function run(url, { sample = false } = {}) {
   let file = sample ? null : state.file;
+  const what = sample ? "the sample" : file ? "your video" : "the video";
   const { signal } = state.abort = new AbortController();
 
   /** Have the video on the server, and look at it there. */
@@ -229,8 +262,7 @@ async function run(url, { sample = false } = {}) {
   };
 
   try {
-    startSteps(sample ? "Opening the sample" : file ? "Opening your video" : "Opening the video",
-      file || sample ? "Upload the video" : "Fetch the video from YouTube");
+    startSteps("Opening", what);
     const video = await bring();
 
     let problem = video.found ? null
@@ -242,12 +274,12 @@ async function run(url, { sample = false } = {}) {
         plan = await align.open(video, problem);
         if (!plan) { leaveVideo(); return; }
       }
-      startSteps("Reading your video");
+      startSteps("Reading", what, secondsOf(plan, video.duration));
       setStep("survey", 0);
       loadEngraver().catch(() => {});              // there is time for it now
       const transcribe = () => {
         const order = { work_id: api.newWork(), upload_id: video.upload_id, ...plan };
-        rememberWork(order, video.duration);
+        rememberWork(order, video.duration, what);
         return api.transcribe(order, onStep, signal);
       };
       try {
@@ -314,9 +346,9 @@ onScene((name) => {
 // goes on with the transcription, so this tab remembers what it has asked for.
 const WORK = "video2notes.work";
 
-function rememberWork(order, length) {
+function rememberWork(order, length, what) {
   try {
-    if (order) sessionStorage.setItem(WORK, JSON.stringify({ owner: state.user?.uid, order, length }));
+    if (order) sessionStorage.setItem(WORK, JSON.stringify({ owner: state.user?.uid, order, length, what }));
     else sessionStorage.removeItem(WORK);
   } catch { /* nothing can be kept here: then the song is in the list when it is done */ }
 }
@@ -325,10 +357,10 @@ function rememberedWork() {
   try { return JSON.parse(sessionStorage.getItem(WORK)); } catch { return null; }
 }
 
-async function resume({ owner, order }) {
+async function resume({ owner, order, length, what = "your video" }) {
   const { signal } = state.abort = new AbortController();
   state.upload = order.upload_id;
-  startSteps("Reading your video");
+  startSteps("Reading", what, secondsOf(order, length));
   setStep("survey", 0);
   const known = await Promise.resolve(state.auth).then(() => true, () => false);
   if (signal.aborted) return;
