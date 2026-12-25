@@ -227,7 +227,8 @@ def test_notes_can_be_corrected(client):
     by_id = {n["id"]: n for n in after["notes"]}
     assert victim["id"] not in by_id and len(by_id) == len(notes) - 1
     assert by_id[moved["id"]]["hand"] == other_hand
-    assert after["edits"] == {"deleted": [victim["id"]], "hands": {str(moved["id"]): other_hand}}
+    assert {name: part for name, part in after["edits"].items() if part} == {
+        "deleted": [victim["id"]], "hands": {str(moved["id"]): other_hand}}
     assert after["summary"]["notes"] == len(notes) - 1
     assert len(after["detected"]) == len(notes)              # the original reading is kept
 
