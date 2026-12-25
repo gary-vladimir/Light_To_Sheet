@@ -151,11 +151,10 @@ export function say(text, ms = 0) {
   if (text && ms) sayTimer = setTimeout(() => say(""), ms);
 }
 
-/** What can be done just now, in the bar above the roll; null goes back to the usual. Returns whether there is room for it. */
+/** What can be done just now, in the bar above the roll; null goes back to the usual. */
 export function hint(text) {
   advice = text;
   showLine();
-  return $("roll-line-text").offsetTop < $("roll-line").offsetTop + $("roll-line").offsetHeight;
 }
 
 /** The note that is picked, in words, in the same place; null when none is. */
@@ -164,9 +163,19 @@ export function tellOf(text) {
   showLine();
 }
 
+// What is usual is left out where there is no room for it. What can be done just now gets
+// a row of its own then, above the notes and never on them, and keeps it while a note is told of.
 function showLine() {
-  $("roll-line-text").textContent = about ?? advice ?? usual();
+  const line = $("roll-line"), text = $("roll-line-text"), bar = $("roll-bar");
+  bar.classList.remove("two-rows");
+  if (advice) {
+    text.textContent = advice;
+    bar.classList.toggle("two-rows", text.offsetTop >= line.offsetTop + line.offsetHeight);
+  }
+  text.textContent = about ?? advice ?? usual();
 }
+const room = new ResizeObserver(() => { if (advice) showLine(); });
+for (const id of ["roll-pane", "doubts-open", "fixes", "fixes-steps"]) room.observe($(id));
 
 function showBar() {
   const count = countEdits(now.edits), counted = `${count} correction${count === 1 ? "" : "s"}`;
