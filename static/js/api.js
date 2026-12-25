@@ -17,6 +17,7 @@ export class ApiError extends Error {
     this.status = status;
     this.type = (body && body.error_type) || "unknown";
     this.detail = (body && body.detail) || "";
+    this.job = (body && body.job) || null;                   // the song as it is, when it was changed elsewhere
   }
 }
 

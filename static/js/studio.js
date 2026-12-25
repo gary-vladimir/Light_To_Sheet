@@ -82,8 +82,7 @@ export function openJob(job) {
   state.job = job;
   const doc = job.transcription;
   history.replaceState(null, "", `#${job.job_id}`);
-  titleEl.textContent = job.title || "Untitled";
-  document.title = `${job.title || "Untitled"} — video2notes`;
+  showTitle(job);
   emit("open", job);
 
   const exportsEl = $("downloads");
@@ -107,7 +106,7 @@ export function openJob(job) {
     fileButton("Download MIDI", taking(() => download("song.mid", `${base}.mid`)), "For music software and keyboards"),
   );
 
-  showSong(doc, { keepPosition: false });
+  coming(showSong(doc, { keepPosition: false }));
   setScene("studio");
 
   // The strip stitched from the video, for "show the video underneath".
@@ -121,6 +120,11 @@ export function openJob(job) {
       if (state.job && state.job.job_id === id) roll.setImage(image);
     }).catch(() => { $("xray").disabled = true; });
   }
+}
+
+function showTitle(job) {
+  titleEl.textContent = job.title || "Untitled";
+  document.title = `${titleEl.textContent} — video2notes`;
 }
 
 /** Leave the song (the start screen follows). */
@@ -152,17 +156,10 @@ export function showSong(doc, { keepPosition }) {
   return showScore(keepPosition);
 }
 
-let arriving = null;                     // the newest score, while it is fetched and engraved (a promise)
-let urgent = false;                      // somebody is waiting for it
-
-function showScore(keepPlace) {
-  const mine = arriving = bringScore(state.job, keepPlace).finally(() => { if (arriving === mine) arriving = null; });
-  return mine;
-}
-
-async function bringScore(job, keepPlace) {
+async function showScore(keepPlace) {
+  const job = state.job;
   // A newer version of the song may come while the score waits for its turn.
-  while (keepPlace && !urgent && holds.some((hold) => hold())) {
+  while (keepPlace && !awaited && holds.some((hold) => hold())) {
     await new Promise((r) => setTimeout(r, 100));
     if (state.job !== job) return;
   }
@@ -170,7 +167,7 @@ async function bringScore(job, keepPlace) {
     const xml = await (await api.getFile(job.job_id, "sheet.musicxml")).text();
     if (state.job === job) await sheet.show(xml, job.transcription.music, { keepPlace });
   } catch {
-    if (state.job === job) sheet.missing(() => showScore(false));
+    if (state.job === job) sheet.missing(() => coming(showScore(false)));
   }
   if (state.job !== job) return;
   emit("engraved");
@@ -190,54 +187,73 @@ export function spanOf(notes, music) {
 const holds = [];
 export function holdScore(hold) { holds.push(hold); }
 
-/**
- * Change the open song on the server — { settings }, { edits } or { title } —
- * and show what comes back. accepted() runs when the server has agreed and
- * nothing is redrawn yet. Resolves to false if another song was opened
- * meanwhile; a refusal is thrown.
- */
-export async function update(patch, accepted = () => {}) {
-  const job = state.job;
-  const updated = await api.updateJob(job.job_id, patch);
-  if (!isOpen(job)) return false;
-  accepted();
-  state.job = updated;
-  await showSong(updated.transcription, { keepPosition: true });
-  return true;
+// Something that was changed may still be on its way to the server. Whoever has
+// such things says how to send them at once: save() resolves to whether it worked.
+const savers = [];
+export function saveFirst(save) { savers.push(save); }
+
+let showing = Promise.resolve();         // the newest version of the song, on its way into the score
+function coming(promise) {
+  showing = promise.catch(() => {});     // whoever asked for it hears what went wrong
+  return promise;
 }
+
+let awaited = 0;                         // how many are waiting for the score: it doesn't wait for a quiet moment then
+/**
+ * For whoever prints the song or saves a file of it. Resolves when all that was
+ * changed has been saved and the score on the page is the new one, to whether
+ * that is so. Without a connection nobody is kept waiting.
+ */
+export async function settled() {
+  awaited++;
+  try {
+    let all, last;
+    do {
+      last = showing;
+      all = (await Promise.all(savers.map((save) => save()))).every(Boolean);
+      await showing;
+    } while (last !== showing);
+    return all;
+  } finally {
+    awaited--;
+  }
+}
+
+/**
+ * Show the open song as the server has it by now, whatever was changed, here or
+ * on another device. If another song was opened in the meantime, nothing happens.
+ */
+export const renew = (job) => coming(showAgain(job));
+async function showAgain(job) {
+  if (!isOpen(job)) return;
+  const renamed = job.title !== state.job.title;
+  state.job = job;
+  if (renamed) {
+    if (document.activeElement !== titleEl) showTitle(job);
+    emit("renamed");
+  }
+  if (job.transcription) await showSong(job.transcription, { keepPosition: true });
+}
+
+/** Change the open song on the server and show what comes back; a refusal is thrown. Corrections have a way of their own. */
+export const update = (patch) => coming(api.updateJob(state.job.job_id, patch).then(renew));
 
 // ============================================================
 // Files
 // ============================================================
-const savers = [];
 /**
- * What is printed or saved is the song as it is on the screen, with the
- * corrections of the last few seconds. save() sends what the server doesn't have
- * yet, at once. It returns null when there is nothing, or a promise: kept once
- * the song has come back and is shown, broken when that can't be now.
+ * For a button: the printer or a file gets the song as it is on the screen,
+ * also with the corrections of the last few seconds.
  */
-export function savesFirst(save) { savers.push(save); }
-
-/** For a button: do that as soon as the song's files, and for paper the score as well, have everything in them. */
 function taking(what, { paper = false } = {}) {
   return async (e) => {
     const job = state.job, button = e.currentTarget;
     if (button.hasAttribute("aria-busy")) return;                // pressed already
-    const saving = savers.map((save) => save()).filter(Boolean);
-    if (saving.length || (paper && arriving)) {
-      button.setAttribute("aria-busy", "true");
-      urgent = paper;
-      try {
-        await Promise.all(saving);
-        while (paper && arriving) await arriving;
-      } catch {
-        if (!confirm("Your last corrections couldn't be saved yet, so they would be missing. Go on without them?")) return;
-      } finally {
-        urgent = false;
-        button.removeAttribute("aria-busy");
-      }
-      if (!isOpen(job)) return;
-    }
+    button.setAttribute("aria-busy", "true");
+    const all = await settled();
+    button.removeAttribute("aria-busy");
+    if (!isOpen(job)) return;
+    if (!all && !confirm("Your last changes couldn't be saved yet, so they would be missing. Go on without them?")) return;
     if (paper && !sheet.xml) alert("The score couldn't be loaded. Check your connection and try again.");
     else what();
   };
@@ -289,11 +305,7 @@ titleEl.addEventListener("paste", (e) => {
   const text = (e.clipboardData || window.clipboardData).getData("text").replace(/\s+/g, " ").trim();
   document.execCommand("insertText", false, text);
 });
-let renaming = null;                     // until the new title is on the score
-titleEl.addEventListener("blur", () => {
-  const mine = renaming = rename().finally(() => { if (renaming === mine) renaming = null; });
-});
-savesFirst(() => renaming);
+titleEl.addEventListener("blur", () => { coming(rename()); });
 
 async function rename() {
   const next = titleEl.textContent.replace(/\s+/g, " ").trim().slice(0, 200);
@@ -304,16 +316,9 @@ async function rename() {
   try {
     const updated = await api.updateJob(job.job_id, { title: next });
     if (!isOpen(job)) return;
-    state.job = updated;
-    document.title = `${next} — video2notes`;
     titleEl.classList.add("saved");
     setTimeout(() => titleEl.classList.remove("saved"), 900);
-    // The title is printed on the score too.
-    if (updated.transcription) {
-      const xml = await (await api.getFile(updated.job_id, "sheet.musicxml")).text();
-      if (state.job === updated) await sheet.show(xml, updated.transcription.music, { keepPlace: true });
-    }
-    emit("renamed");
+    await renew(updated);                          // the title is printed on the score too
   } catch (err) {
     titleEl.textContent = titleBefore;
     alert(explain(err)[0]);
