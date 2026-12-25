@@ -397,6 +397,14 @@ describe("keeping time", () => {
     assert.deepEqual([1000, 1500, 2000, 2500].map((ms) => steps.results.get(ms).missed), [0, 0, 1, 0]);
   });
 
+  test("what was missed counts even if nothing but the keys told the time: a covered window draws no pictures", () => {
+    const steps = new Steps(momentsOf(melody([C, D, E, F, G]), "R"), { wait: false });
+    steps.seek(0);
+    for (const [midi, now] of [[C, 1], [F, 2.5], [G, 3]]) assert.ok(steps.press(midi, now).done);
+    steps.stop();
+    assert.deepEqual([1000, 1500, 2000, 2500, 3000].map((ms) => steps.results.get(ms)?.missed), [0, 1, 1, 0, 0]);
+  });
+
   test("before the first key and after the last one nothing has been missed", () => {
     const steps = new Steps(momentsOf(melody([C, D, E, F, G, A, C, D]), "R"), { wait: false }), it = play(steps);
     it.run(2).press(E);                        // the third note

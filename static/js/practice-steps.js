@@ -192,6 +192,7 @@ export class Steps {
   press(midi, now, { rate = 1, waited = 0, running = true } = {}) {
     const verdict = { hand: null, note: null, wrong: false, done: null, leap: false };
     if (!running) return { ...verdict, ...this._begin(midi) };
+    this.pass(now, rate);                                       // while no picture is drawn, nobody else says so
     const hit = this.wait ? this._find(midi, now, rate, waited) : this._hit(midi, now, rate);
     const around = ON_TIME * rate;
     const other = hit ? null : this.rest.find((n) => n.midi === midi && n.start < now + around && n.end > now - around);
