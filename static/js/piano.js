@@ -3,9 +3,11 @@
 // once for the whole page; playing a key then costs next to nothing: the right
 // sample, a filter for the touch, a damper, and one soundboard for all keys.
 
-import { SAMPLES, damper, decay, modes, pitch, place, room, sampleFor, strike, touch } from "./strings.js";
+import { LAST_DAMPER, SAMPLES, damper, decay, modes, pitch, place, room, sampleFor, speed, strike, touch } from "./strings.js";
 
 const MAX_VOICES = 64;
+const RATE = 44100;             // what all samples are labelled with: browsers need not take the real rates
+const SHORTEST = 0.06;          // seconds a key sounds at least
 
 // ============================================================
 // Working out the strings
@@ -17,7 +19,7 @@ let work = null;
 export function prepare() {
   if (!work) {
     // From the middle of the keyboard outwards: that is where music mostly is.
-    const middle = sampleFor(60).index;
+    const middle = sampleFor(60);
     const order = SAMPLES.map((_, i) => i).sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle));
     work = inWorker(order).catch(() => inSlices(order));
   }
@@ -87,17 +89,17 @@ export class Piano {
 
   /** Set off the string of a key. Null while neither its sample nor one close by is there. */
   _string(midi, when) {
-    const { index } = sampleFor(midi);
+    const index = sampleFor(midi);
     const ready = [index, index - 1, index + 1, index - 2, index + 2].find((i) => shelf[i]);
     if (ready === undefined) return null;
     if (shelf[ready] instanceof Float32Array) {
       const samples = shelf[ready];
-      shelf[ready] = this.ctx.createBuffer(1, samples.length, SAMPLES[ready].rate);
+      shelf[ready] = this.ctx.createBuffer(1, samples.length, RATE);
       shelf[ready].copyToChannel(samples, 0);
     }
     const source = this.ctx.createBufferSource();
     source.buffer = shelf[ready];
-    source.playbackRate.value = pitch(midi) / pitch(SAMPLES[ready].midi);
+    source.playbackRate.value = speed(ready, midi) * SAMPLES[ready].rate / RATE;
     source.start(when);
     return source;
   }
@@ -118,12 +120,12 @@ export class Piano {
 
   /**
    * Strike a key. when is on the audio clock, length in seconds until the key
-   * is let go, strength 1 for a normal touch. Returns the voice, whose
-   * stop(at) lets go early, or null when too many strings sound already.
+   * is let go, strength 1 for a normal touch. Returns the voice: its stop(at)
+   * lets the key go early, or keeps it from being struck at all.
    */
   play(midi, when, length, strength = 1) {
-    if (this.voices.size >= MAX_VOICES) return null;
     const ctx = this.ctx, { gain, edge, corner } = touch(midi, strength);
+    if (this.voices.size >= MAX_VOICES) this.voices.values().next().value.stop(when);      // the oldest makes room
     const felt = ctx.createBiquadFilter();
     felt.type = "highshelf";
     felt.frequency.value = corner;
@@ -144,13 +146,15 @@ export class Piano {
       amp.gain.setTargetAtTime(0, at, time);
       source.stop(at + 9 * time);
     };
-    const felted = damper(midi);
-    if (felted) damp(when + Math.max(length, 0.06), felted);
     const voice = {
       when,
       damp,
-      stop: (at = ctx.currentTime) => { damp(at, 0.02); this.voices.delete(voice); },
+      stop: (at = ctx.currentTime) => {
+        if (at < when) source.stop(at); else damp(Math.max(at, when + SHORTEST), damper(midi));
+        this.voices.delete(voice);
+      },
     };
+    if (midi <= LAST_DAMPER) damp(when + Math.max(length, SHORTEST), damper(midi));
     const before = this._keys.get(midi);
     if (before && before.when < when) before.damp(when, 0.008);        // the hammer stops the string before it sets it off again
     this._keys.set(midi, voice);
