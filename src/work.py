@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterator
 PING_SECONDS = 10                       # keeps proxies from closing a stream in which nothing happens
 KEEP_SECONDS = 600                      # how long finished work can still be asked for
 KEEP_FINISHED = 10                      # and how much of it: the last event has a whole song in it
+MOST_LISTENERS = 3                      # to one piece of work: each of them keeps a thread
 
 
 class Stopped(Exception):
@@ -35,8 +36,10 @@ class Work:
     def __init__(self, video: str | None = None):
         self.video = video
         self.stopped = False
+        self.finished = False
         self.ended: float | None = None
         self._said: list[str] = []
+        self._listeners: list[object] = []                  # the oldest first
         self._news = threading.Condition()
 
     def say(self, event: str, **fields) -> None:
@@ -49,20 +52,50 @@ class Work:
         if self.stopped:
             raise Stopped()
 
-    def listen(self, after: int = 0) -> Iterator[str]:
-        """Everything it says beyond the first ``after`` events, until it is over."""
-        while True:
+    def finish(self) -> None:
+        """What came of it counts from now on. Raises Stopped if it was called off before."""
+        with self._news:
+            self.check()
+            self.finished = True
+
+    def stop(self) -> bool:
+        """Call it off. False: it is too late, because it is finished."""
+        with self._news:
+            self.stopped = not self.finished
+            return self.stopped
+
+    def listen(self, after: int = 0, crowded: bool = False) -> Iterator[str]:
+        """Everything it says beyond the first ``after`` events, until it is over.
+
+        Connections that broke may look alive to us for long, so only the last few
+        who asked can stay. Whoever has to go hears that it is ``crowded``, and says
+        that when they ask again. Then they hear what there is to hear by now, and stay
+        if there is room. If they drove out the next one instead, that would never end.
+        """
+        me = object()
+        with self._news:
+            if not crowded or len(self._listeners) < MOST_LISTENERS:
+                self._listeners = [*self._listeners, me][-MOST_LISTENERS:]
+                self._news.notify_all()
+        try:
+            while True:
+                with self._news:
+                    if len(self._said) <= after and self.ended is None and me in self._listeners:
+                        self._news.wait(PING_SECONDS)
+                    lines, over, stays = self._said[after:], self.ended is not None, me in self._listeners
+                after += len(lines)
+                if lines:
+                    yield "".join(lines)
+                elif over:
+                    return
+                elif stays:
+                    yield '{"event":"ping"}\n'
+                else:
+                    yield '{"event":"ping","crowded":true}\n'
+                    return
+        finally:
             with self._news:
-                if len(self._said) <= after and self.ended is None:
-                    self._news.wait(PING_SECONDS)
-                lines, over = self._said[after:], self.ended is not None
-            after += len(lines)
-            if lines:
-                yield "".join(lines)
-            elif over:
-                return
-            else:
-                yield '{"event":"ping"}\n'
+                self._listeners = [other for other in self._listeners if other is not me]
 
     def _end(self) -> None:
         with self._news:
@@ -77,11 +110,20 @@ class Works:
         self._all: dict[tuple[str, str], Work] = {}         # by person and id
         self._lock = threading.Lock()
 
-    def start(self, work_id: str, uid: str, run: Callable[[Work], None], video: str | None = None) -> Work:
+    def start(self, work_id: str, uid: str, run: Callable[[Work], None], video: str | None = None,
+              otherwise: Callable[[], None] = lambda: None) -> Work:
+        """Begin it in a thread of its own.
+
+        If the same was asked for twice at the same moment, it is done once: the second
+        time returns what the first has begun, and calls ``otherwise``.
+        """
         work = Work(video)
         with self._lock:
             self._forget()
-            self._all[uid, work_id] = work
+            begun = self._all.setdefault((uid, work_id), work)
+        if begun is not work:
+            otherwise()
+            return begun
 
         def do() -> None:
             try:

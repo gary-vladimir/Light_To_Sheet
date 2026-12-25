@@ -242,26 +242,28 @@ export const transcribe = (body, onEvent, signal, options) =>
  */
 async function follow(path, body, onEvent, signal, { again = false, patience = 30000 } = {}) {
   let heard = again ? 0 : undefined;                 // events; undefined: it was never asked for
+  let crowded;                                       // others are listening, and there is no room for us
   for (let begun = 0, vain = 0; ;) {
     let trouble = new ApiError(0, { error: "The connection dropped before the video was finished. Try again.", error_type: "network" });
     try {
       const response = await request(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, after: heard }),
+        body: JSON.stringify({ ...body, after: heard, crowded }),
         signal,
       });
       if (notOurs(response)) throw trouble;
       if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
       for await (const event of eventsOf(response, patience)) {
         vain = 0;
-        if (event.event === "ping") continue;
+        if (event.event === "ping") { crowded = event.crowded; continue; }
         if (event.event === "started") { heard = 0; begun++; }
         heard++;
         if (event.event === "error") throw new ApiError(200, event);
         onEvent(event);
         if (event.event === "done") return event;
       }
+      if (crowded) { await pause(10000, signal); continue; }         // now and then is enough to know how it is going
     } catch (err) {
       if (err.wait) { await pause(err.wait * 1000, signal); continue; }
       if (err.type !== "network" && err.status !== 503) throw err;

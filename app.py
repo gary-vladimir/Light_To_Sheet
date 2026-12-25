@@ -536,7 +536,8 @@ def api_upload_delete(user, upload_id: str):
 #     {"work_id": …, "upload_id": …, "after": 12}    go on listening
 #
 # The work has gone on in the meantime (src/work.py), and nothing is done twice.
-# Should the server have been started anew, it simply begins again.
+# Should the server have been started anew, it simply begins again. A page that had to
+# make room for others says so when it asks again ("crowded": true), and leaves them theirs.
 
 def _work_asked_for(uid: str, form) -> tuple[str, Response | None]:
     """The id of the work, and what there is still to hear of it if it is known already."""
@@ -546,7 +547,7 @@ def _work_asked_for(uid: str, form) -> tuple[str, Response | None]:
         after = max(0, int(form.get("after") or 0))
     except (TypeError, ValueError):
         raise ValueError("Invalid number of events")
-    return work_id, _stream(work.listen(after)) if work else None
+    return work_id, _stream(work.listen(after, crowded=bool(form.get("crowded")))) if work else None
 
 
 def _too_soon(uid: str, what: str):
@@ -590,7 +591,8 @@ def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = No
 
     ``started`` comes first, with the fields of ``first``, and ``done`` or one
     ``error`` last. ``video`` is the upload that it works on: the work stops at its
-    next step when that is deleted.
+    next step when that is deleted. ``cleanup`` removes what this request has
+    prepared, when the work is over or somebody else has begun it already.
     """
     name = f"Work {work_id[:8]}"
 
@@ -611,7 +613,7 @@ def _follow(work_id: str, uid: str, work_fn, first: dict, video: str | None = No
         finally:
             cleanup()
 
-    return _stream(works.start(work_id, uid, run, video).listen())
+    return _stream(works.start(work_id, uid, run, video, otherwise=cleanup).listen())
 
 
 def _stream(lines) -> Response:
@@ -845,8 +847,8 @@ def api_process(user):
         upload_id = valid_id(upload_id)
         uploaded_path, meta = _uploaded_video(upload_id, uid)
     _clean_work_dir()
-    folder = os.path.join(WORK_DIR, f"job-{job_id}")
-    os.makedirs(folder, exist_ok=True)
+    folder = os.path.join(WORK_DIR, f"job-{uuid.uuid4()}")          # of this request: the same one may come twice
+    os.makedirs(folder)
 
     # Everything that touches the request object happens here, before the
     # worker thread starts.
