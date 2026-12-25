@@ -142,9 +142,9 @@ export function modes({ midi, rate }) {
     const hz = partial(midi, n);
     if (hz > rate * 0.44) break;
     const { fast, slow, share } = decay(midi, n);
-    // Up or down at first: that depends on where the hammer hits, and even partials pull the other end of the string the other way.
-    const size = ((Math.sin(Math.PI * n * STRUCK_AT) < 0) !== (n % 2 === 0) ? -1 : 1) * fromDb(level(midi, n));
     const drift = (k) => chance(n, midi + k), either = (k) => (chance(midi + k, n) < 0 ? -1 : 1);
+    // Up or down at first, at random: a soundboard mixes up its partials, and in step they would come out as clicks.
+    const size = either(0.4) * fromDb(level(midi, n));
     const four = [{ hz, size, fall: fast },
       { hz, size: -size, fall: 8.7 / rise(midi, hz) },         // taken away at first: no partial is there at once
       { hz: hz * (1 + apart * (0.7 + 0.4 * drift(0.2))), size: size * share * 0.6 * either(0.2), fall: slow },
