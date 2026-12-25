@@ -237,12 +237,13 @@
         <!-- Each tool shows its own button once a song is open. On a phone they are the first thing in the menu. -->
         <div class="studio-tools" id="studio-tools">
           <button type="button" class="toggle" id="stand-open" hidden>Music stand</button>
-          <button type="button" class="toggle" id="original-open" aria-pressed="false" hidden>Original video</button>
+          <button type="button" class="toggle" id="original-open" aria-pressed="false" title="Watch it in step with the score (O)" hidden>Original video
+            <small>Watch it in step with the score</small></button>
           <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
             <small>The song waits until you have found the notes</small></button>
         </div>
         <div class="song-menu" id="song-menu">
-          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel">
+          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel" aria-label="Print or download, about this song">
             <span class="menu-word">Print or download</span>
             <svg class="icon fold-sign"><use href="#i-fold"/></svg>
             <svg class="icon menu-sign"><use href="#i-more"/></svg>
@@ -295,7 +296,7 @@
       </section>
 
       <div class="divider" id="divider" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="roll-pane"
-           aria-label="Share of the piano roll" aria-valuemin="20" aria-valuemax="80" aria-valuenow="45"></div>
+           aria-label="Share of the piano roll" aria-valuemin="20" aria-valuemax="75" aria-valuenow="45"></div>
 
       <section class="pane sheet-pane" id="sheet-pane" aria-label="Score">
         <div class="pane-bar sheet-bar" id="sheet-bar">
@@ -329,14 +330,14 @@
         </div>
 
         <form class="notation fold" id="notation" autocomplete="off" aria-label="How the score is written">
-          <label class="field">
-            <span>Tempo</span>
-            <span class="stepper">
+          <div class="field">
+            <label for="set-bpm">Tempo</label>
+            <span class="stepper" role="group" aria-label="Tempo">
               <button type="button" data-tempo="0.5" title="Half as fast">½×</button>
               <input id="set-bpm" type="number" min="20" max="400" step="1" inputmode="numeric">
               <button type="button" data-tempo="2" title="Twice as fast">2×</button>
             </span>
-          </label>
+          </div>
           <label class="field">
             <span>Time</span>
             <select id="set-time">
@@ -350,14 +351,14 @@
           </label>
           <div class="field">
             <span>Bar lines</span>
-            <span class="stepper">
+            <span class="stepper" role="group" aria-label="Bar lines">
               <button type="button" data-shift="-1" title="Move bar lines one beat earlier">Earlier</button>
               <button type="button" data-shift="1" title="Move bar lines one beat later">Later</button>
             </span>
           </div>
           <div class="field">
             <span>Octave</span>
-            <span class="stepper">
+            <span class="stepper" role="group" aria-label="Octave">
               <button type="button" data-octave="-1" title="One octave lower">Down</button>
               <output id="octave-out">0</output>
               <button type="button" data-octave="1" title="One octave higher">Up</button>
