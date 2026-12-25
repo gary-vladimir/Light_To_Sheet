@@ -115,10 +115,9 @@ export function openJob(job) {
   roll.setXray(false);
   $("xray").disabled = !job.files.includes("roll.jpg");
   if (job.files.includes("roll.jpg")) {
-    const id = job.job_id;
-    api.getFile(id, "roll.jpg").then((blob) => createImageBitmap(blob)).then((image) => {
-      if (state.job && state.job.job_id === id) roll.setImage(image);
-    }).catch(() => { $("xray").disabled = true; });
+    api.getFile(job.job_id, "roll.jpg").then((blob) => createImageBitmap(blob))
+      .then((image) => { if (isOpen(job)) roll.setImage(image); })
+      .catch(() => { if (isOpen(job)) $("xray").disabled = true; });
   }
 }
 

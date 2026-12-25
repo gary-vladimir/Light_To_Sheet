@@ -93,6 +93,28 @@ test("settings changed in quick succession build on each other", async () => {
   await engraved();
 });
 
+test("a song without its video takes nothing from the one that is opened next", async () => {
+  const offered = await page.eval(async (studio) => {
+    const { openJob, state } = await import(studio), { job } = state, { fetch } = window;
+    let answer;
+    window.fetch = async (address, options) => {
+      if (!String(address).includes("/another/")) return fetch(address, options);
+      if (String(address).endsWith("/roll.jpg")) await new Promise((done) => { answer = done; });
+      return new Response("", { status: 404 });
+    };
+    const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+    openJob({ ...job, job_id: "another" });
+    while (!answer) await wait(10);
+    openJob(job);
+    answer();
+    await wait(200);
+    window.fetch = fetch;
+    return !document.querySelector("#xray").disabled;
+  }, await page.module("studio.js"));
+  assert.ok(offered);
+  await engraved();
+});
+
 test("how it was read is told in the studio, and nowhere else", async () => {
   await page.eval(() => {                                // the picture for it takes its time
     const { fetch } = window;
