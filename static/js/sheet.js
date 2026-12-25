@@ -58,7 +58,8 @@ export class SheetView {
     if (alone) return;
     window.addEventListener("beforeprint", () => this._toPages());
     window.addEventListener("afterprint", () => this._fromPages());
-    new ResizeObserver(() => this._resized()).observe(els.wrap);
+    this._room = new ResizeObserver(() => this._resized());
+    this._room.observe(els.wrap);
   }
 
   /**
@@ -460,7 +461,10 @@ export class SheetView {
     this._paged = false;
     document.documentElement.classList.remove("printing");
     this.els.host.replaceChildren(...(this.drawing ? this.drawing.nodes : []));
-    this._resized();
+    // For a moment longer the browser counts with the width of the pages.
+    // Observed anew, the paper's true size comes with the next frame.
+    this._room.unobserve(this.els.wrap);
+    this._room.observe(this.els.wrap);
   }
 
   /** Print the score (or save it as a PDF from the print dialog). */
