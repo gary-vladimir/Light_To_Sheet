@@ -100,6 +100,7 @@ test("pressed twice before it is known who is signed in, it is still one video",
   await page.sleep(300);
   await page.click("#cancel");
   assert.equal(gate.took("POST /api/uploads").length, 1);
+  await gate.took.soon("DELETE /api/uploads/");          // or else it gets into the next test
 });
 
 test("a video that was called off doesn't get in the way of the next one", async () => {
