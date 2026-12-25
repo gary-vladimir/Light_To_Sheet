@@ -513,16 +513,18 @@ button { cursor: pointer; }
   border: 1px solid var(--line-strong); border-radius: 12px;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
 }
-.song-panel .exports button, .song-panel .studio-tools button {
-  display: grid; gap: 1px; width: 100%; height: auto; min-height: 44px; align-content: center;
+.song-menu .song-panel button {
+  display: grid; gap: 1px; width: 100%; height: auto; min-height: 44px; align-content: center; justify-items: start;
   padding: 8px 12px; border: 0; border-radius: 8px;
   background: none; color: var(--ink); font-size: 15px; line-height: 1.3; text-align: left; white-space: normal;
 }
-.song-panel .exports button:hover, .song-panel .studio-tools button:hover { background: rgba(255, 255, 255, 0.08); }
+.song-menu .song-panel button:hover { background: rgba(255, 255, 255, 0.08); }
 .song-panel small { font-size: 13px; color: var(--ink-faint); }
-.song-about { display: grid; justify-items: start; gap: 8px; margin-top: 6px; padding: 12px 12px 8px; border-top: 1px solid var(--line); }
-.song-about .song-facts { order: -1; color: var(--ink-soft); font-size: 13.5px; line-height: 1.45; text-wrap: pretty; }
-.song-notes { list-style: none; display: grid; gap: 6px; margin: 0; padding: 0; color: var(--ink-faint); font-size: 13.5px; line-height: 1.45; }
+.song-panel .studio-tools { display: grid; gap: 0; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.studio-tools:not(:has(> :not([hidden]))) { display: none; }
+.song-about { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.song-about .song-facts { padding: 6px 12px; color: var(--ink-soft); font-size: 13.5px; line-height: 1.45; text-wrap: pretty; }
+.song-notes { list-style: none; display: grid; gap: 6px; margin: 0; padding: 6px 12px; color: var(--ink-faint); font-size: 13.5px; line-height: 1.45; }
 .song-notes:empty { display: none; }
 
 /* ---- one line the engine wants to have said ---- */
@@ -851,8 +853,6 @@ kbd {
   .song-title { font-size: 1.2rem; }
   .head-end { flex: none; gap: 4px; }
   .song-panel { right: 0; width: 360px; }
-  .song-panel .studio-tools { display: grid; gap: 0; padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
-  .song-panel .studio-tools:not(:has(> :not([hidden]))) { display: none; }
   .pane-bar { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
 
   /* The paper reaches from edge to edge. */
@@ -897,6 +897,7 @@ kbd {
 
   .sheet-pane { display: grid; grid-template: auto auto minmax(0, 1fr) / auto minmax(0, 1fr); }
   /* It stays while notes are corrected: the paper keeps its width. */
+  .studio-head:has(.song-title:focus) .view-switch { display: none; }      /* a new name wants more room than is left there */
   .sheet-pane:has(> .fix-bar:not([hidden])) > .sheet-bar { display: flex; }
   .sheet-bar {
     grid-area: 1 / 1 / -1 / 2; flex-direction: column; gap: 4px;

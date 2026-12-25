@@ -12,6 +12,8 @@ import { countOnsets, nextStep, zoomFor } from "./notesize.js";
 // Small: a phone, on its side or not, or a tablet held upright. (The styles ask the same questions.)
 export const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
 export const small = window.matchMedia(`(max-width: 900px), ${lying.media}`);
+// A phone. (All that is small and no phone has room for a little more.)
+const phone = window.matchMedia(`(max-width: 700px), ${lying.media}`);
 // A tablet held upright: small, but with room for one pane above the other.
 const upright = window.matchMedia("(min-width: 640px) and (min-height: 860px)");
 const benches = $("benches"), divider = $("divider");
@@ -183,13 +185,18 @@ for (const [id, by] of Object.entries(sizes)) {
 on("drawn", markSizes);
 
 // ---- little room --------------------------------------------------------
-// On a phone the tools and the facts about the song are in the menu, and the
-// way back to the detected notation is where it can be changed.
+// Then the tools (all of them, or the one that is used least) and the facts
+// about the song are in the menu, and the way back to the detected notation is
+// where it can be changed.
 function place() {
-  (small.matches ? $("song-about") : $("song")).append($("song-facts"));
-  if (small.matches) $("song-panel").prepend($("studio-tools")); else $("head-end").prepend($("studio-tools"));
-  if (small.matches) $("notation").append($("reset-notation")); else $("notation-more").after($("reset-notation"));
+  const menu = small.matches;
+  for (const tool of ["practice-open", "stand-open", "original-open"]) {
+    const inHead = !menu || (!phone.matches && tool !== "original-open");
+    $(inHead ? "studio-tools" : "menu-tools").append($(tool));
+  }
+  if (menu) $("song-about").prepend($("song-facts")); else $("song").append($("song-facts"));
+  if (menu) $("notation").append($("reset-notation")); else $("notation-more").after($("reset-notation"));
   arrange();
 }
-for (const query of [small, upright]) query.addEventListener("change", place);
+for (const query of [small, phone, upright]) query.addEventListener("change", place);
 place();

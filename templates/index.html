@@ -226,8 +226,7 @@
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
       </button>
       <div class="song" id="song">
-        <h1 class="song-title" id="song-title" contenteditable="plaintext-only" spellcheck="false"
-            aria-label="Song title (click to rename)"></h1>
+        <h1 class="song-title" id="song-title" contenteditable="plaintext-only" spellcheck="false" title="Rename"></h1>
         <p class="song-facts" id="song-facts"></p>
       </div>
 
@@ -238,14 +237,14 @@
       </div>
 
       <div class="head-end" id="head-end">
-        <!-- Each tool shows its own button once a song is open. On a phone they are the first thing in the menu. -->
+        <!-- Each tool shows its own button once a song is open. With little room some of them, or all, are the first thing in the menu. -->
         <div class="studio-tools" id="studio-tools">
+          <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
+            <small>The song waits until you have found the notes</small></button>
           <button type="button" class="toggle" id="stand-open" title="The score alone, in pages to turn (S)" hidden>Music stand
             <small>The score alone, in pages to turn</small></button>
           <button type="button" class="toggle" id="original-open" aria-pressed="false" title="Watch it in step with the score (O)" hidden>Original video
             <small>Watch it in step with the score</small></button>
-          <button type="button" class="toggle" id="practice-open" aria-pressed="false" title="The song waits until you have found the notes (P)" hidden>Practice
-            <small>The song waits until you have found the notes</small></button>
         </div>
         <div class="song-menu" id="song-menu">
           <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel" aria-label="Print or download, about this song">
@@ -254,11 +253,13 @@
             <svg class="icon menu-sign"><use href="#i-more"/></svg>
           </button>
           <div class="song-panel fold" id="song-panel">
+            <div class="studio-tools" id="menu-tools"></div>
             <!-- (Not id="exports": a global of that name confuses UMD scripts.) -->
             <div class="exports" id="downloads"></div>
             <div class="song-about" id="song-about">
               <ul class="song-notes" id="song-notes"></ul>
-              <button type="button" class="link-btn" id="how-read">How it was read</button>
+              <button type="button" id="rename">Rename</button>
+              <button type="button" id="how-read">How it was read</button>
             </div>
           </div>
         </div>

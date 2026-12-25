@@ -262,6 +262,12 @@ titleEl.addEventListener("blur", async () => {
   }
 });
 
+// From the menu, for those who don't try the title itself.
+$("rename").addEventListener("click", () => {
+  titleEl.focus();
+  getSelection().selectAllChildren(titleEl);
+});
+
 // ============================================================
 // The video underneath, and how it was read
 // ============================================================
