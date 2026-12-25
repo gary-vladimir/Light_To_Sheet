@@ -1,7 +1,7 @@
 // The arithmetic of the music stand: lines from bars, pages from lines, and when to turn.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { foldOf, layoutFor, pageOf, pagesOf, SIZES, spreadOf, systemsOf, viewAt } from "../../static/js/pages.js";
+import { fitPages, foldOf, layoutFor, pageOf, pagesOf, SIZES, spreadOf, systemsOf, viewAt } from "../../static/js/pages.js";
 
 /** Systems of four bars each with these heights. */
 const lines = (...heights) => heights.map((height, i) => ({ first: i * 4, last: i * 4 + 3, height }));
@@ -43,6 +43,21 @@ test("as few pages as possible, evenly filled", () => {
 
 test("a system higher than the page still gets one of its own", () => {
   assert.deepEqual(counts(pagesOf(lines(300, 900, 300, 300), { height: 700, gap: 10 })), [1, 1, 2]);
+});
+
+test("a little smaller where that saves a page, and not for nothing", () => {
+  const room = { height: 1000, gap: 10 };
+  const saved = fitPages(lines(...Array(12).fill(255)), room);                 // four of them need 1050
+  assert.deepEqual(counts(saved), [4, 4, 4]);
+  assert.ok(saved[0].systems[0].bottom - saved[0].systems[0].top >= 0.92 * 255 - 1);
+  const kept = fitPages(lines(...Array(12).fill(280)), room);                  // four would need 1150
+  assert.deepEqual(counts(kept), [3, 3, 3, 3]);
+  assert.equal(kept[0].systems[0].bottom - kept[0].systems[0].top, 280);
+  const long = fitPages(lines(...Array(60).fill(190), 86), room);              // 8 % smaller for one page of thirteen
+  assert.equal(long.length, 13);
+  assert.equal(long[0].systems[0].bottom - long[0].systems[0].top, 190);
+  const [, high] = fitPages(lines(300, 1300), room);
+  assert.deepEqual([high.systems[0].top, high.systems[0].bottom], [0, 1000], "made to fit the page");
 });
 
 test("the space left over goes between the systems, then around them", () => {
@@ -117,16 +132,24 @@ test("by hand, pages turn in pairs when there are two", () => {
 
 test("the notes suit the screen", () => {
   const bars = ({ width, zoom }) => width / zoom / 10 / 17;          // a bar takes some 17 units
-  const phone = layoutFor(359, 750), low = layoutFor(740, 359), tablet = layoutFor(736, 960);
-  const wide = layoutFor(992, 704), laptop = layoutFor(1392, 836, 1, { gutter: 48 });
+  const phone = layoutFor(359, 742), tablet = layoutFor(722, 948), wide = layoutFor(962, 697);
+  const low = layoutFor(716, 361, 1, { gutter: 44 }), laptop = layoutFor(1368, 828, 1, { gutter: 72 });
   assert.equal(phone.columns, 1);
   assert.ok(bars(phone) > 2 && bars(phone) < 3.4, "two or three bars a line on a phone");
-  assert.ok(low.columns === 1 && 359 / low.zoom > 2 * 250, "two systems on a phone on its side");
   assert.ok(tablet.columns === 1 && bars(tablet) > 3 && bars(tablet) < 5, "three to five on a tablet");
-  assert.equal(wide.columns, 1);
-  assert.deepEqual([laptop.columns, laptop.width], [2, 672], "two pages where a line would get too long");
-  assert.equal(layoutFor(1392, 836, 1.6, { gutter: 48 }).columns, 1, "but not when the notes are large");
-  assert.equal(layoutFor(736, 960, SIZES[0]).columns, 1, "nor on a screen that stands upright");
+  assert.ok(tablet.zoom >= 0.9, "as large as in print");
+  assert.ok(wide.columns === 1 && 697 / wide.zoom > 800, "about three systems on a tablet on its side");
+  assert.deepEqual([low.columns, low.width], [2, 336], "a phone on its side: one page to play, one to look ahead to");
+  assert.deepEqual([laptop.columns, laptop.width], [2, 648], "two pages where a line would get too long");
+  assert.equal(layoutFor(722, 948, SIZES[0]).columns, 1, "but not on a screen that stands upright");
+  assert.equal(layoutFor(486, 306, 1, { gutter: 30 }).columns, 1, "nor where not even two bars would fit into a line");
+});
+
+test("larger notes never bring a second page, they only take it away", () => {
+  for (const [width, height, gutter] of [[716, 361, 44], [579, 361, 36], [962, 697, 72], [1208, 650, 72], [1368, 828, 72], [1848, 1010, 72]]) {
+    const columns = SIZES.map((size) => layoutFor(width, height, size, { gutter }).columns);
+    assert.deepEqual(columns, [...columns].sort((a, b) => b - a), `${width} × ${height}: ${columns}`);
+  }
 });
 
 test("larger is larger, and staff lines are whole dots apart", () => {

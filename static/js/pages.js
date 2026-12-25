@@ -14,20 +14,25 @@ export const SIZES = [0.7, 0.8, 0.9, 1, 1.12, 1.25, 1.4, 1.6, 1.8];
  * the pages next to each other, how wide each is, and how large to write
  * (at 1 a staff is 40 pixels high).
  *
- * Printed piano music has staves of 7 mm, made to be read from the distance a
- * music stand is at. On a tablet or a laptop that is about 36 pixels. A phone
- * can't have that and two bars in a line, so it gets smaller notes; and on a low
- * screen two systems should fit, because with one there is no reading ahead.
+ * Printed piano music has staves of 7 mm, made to be read from as far away as a
+ * music stand is. On a tablet or a laptop that is about 36 pixels. A phone can't
+ * have that and two bars in a line, so it gets smaller notes. And there should
+ * always be something to look ahead to: a low screen gets notes that let a
+ * second line fit, or else two pages next to each other.
  */
 export function layoutFor(width, height, size = 1, { gutter = 0, dots = 1 } = {}) {
-  const tall = Math.max(Math.min(height / 540, 0.9), height / 810);
+  const tall = Math.max(Math.min(height / 540, 0.82), height / 830);
+  const suits = (w) => clamp(Math.min(0.48 + w / 1650, tall), 0.6, 1.2);
   // Rounded so that the five lines of a staff are whole dots of the screen apart: all equally sharp.
-  const zoomFor = (w) => Math.round(clamp(Math.min(0.45 + w / 1400, tall), 0.6, 1.2) * size * 10 * dots) / (10 * dots);
-  const half = Math.floor((width - gutter) / 2);
-  // A printed line is some 27 staves' heights long. Much longer ones are hard
-  // to find the way back on: two pages next to each other are easier to read.
-  const two = width > height && width / zoomFor(width) > 1180 && half / zoomFor(half) > 500;
-  return two ? { columns: 2, width: half, zoom: zoomFor(half) } : { columns: 1, width, zoom: zoomFor(width) };
+  const even = (zoom) => Math.round(zoom * size * 10 * dots) / (10 * dots);
+  const one = suits(width), half = Math.floor((width - gutter) / 2), two = suits(half);
+  // A printed line is some 27 times as long as its staff is high. On much longer ones the way
+  // back is hard to find. A system is mostly 200 to 300 high at 1; two of them need some 600.
+  // Larger notes don't change this choice, or a second page would come and go with every step:
+  // there are two as long as two bars fit into a line.
+  const apart = width / (one * Math.min(size, 1)) > 1180 || height / one < 600;
+  return width > height && apart && half / (two * size) > 400
+    ? { columns: 2, width: half, zoom: even(two) } : { columns: 1, width, zoom: even(one) };
 }
 
 /** The systems of an engraved score, from where its bars are: [{ first, last, y, h }], y and h being the staves'. */
@@ -85,6 +90,23 @@ export function pagesOf(systems, { height, gap, spread = Infinity, head = 0 }) {
     });
   }
   return pages;
+}
+
+/**
+ * The same, but a little smaller (by 8 % at most) where that saves more pages
+ * than it takes off the size: a fourth line that nearly fits should fit. A
+ * system that is higher than a page is made to fit it as well.
+ */
+export function fitPages(systems, room) {
+  let best = null, size = 1;
+  for (let scale = 1; scale > 0.915; scale -= 0.01) {
+    const smaller = systems.map((s) => ({ ...s, height: Math.floor(Math.min(s.height * scale, room.height)) }));
+    const pages = pagesOf(smaller, { ...room, gap: room.gap * scale });
+    if (best && pages.length >= best.length * (1 - (size - scale))) continue;
+    best = pages;
+    size = scale;
+  }
+  return best;
 }
 
 /** The number of the page a bar is on. */

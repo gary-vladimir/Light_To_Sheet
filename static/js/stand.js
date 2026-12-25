@@ -14,7 +14,7 @@ import { $, clamp, recall, reducedMotion, remember } from "./util.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, sheet, state } from "./studio.js";
 import { SheetView } from "./sheet.js";
-import { foldOf, layoutFor, pageOf, pagesOf, SIZES, spreadOf, systemsOf, viewAt } from "./pages.js";
+import { fitPages, foldOf, layoutFor, pageOf, SIZES, spreadOf, systemsOf, viewAt } from "./pages.js";
 
 const dialog = $("stand"), screen = $("stand-screen"), sheets = $("stand-sheets"), tools = $("stand-tools");
 
@@ -28,7 +28,7 @@ const playhead = make("playhead"), barCursor = make("bar-cursor");
 
 let plan = { columns: 1, width: 0, zoom: 1 };       // how the score is set, see layoutFor
 let room = { side: 0, top: 0, height: 0 };          // the margins, and how high the music may be
-let pieces = [];                                    // the systems, cut out: { first, last, height, scale, y, svg }
+let pieces = [];                                    // the systems, cut out: { first, last, y, height, svg }
 let pages = [], leaves = [];                        // see pagesOf; the sheets they are on
 let panes = [];                                     // one or two piles of sheets
 let shown = [];                                     // what is on the screen: [{ page, over }], see viewAt
@@ -126,11 +126,9 @@ function setPages(width, height) {
   leaves = [];
   shown = [];
   followed = "";
-  for (const piece of pieces) piece.scale = Math.min(1, room.height / piece.height);
-  const title = height > 480 ? titleOf(width / plan.columns) : null;
-  pages = pagesOf(pieces.map(({ first, last, height: h, scale }) => ({ first, last, height: Math.floor(h * scale) })), {
-    height: room.height, gap: Math.round(12 * zoom), spread: Math.round(70 * zoom), head: title ? title.height : 0,
-  });
+  let title = height > 480 && pieces.length ? titleOf(width / plan.columns) : null;
+  if (title && title.height + pieces[0].height > room.height) title = null;
+  pages = fitPages(pieces, { height: room.height, gap: 12 * zoom, spread: 110 * zoom, head: title ? title.height : 0 });
   for (const pane of panes) pane.el.remove();
   panes = Array.from({ length: plan.columns }, () => new Pane(height));
   sheets.prepend(...panes.map((pane) => pane.el));
@@ -188,8 +186,8 @@ class Leaf {
       title.el.style.top = `${room.top}px`;
       this.face.append(title.el);
     }
-    this.systems = page ? page.systems.map(({ index, top }) => {
-      const { svg, height, scale } = pieces[index];
+    this.systems = page ? page.systems.map(({ index, top, bottom }) => {
+      const { svg, height } = pieces[index], scale = (bottom - top) / height;
       svg.setAttribute("width", plan.width * scale);
       svg.setAttribute("height", height * scale);
       svg.style.left = `${room.side + plan.width * (1 - scale) / 2}px`;
@@ -347,7 +345,8 @@ function point(place) {
   playhead.hidden = barCursor.hidden = !visible;
   if (!visible) return;
   const bar = score.bars[place.index], page = pageOf(pages, place.index);
-  const system = pages[page].systems.find((s) => place.index <= s.last), { y, scale } = pieces[system.index];
+  const system = pages[page].systems.find((s) => place.index <= s.last), { y, height } = pieces[system.index];
+  const scale = (system.bottom - system.top) / height;
   const left = room.side + plan.width * (1 - scale) / 2, top = room.top + system.top + (bar.y - y) * scale - 8;
   const { face } = leaves[page];
   if (playhead.parentNode !== face) face.append(barCursor, playhead);
