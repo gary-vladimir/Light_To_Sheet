@@ -15,12 +15,18 @@ short dynamic program along the keyboard.
 
 Rows are then chained in time into notes, repeated notes are split at the
 seam between their blocks, and each note keeps the colour it was drawn in.
+
+Only light that came down the lanes counts (see ``edges.py``), so smoke, glow
+and titles make no notes. Where smoke is so thick that a block can hardly be
+told from it, the reader says so: a note that was read on thin evidence is
+marked ``unsure``, and a block that only shows on one of the scan lines, or
+only when it leaves, isn't a note but a doubt for people to look at.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Callable, Iterator
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -46,6 +52,7 @@ MAX_SEAM_SECONDS = 0.045   # a gap longer than this is a rest, not a seam
 CLEAR = 0.6                # surely a block
 THIN = 0.45                # below this at both ends, someone should have a look
 FAINT = 0.25               # below this, nothing came or went
+SHARP = 0.75               # how much comes at the edge of a sharp block; if edges are softer, less will do above
 
 
 @dataclass
@@ -301,7 +308,8 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
         seen = _agreed(roll)
         edges = follow(roll, seen)
 
-    reader = _Reader(layout, _BlockShape(fit.white_margin, fit.black_half, fit.black_offset), roll, lo, hi)
+    shape = _BlockShape(fit.white_margin, fit.black_half, fit.black_offset)
+    reader = _Reader(layout, shape, roll, lo, hi, edges.sharp)
     blocks, busy = reader.read(roll, edges, seen)
     usual = _usual_light(blocks)
     real = [b for b in blocks if b.arrived and not b.is_shine(usual)]
@@ -413,14 +421,18 @@ def _usual_light(blocks: list[_Block]) -> dict[bool, float]:
 class _Reader:
     """Reads blocks off the light in a roll, once it is known where the lanes are and how bright blocks are."""
 
-    def __init__(self, layout: KeyboardLayout, shape: _BlockShape, roll: Roll, lo: float, hi: float) -> None:
+    def __init__(self, layout: KeyboardLayout, shape: _BlockShape, roll: Roll, lo: float, hi: float,
+                 sharp: float) -> None:
         s = roll.cols_per_white
         self.layout, self.lo, self.hi = layout, lo, hi
+        self.sharp = min(1.0, sharp / SHARP)
         self.footprints = _footprints(layout, shape, s)
         self.weight = roll.coverage if roll.coverage is not None else np.ones(layout.n_white * s, np.float32)
         self.lanes = [(key, _lane(key, layout, shape, s, self.weight)) for key in layout.keys]
 
-    def _keys_on(self, light: np.ndarray, stray: np.ndarray, rows_per_second: float):
+    def _keys_on(
+        self, light: np.ndarray, stray: np.ndarray, rows_per_second: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Which white and which black keys sound in every row, and which rows can't be music."""
         n_rows, n_white = len(light), self.layout.n_white
         white_on = np.zeros((n_rows, n_white), dtype=bool)
@@ -482,8 +494,8 @@ class _Reader:
             previous_end = 0
             arrived_until = -10 ** 9            # end row of the last run on this key that came down the lane
             for r0, r1 in _steady_runs(on, lambda first, last: light(lane.foot, first, last)):
-                came = own.change(edges.arrive, seen, key, r0, r0, min(r0 + 12, r1))
-                left = own.change(edges.leave, seen, key, r1, max(r1 - 12, r0), r1)
+                came = own.change(edges.arrive, seen, key, r0, r0, min(r0 + 12, r1)) / self.sharp
+                left = own.change(edges.leave, seen, key, r1, max(r1 - 12, r0), r1) / self.sharp
                 # What follows a block across a seam-sized gap is its repeat; the
                 # second line may not resolve so thin a gap.
                 touches = r0 - arrived_until <= max_seam + 1

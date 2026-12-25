@@ -38,6 +38,7 @@ class Edges:
     falling: np.ndarray     # (rows, cols) bool, where a block is: something came and hasn't left yet
     arrive: np.ndarray      # (rows, cols) uint8, how much brighter both lines get around a row
     leave: np.ndarray       # ... and how much darker
+    sharp: float = 1.0      # share of a block's light that comes at its edge, as a rule; less if edges are soft
 
 
 def _shifted(image: np.ndarray, by: int) -> np.ndarray:
@@ -117,6 +118,11 @@ def follow(roll: Roll, evidence: np.ndarray) -> Edges:
     # How bright blocks are, as a rule: a few rows after they came.
     fresh = evidence[3:][arrive[:-3] >= 2 * STEP]
     level = float(np.median(fresh)) if fresh.size else 255.0
+    first_felt, at = np.nonzero(begins)
+    step = arrive[np.minimum(first_felt[:, None] + np.arange(8), len(arrive) - 1), at[:, None]].max(axis=1)
+    lit = evidence[np.minimum(first_felt + 10, len(evidence) - 1), at]
+    share = step[lit >= 2 * STEP] / lit[lit >= 2 * STEP]
+    sharp = float(np.median(share)) if share.size else 1.0
     light, falling = np.zeros_like(evidence), np.zeros(evidence.shape, dtype=bool)
     for column, first, last, behind in blocks:
         part = evidence[first:last, column]
@@ -128,7 +134,7 @@ def follow(roll: Roll, evidence: np.ndarray) -> Edges:
             part = np.minimum(np.maximum(own, 0), part)
         light[first:last, column] = part
         falling[first:last, column] = True
-    return Edges(light, falling, arrive, leave)
+    return Edges(light, falling, arrive, leave, sharp)
 
 
 def follow_back(roll: Roll, evidence: np.ndarray) -> Edges:
