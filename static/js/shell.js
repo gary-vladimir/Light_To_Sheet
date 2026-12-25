@@ -43,6 +43,19 @@ server.follow((state, held) => {
   }
 });
 
+// The server answers as soon as it can give out the page, and only then loads
+// what songs and videos take. While a request is open it gets on with that;
+// otherwise Google hardly gives it any processor time, and the next press waits.
+let preparing = false;
+function prepare() {
+  if (server.state !== "awake") { preparing = false; return; }           // it may have slept in between
+  if (preparing || document.hidden) return;
+  preparing = true;
+  fetch("/api/ready", { cache: "no-store" }).catch(() => {});
+}
+server.follow(prepare);
+document.addEventListener("visibilitychange", prepare);
+
 // Somebody is here: have the server ready before it is needed. (Robots look at
 // a page without touching it, and needn't wake anybody.)
 for (const type of ["pointermove", "pointerdown", "keydown"]) {

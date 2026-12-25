@@ -19,6 +19,7 @@ import { explain, onScene, scene, setScene, showMessage } from "./scenes.js";
 import { Player } from "./player.js";
 import { Overview, RollView } from "./roll.js";
 import { SheetView } from "./sheet.js";
+import { loadEngraver } from "./engraver.js";
 
 export const state = {
   job: null,         // the open job, as the server sent it
@@ -61,6 +62,7 @@ let onItsWay = null;                     // calls off the song that is being fet
 export async function openJobById(id) {
   onItsWay?.abort();
   const { signal } = onItsWay = new AbortController();
+  loadEngraver().catch(() => {});                  // the score will need it: fetched along with the song, not after it
   try {
     const job = await api.getJob(id, signal);
     onItsWay = null;
