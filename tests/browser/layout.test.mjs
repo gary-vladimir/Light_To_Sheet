@@ -116,6 +116,22 @@ describe("on a desk", () => {
     assert.ok(Math.abs(now - top) <= 1, `${top} -> ${now}`);
   });
 
+  test("put away while it scrolls by itself, the score comes back at the playhead", async () => {
+    await jump(0);
+    await arrived();
+    await page.eval(async () => {
+      const { player, sheet } = window.video2notes, { lines, view } = sheet.follower;
+      player.seek(sheet.measureTimes[lines.find((line) => line.bottom > view.height).first] + 0.05);
+      while (!sheet.follower.ahead) await new Promise(requestAnimationFrame);
+      await new Promise((done) => setTimeout(done, 100));
+      document.querySelector("#tab-roll").click();
+    });
+    await page.sleep(100);
+    await page.click("#tab-both");
+    await arrived();
+    assert.equal(await page.box("#to-playhead"), null, "nobody has scrolled");
+  });
+
   test("the divider moves by mouse and by keyboard, and stays there", async () => {
     const share = async () => Math.round((await page.box("#roll-pane")).w / 12.8);
     const time = await page.eval(() => window.video2notes.player.time);
