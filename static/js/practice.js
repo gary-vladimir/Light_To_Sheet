@@ -118,10 +118,7 @@ function close() {
 opener.addEventListener("click", () => (steps ? close() : open()));
 // After a click the space bar should play and pause, not press the same button again.
 bar.addEventListener("click", (e) => { if (e.detail) document.activeElement.blur(); });
-$("practice-done").addEventListener("click", () => {
-  close();
-  (opener.offsetParent ? opener : $("song-more")).focus({ preventScroll: true });
-});
+$("practice-done").addEventListener("click", close);
 shortcut("p", "Practice", () => opener.click(), { when: () => !opener.hidden });
 
 const videoOpen = () => $("original-open").getAttribute("aria-pressed") === "true";
