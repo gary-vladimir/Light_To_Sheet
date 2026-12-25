@@ -47,7 +47,7 @@ export async function startAuth(onChange) {
         return true;
       } catch (err) {
         if (err.code === "auth/popup-closed-by-user" || err.code === "auth/cancelled-popup-request") return false;
-        throw new Error(ADVICE[err.code] || err.message);
+        throw Object.assign(new Error(ADVICE[err.code] || err.message), { code: err.code });
       }
     },
     signOut: () => lib.signOut(auth),

@@ -26,7 +26,7 @@ const AUTH = `
   let tell;
   export const getAuth = () => auth;
   export class GoogleAuthProvider {}
-  export function onAuthStateChanged(_, fn) { tell = fn; setTimeout(() => { google.known = true; fn(auth.currentUser); }, google.after); }
+  export function onAuthStateChanged(_, fn) { tell = fn; google.say = () => { google.known = true; fn(auth.currentUser); }; setTimeout(google.say, google.after); }
   export async function signInWithPopup() {
     google.asked = (google.asked || 0) + 1;
     if (google.popup) throw Object.assign(new Error("Firebase: Error (" + google.popup + ")."), { code: google.popup });
@@ -253,6 +253,23 @@ test("what goes wrong with signing in is said in plain words", async () => {
   await page.sleep(100);
   assert.equal(await messages(), "");
   assert.equal(await page.eval(() => document.querySelector("#app").dataset.scene), "idle");
+});
+
+test("when Google was so slow that Safari has forgotten the press, one more is asked for", async () => {
+  await google({ after: 1e9, popup: "auth/popup-blocked" });
+  await page.goto(gate.url);
+  await page.waitFor(() => window.video2notes && window.google.say);
+  await page.click("#try-sample");
+  await page.sleep(600);
+  await page.eval(() => window.google.say());
+  await page.waitFor(() => !document.querySelector("#start-error").hidden);
+  assert.match(await messages(), /^Google is ready now\.\s+Press “Try it with a sample” once more to sign in\./);
+  await page.click("#try-sample");
+  await page.waitFor(() => window.google.asked === 2 && /allow pop-ups/.test(document.querySelector("#start-error").innerText));      // so it wasn't that
+  await page.eval(() => { window.google.popup = null; });
+  await page.click("#try-sample");
+  await page.waitFor(() => document.querySelector("#scene-working:not([hidden])"));
+  await page.click("#cancel");
 });
 
 test("on an iPhone's home screen nobody waits for a window that never answers", async () => {
