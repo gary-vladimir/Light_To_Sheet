@@ -319,41 +319,40 @@ def _accents(notes: list[Note], onsets: np.ndarray, pulses: np.ndarray) -> _Evid
       chord, with them shifted every bar straddles two.
     """
     n_ticks = (len(pulses) - 1) * TICKS + 1
-    count = {"L": np.zeros(n_ticks), "R": np.zeros(n_ticks)}
-    held = np.zeros(n_ticks)
-    lowest = np.full(n_ticks, np.inf)                 # lowest left-hand note starting per tick
-    chroma = np.zeros((n_ticks + 1, 12))
     period = float(np.median(np.diff(pulses)))
     idx = np.clip(np.searchsorted(pulses, onsets, side="right") - 1, 0, len(pulses) - 2)
     positions = (idx + (onsets - pulses[idx]) / (pulses[idx + 1] - pulses[idx])) * TICKS
-    for n, position in zip(notes, positions):
-        tick = int(round(position))
-        if not 0 <= tick < n_ticks:
-            continue
-        count["L" if n.hand == "L" else "R"][tick] += 1.0
-        if n.duration > 1.5 * period:
-            held[tick] = LONG_NOTE
-        if n.hand == "L":
-            lowest[tick] = min(lowest[tick], n.midi)
-        # Longer notes say more about the harmony; the left hand carries it.
-        chroma[tick + 1, n.midi % 12] += (0.25 + min(n.duration / period, 2.0)) * (1.5 if n.hand == "L" else 1.0)
+    tick = np.round(positions).astype(int)
+    on_grid = (tick >= 0) & (tick < n_ticks)
+    tick = tick[on_grid]
+    midi, length, left = (np.array(column)[on_grid] for column in zip(*((n.midi, n.duration, n.hand == "L") for n in notes)))
+
+    held = np.zeros(n_ticks)
+    held[tick[length > 1.5 * period]] = LONG_NOTE
+    lowest = np.full(n_ticks, np.inf)                 # lowest left-hand note starting per tick
+    np.minimum.at(lowest, tick[left], midi[left])
+    # Longer notes say more about the harmony; the left hand carries it.
+    chroma = np.zeros((n_ticks + 1, 12))
+    np.add.at(chroma, (tick + 1, midi % 12), (0.25 + np.minimum(length / period, 2.0)) * np.where(left, 1.5, 1.0))
 
     # Bass: a left-hand note counts by how far it sits below the two things
     # the hand plays before it and the two after.
     bass = np.zeros(n_ticks)
     ticks = np.flatnonzero(np.isfinite(lowest))
-    reach = 2.5 * TICKS
-    for i, tick in enumerate(ticks):
-        near = [lowest[t] for t in ticks[max(0, i - 2):i + 3] if t != tick and abs(t - tick) <= reach]
-        if near:
-            bass[tick] = float(np.clip((np.mean(near) - lowest[tick]) / 12.0, 0.0, 1.5))
-        else:
-            bass[tick] = 0.75                       # alone in its neighbourhood: a held bass note
+    if len(ticks):
+        # Two empty places in front and behind, so that everyone has four neighbours.
+        at, low = np.pad(ticks.astype(float), 2, constant_values=np.inf), np.pad(lowest[ticks], 2)
+        others = np.arange(len(ticks))[:, None] + [0, 1, 3, 4]
+        near = np.abs(at[others] - ticks[:, None]) <= 2.5 * TICKS
+        around = (low[others] * near).sum(axis=1) / np.maximum(near.sum(axis=1), 1)
+        bass[ticks] = np.where(near.any(axis=1), np.clip((around - lowest[ticks]) / 12.0, 0.0, 1.5),
+                               0.75)                # alone in its neighbourhood: a held bass note
     # Each hand striking is one accent, so both together are a strong one; a
     # chord within a hand is only a little more than a single note; and the
     # bass note of a pattern is felt as a beat even when it is played alone.
     weight = held + BASS_ACCENT * bass
-    for struck in count.values():
+    for hand in (left, ~left):
+        struck = np.bincount(tick[hand], minlength=n_ticks)
         weight = weight + np.where(struck > 0, 1.0 + EXTRA_NOTE * np.minimum(struck - 1.0, 2.0), 0.0)
     return _Evidence(_smooth(weight), _smooth(bass), positions, np.cumsum(chroma, axis=0))
 
