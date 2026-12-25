@@ -37,7 +37,8 @@ COSTS = {
     "in2": .17, "in3": .36, "in4": .60, "in5": .70,
     "off2": 1.0, "off3": .25, "off4": .24, "off5": .17,
     "weak4": .04,                                  # whenever the fourth finger plays
-    "no_thumb": .10,                               # a chord of three notes or more without the thumb
+    # The grip of a chord of three notes or more counts more than the way to it, and it wants the thumb.
+    "grip": 1.5, "no_thumb": .10,
     # Chords wider than an octave, by the distance from an eighth to an eleventh.
     "ninth": .8, "tenth": 3.0, "eleventh": 7.0,
     "skip": 8.0, "skip_top": 4.0,                  # a note nobody plays, and more if it is the highest
@@ -204,8 +205,8 @@ class Player:
                  + strikes(4) * c["weak4"])[:, None]
         if len(keys) == 1:                         # among other keys the hand lies further in anyway
             cost += (strikes(1, black) * c["thumb_black"] + strikes(5, black) * c["fifth_black"])[:, None]
-        if len(keys) > 2:
-            cost += (ways != 1).all(1)[:, None] * c["no_thumb"]
+        if struck.sum() > 2:
+            cost = c["grip"] * (cost + (ways != 1).all(1)[:, None] * c["no_thumb"])
         width = np.where(ways > 0, place, -_NOWHERE).max(1) - np.where(ways > 0, place, _NOWHERE).min(1)
         return cost + np.interp(width / _KEY, [7, 8, 9, 10, 10.5, 20], [0, c["ninth"], c["tenth"], c["eleventh"], 30, 400])[:, None]
 
@@ -254,7 +255,7 @@ class Player:
         hops = (a.strikes[:, None] & b.strikes & (a.at[:, None] != b.at + shift)).any(2)
         let_go, always, same = loose * c["let_go"] + (loose == 1) * c["hop"] * hops, np.zeros(pairs), np.ones(pairs, bool)
         before = {key[0]: i for i, key in enumerate(a.keys)}
-        for j, (place, _, how) in enumerate(b.keys):
+        for j, (place, kind, how) in enumerate(b.keys):
             if place + shift not in before:
                 continue
             old, new = a.ways[:, before[place + shift]][:, None], b.ways[:, j]
@@ -264,11 +265,13 @@ class Player:
                 continue
             other = (old != new) & (old > 0) & (new > 0)
             same &= ~other
-            if len(b.keys) == 1:
-                let_go = np.where(other, c["change"], let_go)
-                hops = hops | other
-            else:
+            if len(b.keys) > 1:
                 always += other * c["change"] / 2
+                continue
+            let_go = np.where(other, c["change"], let_go)
+            hops = hops | other
+            if kind == BLACK:                      # a short finger that is there already doesn't pull the hand again
+                always -= (old == new) * ((new == 1) * c["thumb_black"] + (new == 5) * c["fifth_black"])
 
         # In touch: a finger still reaches its key from the hand's new place, or the next ones theirs from the old.
         still = np.where(a.strikes[:, None], self._pull(a.at, b.hands + shift), _NEVER).min(2)[a.way][:, b.which]
