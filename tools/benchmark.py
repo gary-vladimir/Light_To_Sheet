@@ -292,7 +292,7 @@ AT_MOST = 12                    # places listed per song and kind; the pictures 
 
 def table(numbers: tuple[Number, ...], results: dict[str, dict], saved: dict[str, dict]) -> str:
     """One line per song, each number with what became of it since it was saved."""
-    lines = [["song"] + [number.title for number in numbers]]
+    lines = [["song"] + [number.title + "  " for number in numbers]]
     for name, now in results.items():
         line = [name if len(name) <= 32 else name[:31] + "…"]
         before = saved.get(name)

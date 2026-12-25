@@ -1,0 +1,233 @@
+"""The benchmark must notice what is wrong with a transcription, and only that."""
+
+import json
+import os
+from dataclasses import replace
+
+import pytest
+
+from tests.conftest import needs_ffmpeg
+from tools import benchmark, blocks, truth
+from tools.blocks import Block
+
+# ---------------------------------------------------------------------------
+# Notes and picture
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def song(videos):
+    """What the engine makes of a short clip: (transcription, what it saw, the picture, its notes)."""
+    result, decoded = benchmark._transcribe(videos["synthesia"][0])
+    picture = blocks.Picture(decoded.roll, decoded.survey.layout)
+    return result, decoded, picture, benchmark._as_blocks(result.document["detected"])
+
+
+def _alone(notes, length=0.3):
+    """A note with nothing around it that could hide it."""
+    return next(n for n in notes if n.length > length and not any(
+        m is not n and abs(m.midi - n.midi) < 4 and m.start < n.end + 0.3 and m.end > n.start - 0.3 for m in notes))
+
+
+@needs_ffmpeg
+def test_nothing_is_reported_about_a_right_result(song):
+    _, _, picture, notes = song
+    found = blocks.compare(picture, notes)
+    assert (found.missed, found.invented, found.off) == ([], [], [])
+    assert found.blocks > 0.9 * len(notes)
+
+
+@needs_ffmpeg
+def test_a_missing_note_is_reported(song):
+    _, _, picture, notes = song
+    gone = _alone(notes)
+    found = blocks.compare(picture, [n for n in notes if n is not gone])
+    assert [b.midi for b in found.missed] == [gone.midi]
+    assert found.missed[0].start == pytest.approx(gone.start, abs=0.05)
+    assert found.missed[0].length == pytest.approx(gone.length, abs=0.08)
+    assert (found.invented, found.off) == ([], [])
+
+
+@needs_ffmpeg
+def test_a_note_that_is_not_there_is_reported(song):
+    _, _, picture, notes = song
+    near = _alone(notes)
+    made_up = replace(near, midi=near.midi + 2)
+    found = blocks.compare(picture, notes + [made_up])
+    assert found.invented == [made_up]
+    assert (found.missed, found.off) == ([], [])
+
+
+@needs_ffmpeg
+def test_one_block_read_as_two_notes_is_reported(song):
+    _, _, picture, notes = song
+    whole = max(notes, key=lambda n: n.length)
+    middle = (whole.start + whole.end) / 2
+    parts = [replace(whole, end=middle), replace(whole, start=middle)]
+    found = blocks.compare(picture, [n for n in notes if n is not whole] + parts)
+    assert found.invented == parts[1:]
+    assert (found.missed, found.off) == ([], [])
+
+
+@needs_ffmpeg
+def test_a_note_that_ends_too_early_is_off(song):
+    _, _, picture, notes = song
+    whole = max(notes, key=lambda n: n.length)
+    short = replace(whole, end=whole.start + 0.4 * whole.length)
+    found = blocks.compare(picture, [n for n in notes if n is not whole] + [short])
+    assert [note for _, note in found.off] == [short]
+    assert (found.missed, found.invented) == ([], [])
+
+
+@needs_ffmpeg
+def test_measuring_a_song(song, monkeypatch, tmp_path):
+    result, decoded, _, notes = song
+    lost = _alone(notes)
+    kept = [n for n in result.document["detected"] if (n["midi"], n["start"]) != (lost.midi, lost.start)]
+    doubt = {"midi": lost.midi, "start": lost.start, "end": lost.end, "hand": "R", "why": "faint"}
+    kept[0] = {**kept[0], "unsure": True}
+    changed = replace(result, document={**result.document, "detected": kept, "maybe": [doubt]})
+    monkeypatch.setattr(benchmark, "_transcribe", lambda path: (changed, decoded))
+
+    out = benchmark.measure(str(tmp_path / "A song.mp4"), str(tmp_path / "pictures"))
+    assert [key for _, key, _ in out["missed"]] == [benchmark.midi_name(lost.midi)]
+    assert (out["invented"], out["off"]) == ([], [])
+    assert (out["doubts"], out["asked"]) == (2, 1)              # the doubt is about the block it missed
+    assert out["notes"] == len(result.document["notes"]) and out["bars"] > 0
+    assert os.listdir(tmp_path / "pictures") == ["A-song-missed-1.png"]
+    json.dumps(out)                                             # it can be saved
+
+
+# ---------------------------------------------------------------------------
+# The printed sheet
+# ---------------------------------------------------------------------------
+
+def _xml(bars) -> str:
+    """Bars of one voice as MusicXML: a letter ("" for a rest) and its length in quarters each."""
+    def note(step, length):
+        what = f"<pitch><step>{step}</step><octave>4</octave></pitch>" if step else "<rest/>"
+        return f"<note>{what}<duration>{int(length * 2)}</duration><staff>1</staff></note>"
+
+    written = "".join("<measure>" + ("<attributes><divisions>2</divisions></attributes>" if i == 0 else "")
+                      + "".join(note(*n) for n in bar) + "</measure>" for i, bar in enumerate(bars))
+    return f"<score-partwise><part>{written}</part></score-partwise>"
+
+
+def _played(sheet: truth.Sheet, seconds=0.5):
+    """A document that has every printed note, a bar later than printed, as if played by a machine."""
+    notes = [{"id": i, "midi": n.midi, "start": 1 + seconds * sheet.position(n), "hand": n.hand}
+             for i, n in enumerate(sheet.notes)]
+    heads = [[i, n.bar, 1, int(n.place * 12), n.midi, 0] for i, n in enumerate(sheet.notes)]
+    return {"notes": notes, "music": {"noteheads": heads}}
+
+
+@pytest.fixture
+def sheet(tmp_path):
+    file = tmp_path / "song.truth.json"
+    file.write_text(json.dumps({"quarters_per_bar": 4, "notes": [
+        [1, 0, "C4", "R", 2], [1, 2, "D4", "R"], [1, 3, "E4", "R"], [2, 0, "F4", "R", 2], [2, 2, 67, "R", 2]]}))
+    return truth.read_sheet(str(file))
+
+
+BARS = [[("", 4)], [("C", 2), ("D", 1), ("E", 1)], [("F", 1.5), ("", 0.5), ("G", 2)]]
+
+
+def test_a_score_like_the_sheet(sheet):
+    out = truth.compare(sheet, _played(sheet), _xml(BARS))
+    assert (out["notes"], out["found"], out["extra"], out["exact"], out["wrong_staff"]) == (5, 5, 0, 5, 0)
+    assert out["long_enough"] == {"2": [2, 3]}                  # the F lasts only a quarter and a half
+    assert out["octave"] == 0
+
+
+def test_a_score_unlike_the_sheet(sheet):
+    document = _played(sheet)
+    document["notes"][0]["hand"] = "L"
+    document["notes"][1]["midi"] = 61                           # not what is printed
+    document["music"]["noteheads"][2][3] += 6                   # an eighth late
+    out = truth.compare(sheet, document, _xml(BARS))
+    assert (out["found"], out["extra"], out["exact"], out["wrong_staff"]) == (4, 1, 3, 1)
+    assert out["not_found"] == [[1, 2.0, 62]]
+
+
+def test_a_sheet_an_octave_away_and_a_tempo_that_changes(sheet):
+    document = _played(sheet)
+    for i, note in enumerate(document["notes"]):
+        note["midi"] += 12
+        note["start"] += 0.12 * i * i                           # slower and slower
+    out = truth.compare(sheet, document, _xml(BARS))
+    assert (out["octave"], out["found"], out["extra"]) == (-12, 5, 0)
+
+
+@pytest.mark.parametrize("note", [[1, 0, "H4", "R"], [1, 0, "C4", "both"], [0, 0, "C4", "R"], [1, 0], "C4"])
+def test_mistakes_in_a_truth_file_are_named(tmp_path, note):
+    file = tmp_path / "song.truth.json"
+    file.write_text(json.dumps({"notes": [note]}))
+    with pytest.raises(ValueError, match="not a note"):
+        truth.read_sheet(str(file))
+
+
+# ---------------------------------------------------------------------------
+# Better or worse
+# ---------------------------------------------------------------------------
+
+def _result(missed=(), invented=(), **more) -> dict:
+    return {"notes": 100, "blocks": 100, "missed": list(missed), "invented": list(invented), "off": [], "doubts": 0,
+            "asked": 0, "bars": 20, "tempo": 90, "steady": 0.5, "warnings": [], "seconds": 10.0, **more}
+
+
+A, B, C = [1.0, "C4", 0.5], [2.0, "D4", 0.5], [3.0, "E4", 0.5]
+
+
+@pytest.mark.parametrize("before, now, words, worse", [
+    (_result([A, B, C]), _result([A, B, C]), "THE SAME", False),
+    (_result([A, B, C]), _result(), "BETTER. Song: missed 3 -> 0", False),
+    (_result(), _result([A]), "THE SAME", False),                       # one place more is put up with
+    (_result(), _result([A, B]), "WORSE. Song: missed 0 -> 2", True),
+    (_result([A, B, C]), _result([], [A, B]), "But better: Song: missed 3 -> 0", True),
+    (_result(), _result(notes=50, bars=40, seconds=99.0), "THE SAME", False),    # just told, not judged
+    (_result(), {"error": "No keyboard"}, "WORSE. Song: can't be read any more", True),
+    ({"error": "No keyboard"}, _result(), "BETTER. Song: can be read now", False),
+    (_result(sheet={"found": 90}), _result(sheet={"found": 80}), "WORSE. Song: found 90 -> 80", True),
+])
+def test_the_verdict(before, now, words, worse):
+    said, got_worse = benchmark.verdict({"Song": now}, {"Song": before})
+    assert words in said and got_worse is worse
+
+
+def test_the_table_shows_what_changed_and_how():
+    lines = benchmark.table(benchmark.NUMBERS, {"Song": _result([A], [B, C]), "New": _result()},
+                            {"Song": _result([A, B, C])}).splitlines()
+    assert len(lines) == 3
+    assert "3->1 +" in lines[1] and "0->2 !" in lines[1] and "0.50 =" in lines[1]
+    assert "=" not in lines[2] and "->" not in lines[2]                 # nothing to compare with
+
+
+def test_only_new_places_are_listed_when_there_are_older_ones():
+    moved = [A[0] + 0.05, *A[1:]]
+    text = benchmark.report({"Song": _result([moved, C])}, {"Song": _result([A, B])})
+    assert "now missed: E4 3.00" in text and "no longer missed: 1" in text
+    assert "C4" not in text
+
+
+def test_saving_and_comparing(tmp_path, monkeypatch, capsys):
+    for name in ("one.mp4", "two.mp4", "notes.txt"):
+        (tmp_path / name).write_text("")
+    results = {"one": _result([A]), "two": _result()}
+    monkeypatch.setattr(benchmark, "run", lambda paths, *_: {benchmark.song_name(p): results[benchmark.song_name(p)]
+                                                             for p in paths})
+    folder = str(tmp_path)
+    assert benchmark.main([folder, "--save"]) == 0
+    assert "Nothing to compare with" in capsys.readouterr().out
+
+    results["one"] = _result([A, B, C])
+    assert benchmark.main([folder]) == 1
+    assert "WORSE" in capsys.readouterr().out
+    assert benchmark.main([folder, "--song", "TWO"]) == 0               # the other song isn't looked at
+    assert benchmark.main([folder, "--song", "one", "--save"]) == 1     # said once, then remembered
+    assert benchmark.main([folder]) == 0
+    assert set(benchmark.load(str(tmp_path / benchmark.SAVED))) == {"one", "two"}
+
+
+def test_no_videos_to_read(tmp_path):
+    with pytest.raises(SystemExit):
+        benchmark.main([str(tmp_path)])
