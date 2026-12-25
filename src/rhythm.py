@@ -214,18 +214,20 @@ def _track_beats(env: np.ndarray, period: float, tightness: float = 12.0) -> np.
     steps = np.arange(lo, hi + 1)
     penalty = -tightness * np.log(steps / p) ** 2
 
-    best = np.zeros(n)
+    # best[t] is the most that beats up to moment t can score when one falls on
+    # t. The beat before it is at least ``lo`` moments away, so that many can be
+    # worked out in one go. (In front stand ``hi`` moments no beat can fall on.)
+    padded = np.concatenate([np.full(hi, -np.inf), local])
+    best = padded[hi:]
+    before = np.lib.stride_tricks.sliding_window_view(padded, len(steps))[:n, ::-1]     # best[t - steps]
     prev = np.full(n, -1, dtype=np.int64)
-    for t in range(n):
-        if t >= lo:
-            usable = steps[steps <= t]
-            cand = best[t - usable] + penalty[:len(usable)]
-            k = int(np.argmax(cand))
-            if cand[k] > 0:
-                best[t] = local[t] + cand[k]
-                prev[t] = t - usable[k]
-                continue
-        best[t] = local[t]
+    for a in range(0, n, lo):
+        cand = before[a:a + lo] + penalty
+        k = cand.argmax(axis=1)
+        gain = cand[np.arange(len(k)), k]
+        follows = np.flatnonzero(gain > 0)
+        best[a + follows] += gain[follows]
+        prev[a + follows] = a + follows - steps[k[follows]]
 
     # Start from the best-scoring beat near the end and walk back.
     tail = max(0, n - int(round(p)) - 1)
