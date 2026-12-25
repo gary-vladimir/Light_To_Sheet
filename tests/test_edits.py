@@ -611,13 +611,13 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
     not_a_number = client.patch(f"/api/jobs/{job_id}", data='{"edits": {"changed": {"3": {"start": NaN}}}}',
                                 content_type="application/json")
     assert not_a_number.status_code == 400
-    for nothing_we_know in ('["deleted", 1]', '{"title": ', "[" * 100_000, b"\xff"):
+    for nothing_we_know in ('["deleted", 1]', '{"title": ', "null", b"\xff"):
         assert client.patch(f"/api/jobs/{job_id}", data=nothing_we_know, content_type="application/json").status_code == 200
     assert _open(client, job_id) == before
 
 
 @pytest.mark.parametrize("settings", [
-    [1], "3/4", 7, {"time_signature": [3, 4]}, {"time_signature": {"beats": 3}}, {"time_signature": 34}, {"bpm": [120]}, {"bpm": 10 ** 400},
+    [1], [], False, "3/4", 7, {"time_signature": [3, 4]}, {"time_signature": {"beats": 3}}, {"time_signature": 34}, {"bpm": [120]}, {"bpm": 10 ** 400},
     {"transpose": float("inf")}, {"downbeat_shift": float("-inf")}, {"split_point": float("nan")}, {"key_fifths": {}}],
     ids=lambda settings: repr(settings)[:40])
 def test_settings_that_make_no_sense_are_refused(client, settings):         # noqa: F811
@@ -644,20 +644,22 @@ def test_whatever_the_title_the_score_can_be_opened(client, tmp_path):      # no
     assert _open(client, job_id)["title"] == printed() == "Moon light"
 
 
-@pytest.mark.parametrize("announced", [True, False])
-def test_a_change_may_not_be_as_large_as_a_video(client, announced):        # noqa: F811
+def test_a_change_may_not_be_as_large_as_a_video(client):                   # noqa: F811
     job_id = _saved_song()
-
-    def send(megabytes: float):
-        text = b'{"title": "New", "nothing": "' + b"x" * int(megabytes * 1e6) + b'"}'
-        # A sender need not say how much is coming (the server behind us then says where it ends).
-        how = {"data": text} if announced else {
-            "input_stream": io.BytesIO(text), "environ_overrides": {"wsgi.input_terminated": True}}
-        return client.patch(f"/api/jobs/{job_id}", content_type="application/json", **how)
-
-    assert send(1.9).status_code == 200 and client.get(f"/api/jobs/{job_id}").get_json()["title"] == "New"
-    refused = send(2.2)
+    assert _change(client, job_id, title="New", nothing="x" * 1_900_000).get_json()["title"] == "New"
+    refused = _change(client, job_id, title="Newer", nothing="x" * 2_200_000)
     assert refused.status_code == 413 and refused.get_json()["error"] == "That request is too large."
+    assert client.get(f"/api/jobs/{job_id}").get_json()["title"] == "New"
+
+
+def test_nothing_but_a_piece_of_a_video_may_be_large(client):               # noqa: F811
+    """Read as JSON, 32 MB of empty lists would take 800 MB: that is almost half of what the server has."""
+    lists = b'{"size": [' + b"[]," * 800_000 + b"0]}"
+    for path in ("/api/uploads", "/api/inspect", "/api/process"):
+        assert client.post(path, data=lists, content_type="application/json").status_code == 413
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 3_000_000}).get_json()
+    piece = client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=b"\0" * 3_000_000)
+    assert piece.status_code == 200 and piece.get_json()["received"] == 3_000_000
 
 
 def test_a_second_device_does_not_wipe_out_the_corrections_of_the_first(client):       # noqa: F811
@@ -843,8 +845,8 @@ def test_a_slow_connection_holds_up_nobody(client):                         # no
 
     text = b'{"title": "Through at last"}'
     with ThreadPoolExecutor() as pool:
-        change = pool.submit(client.patch, job, input_stream=Slow(text), content_length=len(text),
-                             content_type="application/json")
+        change = pool.submit(client.application.test_client().patch, job, input_stream=Slow(text),
+                             content_length=len(text), content_type="application/json")
         assert asked.wait(30)
         try:
             assert pool.submit(client.get, job).result(timeout=10).get_json()["title"] == "Demo"

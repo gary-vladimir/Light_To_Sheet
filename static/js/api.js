@@ -95,9 +95,10 @@ function putChunk(url, blob, headers, onProgress, signal) {
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded); };
     const interrupted = () => reject(new ApiError(0, { error: "The upload was interrupted.", error_type: "network" }));
     xhr.onload = () => {
-      let body;
-      try { body = JSON.parse(xhr.responseText); } catch { interrupted(); return; }       // not our server's words
-      resolve({ status: xhr.status, body });
+      let body = null;
+      try { body = JSON.parse(xhr.responseText); } catch { /* not our server's words */ }
+      if (body && xhr.status !== 503) resolve({ status: xhr.status, body });
+      else interrupted();                              // it may work in a moment
     };
     xhr.onerror = interrupted;
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));

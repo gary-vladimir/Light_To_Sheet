@@ -317,7 +317,7 @@ def signed_in(client, monkeypatch):
 
     def verify(token):
         if token not in ("ana", "ben"):
-            raise ValueError("bad token")
+            raise web.AuthError("Your sign-in has expired.")
         return {"uid": f"uid-{token}", "email": f"{token}@example.com"}
 
     monkeypatch.setattr(web, "AUTH_ENABLED", True)
@@ -343,7 +343,7 @@ def test_everything_but_the_page_needs_a_sign_in(signed_in):
         ("post", "/api/uploads"), ("put", f"/api/uploads/{job}?offset=0"), ("post", "/api/process"),
     ]
     for method, url in calls:
-        for headers in ({}, _as("mallory"), {"Authorization": "ana"}):
+        for headers in ({}, _as("mallory"), _as(""), {"Authorization": "ana"}):
             response = getattr(client, method)(url, headers=headers)
             assert response.status_code == 401, (method, url, headers)
             assert response.get_json()["error_type"] == "auth"

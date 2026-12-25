@@ -27,12 +27,11 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
 
-from flask import Flask, Response, abort, jsonify, request, send_from_directory, stream_with_context
+from flask import Flask, Request, Response, abort, jsonify, request, send_from_directory, stream_with_context
 from werkzeug.security import safe_join
-from werkzeug.wsgi import get_input_stream
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
-from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
+from src.errors import AuthError, DownloadFailedError, NotPianoError, TranscriptionError, VideoError
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
 
@@ -55,12 +54,23 @@ app = Flask(__name__, static_folder=None)        # "Pages" below serves the file
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
 app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
+MAX_JSON_BYTES = 2 * 1024 * 1024        # as many corrections as a song may have are 1.5 MB
+
+
+class _Request(Request):
+    """Only pieces of a video may be large: 32 MB of JSON could fill 800 MB of memory once they are read."""
+
+    @property
+    def max_content_length(self) -> int | None:
+        return MAX_JSON_BYTES if self.is_json else super().max_content_length
+
+
+app.request_class = _Request
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
-MAX_CHANGE_BYTES = 2 * 1024 * 1024      # a change to a song; as many corrections as there may be are 1.5 MB
 
 # Two videos at a time is what a 2-CPU instance decodes comfortably.
 _decoding = threading.BoundedSemaphore(2)
@@ -80,26 +90,18 @@ if not AUTH_ENABLED:
     log.warning("DEBUG is on: sign-in is disabled and everyone shares one local library")
 
 
-class AuthError(Exception):
-    pass
-
-
 class UploadGone(ValueError):
     """The uploaded video is no longer on this server; the browser may send it again."""
 
 
 def current_user() -> dict:
-    """Decoded claims of the caller. Raises ``AuthError`` if not signed in."""
+    """Decoded claims of the caller. Raises ``AuthError`` if not signed in, and others if that can't be checked."""
     if not AUTH_ENABLED:
         return {"uid": "local-dev", "email": "dev@localhost"}
-    header = request.headers.get("Authorization", "")
-    if not header.startswith("Bearer "):
+    kind, _, token = request.headers.get("Authorization", "").partition(" ")
+    if kind != "Bearer" or not token.strip():
         raise AuthError("Please sign in first.")
-    try:
-        return signin.check(header.split("Bearer ", 1)[1])
-    except Exception as e:
-        log.warning("A sign-in was refused: %s", type(e).__name__)      # or could not be checked
-        raise AuthError("Your sign-in has expired. Please sign in again.") from e
+    return signin.check(token.strip())
 
 
 def api(handler):
@@ -109,6 +111,12 @@ def api(handler):
             user = current_user()
         except AuthError as e:
             return jsonify({"error_type": "auth", "error": str(e)}), 401
+        except Exception:
+            # Google's keys can't be fetched, say, or the library for it can't be loaded.
+            # That isn't the person's fault, and signing in again wouldn't help.
+            log.exception("A sign-in could not be checked")
+            return jsonify({"error_type": "unavailable", "error": "Your sign-in can't be checked at the moment. "
+                                                                  "Please try again in a minute."}), 503
         try:
             return handler(user, *args, **kwargs)
         except UploadGone as e:
@@ -313,16 +321,28 @@ def _then_warm_up(response):
     return response
 
 
+# Every page that is opened asks the question below. If Google's side didn't
+# answer, all threads would soon be waiting for it, and none be left for the page.
+_waiting_for_warm_up = threading.BoundedSemaphore(2)
+
+
 @app.route("/api/ready")
 def api_ready():
-    """Answers when the slow parts are loaded, and names those that can't be.
+    """Answers when the slow parts are loaded, and names those that aren't.
 
     The page asks this right away and doesn't wait for it. What counts is that
     a request is open: Cloud Run hardly gives the app any processor time
-    otherwise, and the warm-up would stand still until somebody needs it.
+    otherwise, and the warm-up would stand still until somebody needs it. One
+    such request is enough, so while two are waiting, the others hear at once
+    what is missing so far.
     """
     warm_up.start()
-    missing = warm_up.wait(60)
+    may_wait = _waiting_for_warm_up.acquire(blocking=False)
+    try:
+        missing = warm_up.wait(60 if may_wait else 0)
+    finally:
+        if may_wait:
+            _waiting_for_warm_up.release()
     if missing:
         return jsonify({"ready": False, "missing": missing}), 503
     return jsonify({"ready": True})
@@ -907,16 +927,6 @@ def api_job(user, job_id: str):
     return jsonify(_job_payload(job, _load_document(store, user["uid"], job_id)))
 
 
-def _change() -> dict:
-    """What a PATCH says. It has to be far smaller than a piece of a video: 32 MB of JSON can take 800 to read."""
-    text = get_input_stream(request.environ, max_content_length=MAX_CHANGE_BYTES).read()
-    try:
-        body = json.loads(text)
-    except (ValueError, RecursionError):
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
 @app.route("/api/jobs/<job_id>", methods=["PATCH"])
 @api
 def api_job_update(user, job_id: str):
@@ -930,8 +940,8 @@ def api_job_update(user, job_id: str):
     is closed can't wait for the answer to the change before: it sends that
     one's corrections along as ``edits_sent``, and those are fine as well.
     """
-    # Read before its turn comes: a connection that is stuck holds up nobody else.
-    return _update(user, job_id, _change())
+    body = request.get_json(silent=True)        # before its turn comes: a connection that is stuck holds up nobody
+    return _update(user, job_id, body if isinstance(body, dict) else {})
 
 
 def _changed_elsewhere(body: dict, edits: pipeline.Edits, document: dict) -> bool:

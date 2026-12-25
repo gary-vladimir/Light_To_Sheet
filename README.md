@@ -30,18 +30,22 @@ does the last millimetre), straighten the picture, name the first key, and pick
 the part of the video to use.
 
 In the web app the result opens in a studio: the piano roll and the score, side
-by side or one of them alone, with one playhead through both and a built-in
-piano. Its sound is computed, string by string, so nothing has to be loaded.
+by side or one of them alone (<kbd>V</kbd>), with one playhead through both and a
+built-in piano. On a phone, one of them fills the screen.
 
-- **Practise.** Connect a MIDI keyboard or tap the keys on the screen, choose a
+- **Practise.** Connect a digital piano or tap the keys on the screen, choose a
   hand, and the song waits at every chord until you have found it. Afterwards it
   says which bars held you up and repeats them more slowly. Or play along: slow
   it down, mute a hand, loop a few bars, switch on a metronome that ticks on the
   detected beats.
 - **Read.** The *music stand* shows the score alone on the whole screen, in pages
   that turn by themselves while the song plays, and otherwise with a tap or a
-  page-turning pedal. Point at any note, in the score or the piano roll, and its
-  name appears ("F♯, octave 4, right hand").
+  page-turning pedal. Notes can be larger or smaller, the paper light or dark.
+  Point at any note, in the score or the piano roll, and its name appears ("F♯,
+  octave 4, right hand").
+- **Fingering, dynamics, pedal.** Switched on, the piano roll says which finger
+  plays each note, and the score says it where a reader needs to know. Dynamics
+  and pedal marks come from the video's sound.
 - **Watch.** *Original video* plays the recording in step with the score, from
   YouTube or from a file that never leaves your device. Outlines over its falling
   notes show what was read, so a missed one stands out.
@@ -257,12 +261,33 @@ sound track, no problem: then this step is skipped.
   clear. A staff changes clef when its hand moves into the other
   register for a while, and passages far above the staff are printed an
   octave lower under an 8va line.
+- **Fingering** (`src/fingering.py`) is the most comfortable way for a hand to play
+  its whole line, found by dynamic programming. What a stretch, a shift or a thumb
+  under the hand costs was set so that the fingerings of the textbooks come out:
+  scales, arpeggios and chords in all keys.
+- **Dynamics and pedal** (`src/dynamics.py`) come from what was heard. They compare
+  the parts of a piece with each other, and only a change that stays is written.
 - **Every notehead is traceable.** The score records which note each printed
   head stands for, which is what lets the page be pointed at, lit up while it
   sounds, and corrected note by note.
 
 `src/musicxml.py` and `src/midi.py` write the files; `src/pipeline.py` ties it
 all together.
+
+### 6. The page — `static/`, `templates/`
+
+Plain ES modules, no build step. [OpenSheetMusicDisplay](https://opensheetmusicdisplay.org)
+engraves the score, and `housestyle.js` goes over it afterwards with what a
+publisher would do differently. The piano is computed as well: `strings.js` works
+out thirty strings (partials, hammer, a decay in two stages), tuned to
+measurements of real pianos, in a fraction of a second. So there are no sounds
+to load.
+
+The server sleeps when nobody uses it. A service worker (`static/sw.js`) keeps
+the page and the list of songs on the device, so they are there at once. Whoever
+wakes the server gets the page first, while OpenCV, Google's libraries and
+yt-dlp load in the background (`src/later.py`, `start.sh`; see *Waking up* in
+[DEPLOYMENT.md](DEPLOYMENT.md)).
 
 ## Web API
 
@@ -281,7 +306,7 @@ All endpoints except `/api/config` and `/api/ready` need `Authorization: Bearer 
 | `POST /api/process` | Body `{upload_id \| youtube_url, trim_start?, trim_end?, alignment?}`; the alignment is `{x_left, x_right, y_top, low, high, tilt?, octave_known?}`, positions as fractions of the straightened picture, keys as MIDI numbers. The response is a stream of JSON lines: `progress` events while working, then one `done` (with the finished job) or `error`. Closing the connection stops the work. |
 | `GET /api/jobs` | Your songs, newest first. |
 | `GET /api/jobs/<id>` | One song with its full transcription. |
-| `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, and/or correct notes. `settings` and `edits` each replace what was there. `edits` is `{deleted: [ids], hands: {id: "L" \| "R"}, changed: {id: {midi?, start?, end?}}, added: [{id, midi, start, end, hand}], dismissed: [positions in maybe], kept: [ids]}`, every part optional. Ids are positions in `detected`; added notes count from 1,000,000. Times are seconds of the video, pitches as detected (before transposition). |
+| `PATCH /api/jobs/<id>` | `{title?, settings?, edits?}` — rename, re-notate with a different tempo, time signature, key, bar-line shift, transposition or hand split, with or without chord names, fingering and dynamics, and/or correct notes. `settings` and `edits` each replace what was there. `edits` is `{deleted: [ids], hands: {id: "L" \| "R"}, changed: {id: {midi?, start?, end?}}, added: [{id, midi, start, end, hand}], dismissed: [positions in maybe], kept: [ids]}`, every part optional. Ids are positions in `detected`; added notes count from 1,000,000. Times are seconds of the video, pitches as detected (before transposition). Send `edits_version` (from the song as opened) with `edits`: if the corrections have changed since, on another device say, nothing is stored and the answer is 409 `changed_elsewhere` with the song as `job`. `edits_sent` holds corrections that were sent just before and are not yet answered. 429 `busy` when two requests already wait for this song. |
 | `DELETE /api/jobs/<id>` | Delete a song. |
 | `GET /api/jobs/<id>/files/<name>` | One of the files above (`?download=1` to save it under the song's name). |
 
@@ -306,15 +331,27 @@ src/
   hands.py              Left / right hand
   rhythm.py             Beats, tempo, metre
   harmony.py            Key and note spelling
+  corrections.py        What a person put right
+  steady.py             Keep the bars where they are meanwhile
+  fingering.py          Which finger plays which note
+  dynamics.py           Dynamics and pedal marks
   score.py              Quantise, voice, engrave
   musicxml.py, midi.py  Writers
   render.py             roll.jpg, keyboard.jpg
   pipeline.py           The whole journey; settings
   storage.py            Library (cloud or local)
+  signin.py             Who is asking (Firebase)
+  later.py, headstart.py  Load the slow libraries when they are needed
+  page.py               The page with its settings, versions and headers
+  errors.py             What can go wrong, in plain words
   video_downloader.py   YouTube (proxy in production, yt-dlp locally)
 static/, templates/     Frontend: plain ES modules, no build step
 static/sample/          The sample video behind "Try it with a sample"
+start.sh, Dockerfile    The container for Cloud Run
+edge/                   Optional: serve the page from Cloudflare while the server sleeps
 tests/                  Synthetic videos with ground truth, and the tests that use them
+tests/js, tests/browser  Tests of the page
+tools/benchmark.py      Check the engine on real songs
 tools/make_sample.py    Renders the sample video
 ```
 
@@ -337,6 +374,8 @@ tools/make_sample.py    Renders the sample video
   first key before transcribing, or use the **Octave** control afterwards.
 - One-colour videos don't say which hand plays what. The split by reach gets
   most of it right, not all: **Correct notes** moves the rest.
+- The fingering suits an average hand that plays legato. It is a proposal, not the
+  only way.
 - Videos compressed to mush (far below YouTube's 360p) lose notes. 720p is
   the sweet spot; more than that only costs time.
 
