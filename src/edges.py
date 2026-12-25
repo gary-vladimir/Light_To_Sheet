@@ -18,6 +18,7 @@ came down the lane is no block.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 import cv2
@@ -30,16 +31,48 @@ HAZE = 40               # light below this is just the background: nothing to su
 _SOFT = 3               # rows an edge may take: they are left out of the comparison
 _STEADY = 3             # rows that have to be bright (or dark) on either side of them
 _AGREE = 2              # rows by which the two scan lines may disagree about an edge
-_CHUNK = 8192           # rows looked at in one go, to save memory
+_REACH = _SOFT + _STEADY + _AGREE       # rows on either side that have a say in whether there is an edge
+_CHUNK = 8192           # rows looked at in one go: the roll of a long video is large enough as it is
+
+
+def chunks(rows: int, reach: int = 0) -> Iterator[tuple[slice, slice, slice]]:
+    """Go through many rows in pieces that take little memory.
+
+    Yields the rows to look at, up to ``reach`` more than wanted on either side,
+    which of those are wanted, and where they are among all rows.
+    """
+    for first in range(0, rows, _CHUNK):
+        start, last = max(first - reach, 0), min(first + _CHUNK, rows)
+        yield slice(start, last + reach), slice(first - start, last - start), slice(first, last)
+
+
+@dataclass
+class Steps:
+    """How much brighter both scan lines get around a row, or how much darker: ``steps[first:last, columns]``.
+
+    It is worked out where it is asked for. All of it would take as much memory
+    as the picture itself, and only the ends of blocks are ever looked at.
+    """
+    roll: Roll
+    darker: bool = False
+    backwards: bool = False     # the last row first
+
+    def __getitem__(self, place: tuple[slice, np.ndarray]) -> np.ndarray:
+        rows, columns = place
+        first, last, _ = rows.indices(self.roll.rows)
+        if self.backwards:
+            first, last = self.roll.rows - last, self.roll.rows - first
+        found = _agreed_steps(self.roll, first, max(first, last), columns)[self.darker]
+        return found[::-1] if self.backwards else found
 
 
 @dataclass
 class Edges:
-    """What moves down the lanes; every array is as large as the roll."""
-    light: np.ndarray       # (rows, cols) uint8, the light of falling blocks only: 0 where there is none,
-                            # at least 1 where something came and hasn't left yet
-    arrive: np.ndarray      # (rows, cols) uint8, how much brighter both lines get around a row
-    leave: np.ndarray       # ... and how much darker
+    """What moves down the lanes."""
+    light: np.ndarray       # as large as the roll (rows, cols), uint8: the light of falling blocks only, 0 where
+                            # there is none, at least 1 where something came and hasn't left yet
+    arrive: Steps           # how much brighter both lines get around a row
+    leave: Steps            # ... and how much darker
     sharp: float = 1.0      # share of a block's light that comes at its edge, as a rule; less if edges are soft
 
 
@@ -66,54 +99,55 @@ def _steps(look: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return up, down
 
 
-def _agreed_steps(roll: Roll) -> tuple[np.ndarray, np.ndarray]:
-    """How much brighter, and how much darker, both scan lines get around every row."""
-    looks = [look for look in (roll.activity, roll.confirm) if look is not None]
-    arrive, leave = np.empty_like(roll.activity), np.empty_like(roll.activity)
+def _agreed_steps(roll: Roll, first: int, last: int, columns=slice(None)) -> tuple[np.ndarray, np.ndarray]:
+    """How much brighter, and how much darker, both scan lines get around the rows from ``first`` up to ``last``."""
     around = np.ones((2 * _AGREE + 1, 1), np.uint8)
-    reach = _SOFT + _STEADY + _AGREE                    # rows on either side that have a say in it
-    for first in range(0, roll.rows, _CHUNK):
-        start = max(first - reach, 0)
-        steps = [_steps(look[start:first + _CHUNK + reach]) for look in looks]
-        for out, sides in zip((arrive, leave), zip(*steps)):
-            felt = [cv2.dilate(side, around, borderType=cv2.BORDER_REPLICATE) for side in sides]
-            out[first:first + _CHUNK] = np.minimum.reduce(felt)[first - start:][:_CHUNK]
+    start = max(first - _REACH, 0)
+    felt = []
+    for look in (roll.activity, roll.confirm):
+        if look is not None:
+            sides = _steps(np.ascontiguousarray(look[start:last + _REACH][:, columns]))
+            felt.append([cv2.dilate(side, around, borderType=cv2.BORDER_REPLICATE)[first - start:last - start]
+                         for side in sides])
+    arrive, leave = (np.minimum.reduce(sides) for sides in zip(*felt))
     return arrive, leave
 
 
-def _edges_felt(arrive: np.ndarray, leave: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _edges_felt(roll: Roll) -> tuple[np.ndarray, ...]:
     """Rows, column by column, from which an edge is felt to come, or where one has just gone.
 
-    Returns their rows and columns, whether something comes there, and whether something goes.
+    Returns their rows and columns, whether something comes there, whether
+    something goes, and how much brighter it gets in the eight rows from there.
     """
-    rows, cols = [], []
-    for first in range(0, len(arrive), _CHUNK):
-        part = slice(max(first - 1, 0), first + _CHUNK)
-        arriving, leaving = arrive[part] >= STEP, leave[part] >= STEP
-        if first == 0:
-            arriving, leaving = (np.vstack([np.zeros_like(each[:1]), each]) for each in (arriving, leaving))
-        found = np.nonzero((arriving[1:] & ~arriving[:-1]) | (leaving[:-1] & ~leaving[1:]))
-        rows.append(found[0] + first)
-        cols.append(found[1])
-    rows, cols = np.concatenate(rows), np.concatenate(cols)
+    found = []
+    for wide, _, here in chunks(roll.rows, reach=8):
+        arrive, leave = _agreed_steps(roll, wide.start, min(wide.stop, roll.rows))
+        arriving, leaving = arrive >= STEP, leave >= STEP
+        row = np.arange(here.start, here.stop) - wide.start
+        before = np.maximum(row - 1, 0)
+        came, gone = arriving[row] & ~arriving[before], leaving[before] & ~leaving[row]
+        if here.start == 0:
+            came[0] = arriving[0]                       # it is there from the start
+        at, cols = np.nonzero(came | gone)
+        near = np.minimum(row[at][:, None] + np.arange(8), len(arrive) - 1)
+        found.append((at + here.start, cols, ~gone[at, cols] | arriving[row[at], cols], gone[at, cols],
+                      arrive[near, cols[:, None]].max(axis=1)))
+    rows, cols, comes, goes, step = (np.concatenate(each) for each in zip(*found))
     order = np.lexsort((rows, cols))
-    rows, cols = rows[order], cols[order]
-    goes = (leave[rows, cols] < STEP) & (leave[np.maximum(rows - 1, 0), cols] >= STEP)
-    return rows, cols, ~goes | (arrive[rows, cols] >= STEP), goes
+    return rows[order], cols[order], comes[order], goes[order], step[order]
 
 
 def follow(roll: Roll, evidence: np.ndarray) -> Edges:
     """Keep the part of ``evidence`` (the light both scan lines saw) that came down the lanes."""
-    arrive, leave = _agreed_steps(roll)
-    light = np.zeros_like(evidence)
-    rows, cols, comes, goes = _edges_felt(arrive, leave)
+    arrive, leave = Steps(roll), Steps(roll, darker=True)
+    light = np.zeros(evidence.shape, np.uint8)
+    rows, cols, comes, goes, step = _edges_felt(roll)
     if not len(rows):
         return Edges(light, arrive, leave)
     at, end = cols[:, None], len(evidence)
     after = np.minimum(rows[:, None] + np.arange(8), end - 1)
 
     # How bright blocks are, as a rule, and how much of that comes with their edge.
-    step = arrive[after, at].max(axis=1)
     lit = evidence[np.minimum(rows + 10, end - 1), cols]
     whole = comes & (step >= 2 * STEP) & (lit >= 2 * STEP)
     level = float(np.median(lit[whole])) if whole.any() else 255.0
@@ -173,10 +207,11 @@ def follow(roll: Roll, evidence: np.ndarray) -> Edges:
 
 def follow_back(roll: Roll, evidence: np.ndarray) -> Edges:
     """The same backwards in time: the light that leaves with a step, whether it was seen to come or not."""
-    turned = replace(roll, activity=roll.activity[::-1].copy(),
-                     confirm=None if roll.confirm is None else roll.confirm[::-1].copy())
+    turned = replace(roll, activity=roll.activity[::-1],
+                     confirm=None if roll.confirm is None else roll.confirm[::-1])
     back = follow(turned, evidence[::-1])
-    return Edges(back.light[::-1], arrive=back.leave[::-1], leave=back.arrive[::-1])
+    # What goes, seen backwards, is what comes.
+    return Edges(back.light[::-1], arrive=replace(back.leave, backwards=True), leave=replace(back.arrive, backwards=True))
 
 
 def measure_look_offset(roll: Roll) -> tuple[float, float]:
@@ -195,8 +230,9 @@ def measure_look_offset(roll: Roll) -> tuple[float, float]:
 
     def fronts(look: np.ndarray) -> np.ndarray:
         """How many columns of each white key's width light up around a row."""
-        sudden = _steps(look)[0] >= 2 * STEP
-        return sudden.reshape(len(look), -1, roll.cols_per_white).sum(axis=2, dtype=np.float32)
+        sudden = (_steps(look[wide])[0][wanted] >= 2 * STEP for wide, wanted, _ in chunks(len(look), _REACH))
+        return np.concatenate([part.reshape(len(part), -1, roll.cols_per_white).sum(axis=2, dtype=np.float32)
+                               for part in sudden])
 
     first, second = fronts(roll.activity), fronts(roll.confirm)
     norm = float(np.sqrt((first * first).sum() * (second * second).sum()))
