@@ -44,14 +44,15 @@ class Device {
    * when they have run out it is 100 ms and all right.
    */
   constructor(server, { trips = [], fates = [], kept = new Map() } = {}) {
-    Object.assign(this, { server, trips, fates, kept, said: [], both: 0, requests: [] });
+    Object.assign(this, { server, trips, fates, kept, said: [], both: 0, requests: [], touched: new Set() });
     this.open();
   }
   open() {
     const page = { open: true }, shelf = {
       recall: (name, usual) => (this.kept.has(name) ? JSON.parse(this.kept.get(name)) : usual),
-      remember: (name, value) => { if (page.open) this.kept.set(name, JSON.stringify(value)); },
-      forget: (name) => { if (page.open) this.kept.delete(name); },
+      remember: (name, value) => { if (page.open) { this.kept.set(name, JSON.stringify(value)); this.touched.add(name); } },
+      forget: (name) => { if (page.open) { this.kept.delete(name); this.touched.add(name); } },
+      remembered: (beginning) => [...this.kept.keys()].filter((name) => name.startsWith(beginning)),
     };
     this.page = page;
     const draft = this.draft = new Draft("song", (id, body, options) => this.ask(page, body, options), { visit: `visit ${Math.random()}`, shelf });
@@ -597,4 +598,28 @@ test("where both correct the same note, it ends up as one of them left it", asyn
       assert.ok(left.includes(stands) || (kind === 3 && !left.length), `note ${id} is ${stands}, they left it as ${left}, seed ${seed}`);
     }
   }
+});
+
+test("two tabs on one device each keep their own, and the next visit takes up what both have left", async () => {
+  const server = new Server(), kept = new Map(), fates = Array(20).fill("lost");
+  const one = new Device(server, { kept }), other = new Device(server, { kept, fates });
+  one.touched.clear();
+  other.touched.clear();
+  one.correct({ deleted: [1] });
+  other.correct({ deleted: [2] });
+  assert.equal(kept.size, 2);
+  await pass(3000);
+  is(server.edits, { deleted: [1] });
+  assert.equal(kept.size, 1, "the first one is saved, the second still waits");
+  assert.deepEqual([...one.touched].filter((name) => other.touched.has(name)), [], "or what one has finished with could come back through the other");
+  one.fates.push(...fates);
+  one.correct({ deleted: [1, 3] });
+  one.close(true);
+  other.close(true);
+  assert.equal(kept.size, 2);
+
+  const next = new Device(server, { kept });
+  await pass(3000);
+  is(server.edits, { deleted: [1, 2, 3] });
+  assert.ok(next.draft.saved && !kept.size, "nothing is left over on the device");
 });

@@ -13,7 +13,7 @@
 // Nothing in here knows the page: corrections.js shows what it says, and
 // tests/js/draft.test.mjs lets two devices and an unreliable line loose on it.
 
-import { forget, recall, remember } from "./util.js";
+import { forget, recall, remember, remembered } from "./util.js";
 import { FIRST_ADDED, History, copyOf, difference, sameEdits, takenApart, taking, unlike } from "./edits.js";
 import { fitting } from "./merge.js";
 
@@ -21,14 +21,15 @@ const SETTLE_MS = 900;                                   // of quiet before chan
 const TOGETHER_MS = 1200;                                // between small steps that count as one
 const RETRY_MS = [3000, 6000, 12000, 30000];             // after the first failure, the second, …
 
-// On this device every visit keeps its own, or two tabs with the same song would get in each other's way.
+// On this device every visit has a place of its own, or two tabs with the same song would get in each
+// other's way. In order they are from the oldest to the newest.
 const VISIT = `${Date.now()} ${Math.random()}`;
 // And numbers for added notes begin somewhere else each time, so that two devices don't give the same one.
 let lastId = FIRST_ADDED + Math.floor(Math.random() * 998e6);
 
 export class Draft {
   /** ask(id, body, options) changes the song on the server, as updateJob in api.js does. */
-  constructor(id, ask, { visit = VISIT, shelf = { recall, remember, forget } } = {}) {
+  constructor(id, ask, { visit = VISIT, shelf = { recall, remember, forget, remembered } } = {}) {
     Object.assign(this, { id, ask, visit, shelf });
     this.edits = copyOf(null);           // in force
     this.history = new History();
@@ -315,25 +316,21 @@ export class Draft {
   }
 
   // ---- on this device --------------------------------------------------------------
-  _keep() {
-    const all = this.shelf.recall(this._place, {});
-    this.shelf.remember(this._place, { ...all, [this.visit]: { based: this.agreed.edits, tried: this.tried, edits: this.edits } });
-  }
+  _keep() { this.shelf.remember(this._place + this.visit, { based: this.agreed.edits, tried: this.tried, edits: this.edits }); }
 
   /** The server has it all. */
-  _drop() {
-    const { [this.visit]: mine, ...others } = this.shelf.recall(this._place, {});
-    if (Object.keys(others).length) this.shelf.remember(this._place, others); else this.shelf.forget(this._place);
-  }
+  _drop() { this.shelf.forget(this._place + this.visit); }
 
-  get _place() { return `corrections.${this.id}`; }
+  /** What the places of all visits to this song begin with. */
+  get _place() { return `corrections.${this.id}.`; }
 
   /** What earlier visits had left goes on top, and is this one's from now on. Returns whether the song has changed since then. */
   _pickUp(theirs, version) {
     this.agreed = { edits: theirs, version, history: new History() };
     this.edits = theirs;
-    const left = Object.values(this.shelf.recall(this._place, {})).filter((kept) => kept && kept.based && kept.tried && kept.edits);
-    this.shelf.forget(this._place);
+    const places = this.shelf.remembered(this._place).sort();
+    const left = places.map((place) => this.shelf.recall(place, null)).filter((kept) => kept && kept.based && kept.tried && kept.edits);
+    for (const place of places) this.shelf.forget(place);
     let changed = false;
     for (const { based, tried, edits } of left) {
       const fit = this._fitting(this.edits, based, tried), both = copyOf(fit(edits));

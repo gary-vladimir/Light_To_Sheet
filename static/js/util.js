@@ -59,23 +59,34 @@ export const carriesFile = (e) => Boolean(e.dataTransfer) && Array.from(e.dataTr
 export const reducedMotion = () =>
   window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-// Small choices, kept on this device. Where nothing can be kept (a private
-// window, storage switched off) they last as long as the page.
-const kept = new Map();
+// Small choices, kept on this device. What can't be kept (a private window,
+// storage switched off, a full disk) lasts as long as the page. Only that is held
+// here: whatever else isn't in the storage has been thrown away by another tab.
+const OURS = "video2notes.";
+const unkept = new Map();
 export function recall(name, usual) {
+  if (unkept.has(name)) return unkept.get(name);
   try {
-    const text = localStorage.getItem(`video2notes.${name}`);
+    const text = localStorage.getItem(OURS + name);
     if (text !== null) return JSON.parse(text);
   } catch { /* unreadable: as if nothing was kept */ }
-  return kept.has(name) ? kept.get(name) : usual;
+  return usual;
 }
 export function remember(name, value) {
-  kept.set(name, value);
-  try { localStorage.setItem(`video2notes.${name}`, JSON.stringify(value)); } catch { /* see above */ }
+  unkept.delete(name);
+  try { localStorage.setItem(OURS + name, JSON.stringify(value)); } catch { unkept.set(name, value); }
 }
 export function forget(name) {
-  kept.delete(name);
-  try { localStorage.removeItem(`video2notes.${name}`); } catch { /* see above */ }
+  unkept.delete(name);
+  try { localStorage.removeItem(OURS + name); } catch { /* it isn't there either */ }
+}
+/** The names of everything that is remembered and begins like this. */
+export function remembered(beginning) {
+  const names = new Set(unkept.keys());
+  try {
+    for (const name of Object.keys(localStorage)) if (name.startsWith(OURS)) names.add(name.slice(OURS.length));
+  } catch { /* nothing but ours */ }
+  return [...names].filter((name) => name.startsWith(beginning));
 }
 
 /** What a score is written in, in a few words: "3/4, 100 BPM, A major". */
