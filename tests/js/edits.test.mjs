@@ -1,7 +1,7 @@
 // Corrections as data (static/js/edits.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FIRST_ADDED, History, add, asIn, asRead, copyOf, corrected, countEdits, describeEdits, difference, isAsRead, limitsOf, neighbour, openDoubts,
+import { FIRST_ADDED, History, add, asIn, asRead, copyOf, corrected, countEdits, describeEdits, describeNote, difference, isAsRead, limitsOf, neighbour, openDoubts,
   remove, removedNotes, reshape, sameEdits, settle } from "../../static/js/edits.js";
 
 /** A song of four notes, as the server sends it: an octave up, with nothing corrected. */
@@ -148,6 +148,13 @@ test("corrections are told in a few words", () => {
     "1 note added, 1 changed, 1 moved to the other hand, 2 removed, 2 places checked");
   assert.equal(describeEdits({ deleted: [1, 2], kept: [7] }), "2 notes removed, 1 place checked");
   assert.equal(describeEdits({ dismissed: [0] }), "1 place checked");
+});
+
+test("a note has the name the server has given it, and otherwise one that suits the key", () => {
+  const flat = { music: { key: { fifths: -1 } } };
+  assert.equal(describeNote(flat, { midi: 65, hand: "L", name: "E♯4" }), "E♯4, left hand");
+  assert.equal(describeNote(flat, { midi: 70, hand: "R" }), "B♭4, right hand");
+  assert.equal(describeNote(flat, { midi: 70, hand: "R", removed: true }), "B♭4, removed");
 });
 
 test("sets are compared by what they say, not by how they are written", () => {

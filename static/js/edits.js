@@ -202,6 +202,11 @@ function spelled(midi, flat) {
 }
 export const nameOf = (doc, midi) => spelled(midi, isFlat(doc));
 
+/** Which hand plays a note, or that it was taken out, in words. */
+export const handOf = (note) => (note.removed ? "removed" : `${note.hand === "L" ? "left" : "right"} hand`);
+/** A note in words: "F♯4, right hand". Where the server has named it, that is its name. */
+export const describeNote = (doc, note) => `${note.name || nameOf(doc, note.midi)}, ${handOf(note)}`;
+
 /** The notes taken out by hand, as they were read, to be found and put back. */
 export function removedNotes(doc, edits) {
   const detected = doc.detected || [], transpose = transposeOf(doc);

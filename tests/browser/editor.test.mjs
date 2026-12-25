@@ -165,6 +165,7 @@ test("the menu does the same in small steps", async () => {
   const now = await noteOf(note.id);
   assert.equal(now.midi, note.midi - 1);
   assert.ok(now.end > note.end);
+  assert.ok((await text("#roll-line-text")).startsWith(`${await text("#note-menu-title")}, `), "the line above calls it the same");
   await page.key("Escape");
   assert.ok(!await shown("#note-menu"));
 });

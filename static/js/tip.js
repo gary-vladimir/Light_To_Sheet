@@ -1,6 +1,7 @@
 // The name of the note under the pointer, in the roll or the score.
 
 import { $, clamp, midiName } from "./util.js";
+import { handOf } from "./edits.js";
 
 const tip = $("note-tip");
 
@@ -18,9 +19,8 @@ export function showTip(note, clientX, clientY, { hint = "", gap = 12, beside = 
   const spelled = /^([A-G][♯♭𝄪𝄫]?)(-?\d+)$/u.exec(note.name || midiName(note.midi));
   $("note-tip-name").textContent = spelled ? spelled[1] : note.name;
   const octave = spelled ? `octave ${spelled[2]}` : "";
-  const where = note.removed ? "removed" : `${note.hand === "L" ? "left" : "right"} hand`;
   const finger = note.finger ? `finger ${note.finger}` : "";
-  $("note-tip-more").textContent = [octave, where, finger].filter(Boolean).join(", ");
+  $("note-tip-more").textContent = [octave, handOf(note), finger].filter(Boolean).join(", ");
   $("note-tip-hint").textContent = hint;
   $("note-tip-hint").hidden = !hint;
   tip.hidden = false;
