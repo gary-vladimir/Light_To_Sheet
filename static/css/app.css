@@ -855,6 +855,7 @@ kbd {
   .loop-range input, .volume input { height: 40px; }
   :is(.studio, .align) .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
   .align-track input { inset: -7px 0; height: 40px; }
+  .align-track { z-index: 1; }             /* the buttons below it reach up, but not over it */
   .align-edge { width: 40px; margin-left: -20px; }
   .align-edge::before { left: 14px; }
   .align-line { height: 40px; margin-top: -20px; }
