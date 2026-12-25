@@ -15,6 +15,7 @@ import pytest
 
 os.environ["DEBUG"] = "1"           # no sign-in, local library
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64        # looks like one from outside
 
 
 @pytest.fixture()
@@ -443,9 +444,8 @@ def reading(client, monkeypatch):
     """A video that is being read until ``finish`` is set; ``steps`` is how often it got on, ``told`` what it was asked."""
     import app as web
 
-    data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
-    upload = client.post("/api/uploads", json={"filename": "Song.mp4", "size": len(data)}).get_json()["upload_id"]
-    client.put(f"/api/uploads/{upload}?offset=0", data=data)
+    upload = client.post("/api/uploads", json={"filename": "Song.mp4", "size": len(VIDEO)}).get_json()["upload_id"]
+    client.put(f"/api/uploads/{upload}?offset=0", data=VIDEO)
     song = SimpleNamespace(web=web, upload=upload, finish=threading.Event(), steps=0, runs=0,
                            ask={"upload_id": upload, "work_id": "12345678-1234-4123-8123-123456789abc"})
 
@@ -607,7 +607,7 @@ def test_a_link_sent_twice_at_once_is_fetched_once(client, monkeypatch):
         go.wait(10)
         path = os.path.join(folder, "download.mp4")
         with open(path, "wb") as f:
-            f.write(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+            f.write(VIDEO)
         return path, "A song", "abcdefghijk"
 
     monkeypatch.setattr(web, "works", web.Works())
@@ -677,7 +677,6 @@ def test_a_song_that_waits_to_be_saved_can_be_called_off(client, cloud, reading,
 
 
 MEGABYTE = 1024 * 1024
-VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
 
 @pytest.fixture()
@@ -909,11 +908,10 @@ def test_videos_cannot_be_sent_back_to_back(signed_in, monkeypatch):
     import app as web
 
     monkeypatch.setattr(web.pipeline, "transcribe", lambda *a, **k: (_ for _ in ()).throw(web.TranscriptionError("x")))
-    data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
     def send(name):
-        upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(data)}, headers=_as(name)).get_json()
-        client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=data, headers=_as(name))
+        upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(VIDEO)}, headers=_as(name)).get_json()
+        client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=VIDEO, headers=_as(name))
         return client.post("/api/process", json={"upload_id": upload["upload_id"]}, headers=_as(name))
 
     client = signed_in

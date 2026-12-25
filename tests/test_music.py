@@ -648,7 +648,7 @@ def test_sound_that_has_nothing_to_do_with_the_notes_is_not_moved():
 
 
 def test_ring_and_velocity_survive_saving():
-    from src.pipeline import notes_from_document, reinterpret
+    from src.pipeline import notes_from_document
 
     notes = [_n(60 + i, 1.0 + 0.5 * i, 1.4 + 0.5 * i) for i in range(12)]
     notes[3].ring, notes[3].velocity = 1.25, 101
@@ -681,7 +681,7 @@ def test_a_held_line_never_overlaps_itself_or_leaves_its_bar_untied():
         for measure in score.measures:
             for staff in (1, 2):
                 for voice in measure.voices(staff):
-                    assert sum(seg.ticks for seg in voice if not getattr(seg, "grace", False)) == score.measure_ticks
+                    assert sum(seg.ticks for seg in voice) == score.measure_ticks
 
 
 def _score_of(truth):
