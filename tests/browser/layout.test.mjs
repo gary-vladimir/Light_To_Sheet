@@ -265,6 +265,7 @@ describe("on every screen", () => {
   async function everywhere(tab, look) {
     for (const [width, height, mobile = false] of SCREENS) {
       await page.size({ width, height, mobile });
+      await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));       // the buttons find their places
       press = (target) => (mobile ? page.tap(target) : page.click(target));
       await press(tab);
       await look(`${width}×${height}`, width);
