@@ -966,7 +966,7 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * { animation: none !important; transition: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
 /* While pages are being laid out for the printer (see sheet.js). */
