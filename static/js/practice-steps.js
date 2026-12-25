@@ -353,7 +353,9 @@ export function summaryOf(bars, { wait = true } = {}) {
   const praise = better && total("gain", ...better) >= 1 ? `${nameBars(...better)} went better than last time` : "";
   const hard = passage(bars, "trouble");
   if (!hard || total("trouble", ...hard) < 1) {
-    return { text: say(wait ? `${where} went without a stop` : hits, praise), from: null, to: null };
+    const fine = wait ? `${where} went without a stop` : hits;
+    const all = better && nameBars(...better) === where;
+    return { text: praise && all ? say(`${fine}, better than last time`) : say(fine, praise), from: null, to: null };
   }
   const seconds = Math.round(total("waited", ...hard));
   const verdict = !wait ? `${nameBars(...hard)} gave you the most trouble`

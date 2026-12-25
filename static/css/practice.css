@@ -1,1 +1,66 @@
-/* Practising with a MIDI keyboard. */
+/* Practising: a bar of its own above the one to play with. On a small screen
+   the score stands above the keys, like on a piano, and everything that isn't
+   needed for playing makes room. */
+
+.head-end > .studio-tools #practice-open small { display: none; }        /* a second line, for the menu */
+
+.practice-bar {
+  display: flex; align-items: center; gap: 8px 18px;
+  min-height: 52px; padding: 8px var(--edge-r) 8px var(--edge-l);
+  background: var(--night-2); border-top: 1px solid var(--line);
+  font-size: 14px; color: var(--ink-soft);
+}
+.practice-choices { flex: none; display: flex; align-items: center; gap: 8px 12px; }
+.practice-say { flex: 1 1 0; min-width: 0; margin: 0; color: var(--ink); line-height: 1.4; text-wrap: pretty; }
+.practice-acts { flex: none; display: inline-flex; align-items: center; gap: 4px 18px; }
+.practice-acts:not(:has(> :not([hidden]))) { display: none; }
+#practice-done { flex: none; }
+
+/* The part is chosen in the colour of its hand. */
+.practice-part .left { --hand: var(--left); }
+.practice-part .right { --hand: var(--right); }
+.practice-part button:is(.left, .right)[aria-pressed="true"] {
+  position: relative;
+  background: color-mix(in oklab, var(--hand) 30%, var(--night)); border-color: var(--hand); color: var(--ink);
+}
+.practice-part button:disabled { opacity: 0.4; background: none; cursor: default; }
+
+/* Room for the strip under the overview. */
+.practising .overview { height: 54px; }
+.practising #roll { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+
+@media (max-width: 900px) {
+  .practising .studio-head { order: -2; }
+  .practising .practice-bar { order: -1; border-top: 0; border-bottom: 1px solid var(--line); }
+  .practice-lead { display: none; }
+  .practising .heads-up, .practising .view-switch, .practising .divider, .practising .roll-bar,
+  .practising .sheet-bar, .practising .notation { display: none; }
+
+  .practising .benches { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); border-top: 0; }
+  .practising .benches > .sheet-pane { display: flex; grid-area: 1 / 1; }
+  .practising .benches > .roll-pane { display: flex; grid-area: 2 / 1; height: clamp(170px, 40dvh, 440px); }
+}
+@media (max-width: 560px) {
+  /* What to do stands in a line of its own, below the choices. */
+  .practice-bar { flex-wrap: wrap; padding-top: 4px; padding-bottom: 6px; }
+  .practice-choices { flex: 1 1 0; }
+  .practice-say { order: 1; flex: 1 1 auto; min-height: 1.4em; }
+  .practice-acts { order: 2; }
+}
+@media (max-width: 900px) and (max-height: 520px) {
+  /* A phone lying on its side: a wide row of keys and one line of the score. */
+  .practising .studio-head { display: none; }
+  .practising .practice-bar { min-height: 48px; padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: 4px; }
+  .practising .transport { padding-top: 4px; padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
+  .practising .overview { height: 44px; }
+  .practising .benches > .roll-pane { height: 37dvh; }
+}
+@media (hover: none), (pointer: coarse) {
+  .practice-bar .choice button, .practice-bar .toggle, .practice-bar .quiet-btn { height: 40px; }
+  .practice-bar .toggle { border-radius: 20px; padding: 0 14px; }
+  .practice-bar .link-btn { min-height: 40px; margin: -8px 0; }
+}
+
+@media print {
+  .practice-bar { display: none !important; }
+}

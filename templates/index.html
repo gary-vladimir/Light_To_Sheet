@@ -363,9 +363,10 @@
     <!-- To practise with (practice.js). -->
     <section class="practice-bar" id="practice-bar" aria-label="Practice" hidden>
       <div class="practice-choices">
-        <span class="choice practice-part" role="group" aria-label="Your part">
+        <span class="practice-lead" id="practice-lead">You play</span>
+        <span class="choice practice-part" role="group" aria-labelledby="practice-lead">
           <button type="button" id="part-L" class="left" data-part="L" aria-pressed="false">Left</button>
-          <button type="button" id="part-LR" data-part="LR" aria-pressed="false">Both hands</button>
+          <button type="button" id="part-LR" data-part="LR" aria-pressed="false">Both</button>
           <button type="button" id="part-R" class="right" data-part="R" aria-pressed="false">Right</button>
         </span>
         <button type="button" class="toggle" id="practice-wait" aria-pressed="true"
@@ -376,6 +377,7 @@
       <span class="practice-acts">
         <button type="button" class="quiet-btn" id="practice-act" hidden></button>
         <button type="button" class="link-btn" id="practice-whole" hidden>Back to the whole song</button>
+        <button type="button" class="link-btn" id="practice-midi" hidden>Use a MIDI keyboard</button>
       </span>
       <button type="button" class="link-btn" id="practice-done">Done</button>
     </section>

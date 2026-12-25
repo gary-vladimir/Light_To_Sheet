@@ -42,12 +42,20 @@ export function drawNext(ctx, { w, laneH, yOf, blockX }, next, waited) {
  * of the chord is there. A key that lies outside the picture shows as an arrow
  * at that side.
  * @param strength  0 to 1: how close the moment is
- * @param pressed   the keys that are held down: midi -> colour
+ * @param roll      the piano roll: which keys it shows, and which of them are held down
  */
-export function drawKeysToPress(ctx, geometry, next, strength, pressed) {
+export function drawKeysToPress(ctx, geometry, next, strength, { low, high, keyColors: pressed }) {
   const { w, h, laneH, keysH, keyX } = geometry;
   const sides = new Map();
   const finger = new Map(next.moment.notes.map((note) => [note.midi, note.finger]));
+  /** The part of a white key that shows: all of it below the black keys, only what is between them above. */
+  const shape = (midi, x, width) => {
+    const under = laneH + 1 + keysH * 0.62;
+    const left = isBlack(midi - 1) && midi > low ? Math.max(x, sum(keyX(midi - 1))) : x;
+    const right = isBlack(midi + 1) && midi < high ? Math.min(x + width, keyX(midi + 1)[0]) : x + width;
+    ctx.fillRect(x + 0.5, under, width - 1, h - under);
+    ctx.fillRect(left + 0.5, laneH + 1, right - left - 1, under - laneH - 1);
+  };
   for (const [midi, hand] of next.moment.keys) {
     const [x, width] = keyX(midi), black = isBlack(midi), found = next.found.has(midi);
     const middle = x + width / 2;
@@ -59,8 +67,8 @@ export function drawKeysToPress(ctx, geometry, next, strength, pressed) {
       ctx.fillStyle = HAND_COLOR[hand];
       ctx.fillRect(x + 0.5, laneH - 3, width - 1, 4);
       if (!pressed.has(midi)) {
-        ctx.globalAlpha = strength * (black ? 0.35 : 0.3);
-        ctx.fillRect(x + 0.5, laneH + 1, width - 1, height);
+        ctx.globalAlpha = strength * 0.33;
+        if (black) ctx.fillRect(x, laneH + 1, width, height); else shape(midi, x, width);
         ctx.globalAlpha = strength;
       }
     }
@@ -93,6 +101,8 @@ export function drawKeysToPress(ctx, geometry, next, strength, pressed) {
     ctx.fill();
   }
 }
+
+const sum = ([a, b]) => a + b;
 
 // The names of the C's stand at the foot of the keys.
 const labelRoom = (width, r) => (width >= 13 ? clamp(r, 8, 14) : 0);
