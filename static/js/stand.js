@@ -159,7 +159,7 @@ function setPages(width, height) {
   }
   panes = Array.from({ length: plan.columns }, () => new Pane(height));
   sheets.prepend(...panes.map((pane) => pane.el));
-  sheets.classList.toggle("two", plan.columns > 1);
+  sheets.classList.toggle("stand-two", plan.columns > 1);
   pages.forEach((page, i) => { leaves[i] = new Leaf(page, i ? null : title); });
   surface.classList.remove("stand-waiting");
   show(player.playing ? viewNow() : spreadOf(pageOf(pages, anchor), plan.columns), 0);
