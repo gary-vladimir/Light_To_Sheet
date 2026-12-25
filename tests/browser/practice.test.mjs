@@ -108,14 +108,16 @@ test("a key lights up in the colour of the hand, any other one in none", async (
 });
 
 /** Where notes are drawn above the keys: those to be played now, and one that comes later (null when there is none). */
-const falling = () => page.eval(() => {
+const falling = async () => page.eval(async (steps) => {
+  const { momentsOf } = await import(steps);
   const { player, roll, state } = window.video2notes, g = roll.geometry(), box = roll.canvas.getBoundingClientRect();
   const middle = (n) => { const [left, width] = g.blockX(n.midi); return { x: box.x + left + width / 2, y: box.y + (Math.min(g.yOf(n.start), g.laneH) + Math.max(g.yOf(n.end), 0)) / 2 }; };
   const inSight = state.job.transcription.notes.filter((n) => n.midi >= roll.low && n.midi <= roll.high);
-  const now = inSight.filter((n) => n.hand === "R" && Math.abs(n.start - player.holdAt) < 0.06);
+  const awaited = momentsOf(state.job.transcription, "R").find((m) => m.t === player.holdAt)?.notes || [];
+  const now = inSight.filter((n) => awaited.some((m) => m.id === n.id));
   const later = inSight.find((n) => g.yOf(n.start) < g.laneH - 50 && g.yOf(n.start) > 20 && now.every((m) => Math.abs(m.midi - n.midi) > 2));
   return { now: now.map(middle), later: later ? middle(later) : null, line: box.y + g.laneH };
-});
+}, await page.module("practice-steps.js"));
 const waits = () => page.waitFor(() => window.video2notes.player.waiting && !window.video2notes.roll.keyColors.size);
 const goesOnFrom = (hold) => page.waitFor((hold) => window.video2notes.player.waiting && window.video2notes.player.holdAt > hold, { args: [hold] });
 /** Go on through the song to where a later note is in sight as well. */
