@@ -166,6 +166,11 @@ export async function uploadFile(file, onProgress, signal, { patience = 30000 } 
           if (received > last) failures = 0;
         }
         broken = false;
+        // Asked before every piece: of a file that is gone Safari sends nothing, and it never says so.
+        if (!await readable(file)) {
+          throw new ApiError(0, { error: "This file can't be read any more.",
+            detail: "It may have been moved or changed since you chose it. Choose it once more." });
+        }
         const begin = received;
         received = await putChunk(`/api/uploads/${upload.upload_id}?offset=${begin}`, file.slice(begin, begin + upload.chunk_bytes),
           await authHeaders({ "Content-Type": "application/octet-stream" }),
@@ -176,9 +181,6 @@ export async function uploadFile(file, onProgress, signal, { patience = 30000 } 
       } catch (err) {
         if (err.type === "upload_gone" && ++losses < 3) {
           upload = null;
-        } else if (err.type === "network" && !await readable(file)) {
-          throw new ApiError(0, { error: "This file can't be read any more.",
-            detail: "It may have been moved or changed since you chose it. Choose it once more." });
         } else if (err.type === "network" && ++failures < 8) {
           broken = true;
           server.disconnected();
