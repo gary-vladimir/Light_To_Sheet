@@ -6,8 +6,9 @@ wins may hang by a thread: a note more in bar 10, and from bar 134 on every
 bar begins a beat later. Nobody who corrects a note asks for that. So a
 corrected song is counted twice, by its notes as they were detected and by
 its notes as they are now. Between two bar lines that both ways have in
-common, the new one is followed only where a good part of the notes has been
-corrected, as after somebody filled in what was lost in a cloud of smoke.
+common, the new one is followed only where enough of the notes have been
+corrected, as after somebody filled in what was lost in a cloud of smoke. For
+another metre or tempo altogether it takes a good part of the whole song.
 
 This depends on nothing but the notes and their corrections. In whatever
 order those were made the bars are the same, and without them they are the
@@ -22,7 +23,8 @@ import numpy as np
 
 from .rhythm import Meter
 
-A_GOOD_PART = 0.05      # of the notes that begin in a stretch
+IN_A_STRETCH = 0.05     # the share of corrected notes from which a stretch is counted anew
+IN_THE_SONG = 0.2       # ... and the whole song. (Until then metre and tempo can be set by hand.)
 SAME_LINE = 0.15        # beats that two bar lines may be apart and still be the same one
 SAME_TEMPO = 1.15       # by what factor two tempos may differ and still be one way to count
 
@@ -35,9 +37,9 @@ def keep_bars(before: Meter, after: Meter, starts: np.ndarray, corrected: np.nda
     included, and ``corrected`` whether it was one of those put right. The
     song as it is now sounds from ``first`` to ``end``.
     """
-    def follow(a: float, b: float) -> bool:
+    def follow(a: float, b: float, share: float = IN_A_STRETCH) -> bool:
         there = (starts >= a) & (starts < b)
-        return bool(there.any()) and corrected[there].mean() >= A_GOOD_PART
+        return bool(there.any()) and corrected[there].mean() >= share
 
     # The bar lines in common, as indices into the beats of either.
     bars, slack = before.beats_per_bar, SAME_LINE * 60.0 / before.bpm
@@ -47,8 +49,8 @@ def keep_bars(before: Meter, after: Meter, starts: np.ndarray, corrected: np.nda
         old, new = (np.arange(m.downbeat, len(m.beats), bars) for m in (before, after))
         nearest = new[np.abs(before.beats[old][:, None] - after.beats[new]).argmin(axis=1)]
         common = [(i, j) for i, j in zip(old, nearest) if abs(before.beats[i] - after.beats[j]) < slack]
-    if not common:                                      # another metre or tempo: all or nothing
-        return after if follow(-np.inf, np.inf) else before.covering(first, end)
+    if not common:
+        return after if follow(-np.inf, np.inf, IN_THE_SONG) else before.covering(first, end)
 
     borders = [(0, 0), *common, (len(before.beats), len(after.beats))]
     times = [-np.inf, *(before.beats[i] - slack for i, _ in common), np.inf]

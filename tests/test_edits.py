@@ -263,12 +263,15 @@ def test_bars_move_only_where_a_good_part_of_the_notes_was_corrected():
     assert _kept(before, _counted(*slower), STARTS[(STARTS >= 20) & (STARTS < 22)]) == slower
 
 
-def test_another_metre_is_all_or_nothing():
-    before, waltz_time = _counted(*range(0, 61, 2)), _counted(*np.arange(0, 60.1, 1.5), bars=3)
-    assert _kept(before, waltz_time, STARTS[:9]) == list(range(0, 61, 2))
-    assert _kept(before, waltz_time, STARTS[:36]) == list(np.arange(0, 60.1, 1.5))
-    twice_as_fast = _counted(*range(0, 61))
-    assert _kept(before, twice_as_fast, STARTS[:9]) == list(range(0, 61, 2))
+@pytest.mark.parametrize("lines, bars", [
+    (np.arange(0, 60.1, 1.5), 3),                                   # in three
+    (np.arange(0, 60.1, 1.0), 4),                                   # twice as fast
+    (np.arange(0.5, 60.6, 2.0), 4),                                 # every bar a beat later
+])
+def test_another_way_to_count_takes_a_good_part_of_the_song(lines, bars):
+    before, after = _counted(*range(0, 61, 2)), _counted(*lines, bars=bars)
+    assert _kept(before, after, STARTS[:36]) == list(range(0, 61, 2))
+    assert _kept(before, after, STARTS[::5]) == [t for t in lines if t <= 60]
 
 
 def test_the_old_bars_go_on_for_notes_outside_them():
