@@ -227,3 +227,13 @@ def test_rests_are_never_doubled_and_never_on_a_note(engraved):
                          for start, note in notes if start == tick and note.find("pitch") is not None]
                 assert all(head < line - below or head > line + above for head in heads)
                 assert (line - MIDDLE[measure.clefs[int(staff)]]) % 2 == 0          # on a line, as every rest
+
+
+@pytest.mark.parametrize("song", ["waltz", "ballad", "six_eight"])
+def test_a_first_note_a_hair_early_opens_the_first_bar(song):
+    notes = synth.as_notes(getattr(synth, song)(80))
+    first = min(n.start for n in notes)
+    for n in notes:
+        n.start -= 0.02 if n.start < first + 0.03 else 0.0
+    score = build_score(notes, analyse_meter(notes), detect_key(notes))
+    assert any(not seg.is_rest for bar in score.measures[0].staves.values() for seg in bar)

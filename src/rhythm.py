@@ -694,13 +694,15 @@ def analyse_meter(
     beats, downbeat, holds = _straighten_holds(
         beats, bars, downbeat, evidence.weight[ticks] * inside, evidence.bass[ticks] * inside, onset_times)
     # First bar line: the last one at or before the first note. A pickup may
-    # begin well inside a bar that starts before anything is heard.
+    # begin well inside a bar that starts before anything is heard. A note that
+    # opens a bar a hair early is no pickup: it would leave a whole bar empty.
     ahead = bars + 1
     lead = float(np.median(np.diff(beats[:8])))
     beats = np.concatenate([beats[0] - lead * np.arange(ahead, 0, -1), beats])
     downbeat = (downbeat + ahead) % bars
     holds = [h + ahead for h in holds]
-    first_beat = int(np.clip(np.searchsorted(beats, first + 1e-6, side="right") - 1, 0, len(beats) - 1))
+    early = 0.12 * lead / (1.5 if triple else 1.0)
+    first_beat = int(np.clip(np.searchsorted(beats, first + early, side="right") - 1, 0, len(beats) - 1))
     while downbeat + bars <= first_beat:
         downbeat += bars
     downbeat = (downbeat + downbeat_shift) % bars + (downbeat // bars) * bars if downbeat_shift else downbeat
