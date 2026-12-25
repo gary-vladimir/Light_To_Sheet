@@ -201,6 +201,8 @@ player.addEventListener("state", () => { if (player.playing) closeMenu(); });
 
 // ---- the keys ------------------------------------------------------------------
 const editing = () => inSight() && Boolean(picked());
+// With the focus on the score these two scroll it.
+const upAndDown = () => editing() && !$("sheet-pane").contains(document.activeElement);
 
 /** Do something to the picked note; if it has scrolled away, the first press only brings it back. */
 const act = (what) => () => {
@@ -208,7 +210,7 @@ const act = (what) => () => {
   player.pause();
   if (!roll.reveal(note) && !note.removed) what(note);
 };
-const forPicked = (keys, label, what) => shortcut(keys, label, act(what), { when: editing });
+const forPicked = (keys, label, what, when = editing) => shortcut(keys, label, act(what), { when });
 
 /** Pick the next note, or the one before; without one, the first from here on. */
 function pickNext(direction) {
@@ -224,8 +226,8 @@ function pickNext(direction) {
 }
 shortcut(",", "Pick the note before or after", () => pickNext(-1), { when: inSight });
 shortcut(".", "Pick the note before or after", () => pickNext(1), { when: inSight });
-forPicked("ArrowUp", "Change the pitch of the picked note", (note) => steps.pitch(note, 1));
-forPicked("ArrowDown", "Change the pitch of the picked note", (note) => steps.pitch(note, -1));
+forPicked("ArrowUp", "Change the pitch of the picked note", (note) => steps.pitch(note, 1), upAndDown);
+forPicked("ArrowDown", "Change the pitch of the picked note", (note) => steps.pitch(note, -1), upAndDown);
 forPicked("Alt+ArrowLeft", "Move it to an earlier or later moment", (note) => steps.start(note, -1));
 forPicked("Alt+ArrowRight", "Move it to an earlier or later moment", (note) => steps.start(note, 1));
 forPicked("Shift+ArrowLeft", "Make it shorter or longer", (note) => steps.length(note, -1));
