@@ -236,7 +236,8 @@ export class RollView {
    * Handle the pointer before the roll does. tool.down(point, event) is asked
    * on every press (the tool added last first); to take the gesture it returns
    * { move(point, event), up(point, event), cancel() }, each optional, and the
-   * roll neither scrubs nor picks. A second finger is only offered to a tool
+   * roll neither scrubs nor picks; with "scrub" it does nothing but scrub, and
+   * nobody else is asked. A second finger is only offered to a tool
    * with severalFingers: true, as a gesture of its own; from any other the roll
    * takes the gesture back (cancel) and lets the two fingers move the picture.
    * tool.hover(point, event) may return a CSS cursor, tool.leave() hears when the
@@ -537,16 +538,18 @@ export class RollView {
       if (pair) return;
       const several = [...grips.values()].some((grip) => grip.tool.severalFingers);
       if (!first && !several) { startPair(); return; }
+      let picks = true;
       for (const tool of this.tools) {
         if (!tool.down || (!first && !tool.severalFingers)) continue;
         const grip = tool.down(point, e);
+        if (grip === "scrub") { picks = false; break; }
         if (grip) { grip.tool = tool; grips.set(e.pointerId, grip); c.setPointerCapture(e.pointerId); return; }
       }
       if (!first) return;
 
       const g = this.geometry(), key = point.y >= g.laneH ? g.midiAt(point.x, point.y) : null;
       scrub = { finger: e.pointerId, x: e.clientX, y: e.clientY, lastY: e.clientY, at: performance.now(), moved: false,
-        resume: false, letGo: () => {}, sounded: false };
+        resume: false, letGo: () => {}, sounded: false, picks };
       if (key !== null) {
         // A moment later, so that whoever scrubs on the keys doesn't strike them.
         const mine = scrub, timer = setTimeout(() => { mine.sounded = true; mine.letGo = touchKey(key); }, 90);
@@ -612,7 +615,7 @@ export class RollView {
       }
       if (!over.moved && e.type === "pointerup" && performance.now() - over.at < 700) {
         const point = pointOf(e);
-        const note = this.noteAt(point.x, point.y, e.pointerType === "mouse" ? 2 : FINGER);
+        const note = over.picks ? this.noteAt(point.x, point.y, e.pointerType === "mouse" ? 2 : FINGER) : null;
         this.onPick(note, point);
         if (note) return;                       // stay paused while it is being corrected
       }
@@ -626,7 +629,8 @@ export class RollView {
       for (const tool of this.tools) if (tool.leave) tool.leave();
     });
     c.addEventListener("contextmenu", (e) => {
-      const point = pointOf(e), note = this.noteAt(point.x, point.y);
+      // From a long press as well, which may be somebody's already.
+      const point = pointOf(e), note = grips.size || (scrub && !scrub.picks) ? null : this.noteAt(point.x, point.y);
       if (note) this.onPick(note, point);
       if (note || e.pointerType === "touch") e.preventDefault();
     });
