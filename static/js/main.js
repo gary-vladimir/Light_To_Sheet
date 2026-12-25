@@ -1,12 +1,21 @@
-// video2notes — the page's conductor: the start screen, the work in progress,
-// the library and signing in. The scenes are in scenes.js; a finished song is
-// opened in the studio (studio.js), whose features are modules of their own.
+// video2notes — the page's conductor: the start screen, the work in progress
+// and signing in. The scenes are in scenes.js, the list of songs in library.js;
+// a finished song is opened in the studio (studio.js), whose features are
+// modules of their own.
+//
+// Nothing here waits for the server before it is needed: the page is often
+// there some seconds earlier (see shell.js).
 
 import * as api from "./api.js";
-import { $, ago, bytes, duration } from "./util.js";
+import { $, bytes } from "./util.js";
 import { explain, hideMessage, scene, setScene, showMessage, stage } from "./scenes.js";
 import { AlignView } from "./align.js";
-import { closeJob, on, openJob, openJobById, state as studio } from "./studio.js";
+import { startAuth } from "./auth.js";
+import * as library from "./library.js";
+import { server } from "./server.js";
+import { settings, takeShared } from "./shell.js";
+import { closeJob, openJob, openJobById, state as studio } from "./studio.js";
+import { loadEngraver } from "./engraver.js";
 import "./transport.js";
 import "./notation.js";
 import "./corrections.js";
@@ -14,15 +23,13 @@ import "./layout.js";
 import "./editor.js";
 import "./fingering.js";
 import "./stand.js";
-import "./original.js";
+import { keepVideo } from "./original.js";
 import "./practice.js";
-import "./shell.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const state = {
-  config: { auth: false, max_upload_bytes: 500 * 1024 * 1024, max_minutes: 30, library_persistent: false },
-  auth: null,        // { signIn, signOut, getToken } when sign-in is required
+  auth: null,        // when sign-in is required: a promise of { signIn, signOut, getToken }
   user: null,
   file: null,        // File chosen on the start screen
   abort: null,       // AbortController of the running transcription
@@ -39,9 +46,9 @@ const fileInput = $("file-input");
 
 function chooseFile(file) {
   if (!file) return;
-  if (file.size > state.config.max_upload_bytes) {
+  if (file.size > settings.max_upload_bytes) {
     showMessage("That file is too big.",
-      `The limit is ${bytes(state.config.max_upload_bytes)}. A 720p copy of the video is plenty.`);
+      `The limit is ${bytes(settings.max_upload_bytes)}. A 720p copy of the video is plenty.`);
     return;
   }
   state.file = file;
@@ -109,31 +116,25 @@ form.addEventListener("submit", async (e) => {
 async function ensureSignedIn() {
   if (!state.auth || state.user) return true;
   try {
-    return Boolean(await state.auth.signIn());
+    const { signIn } = await state.auth;
+    return Boolean(state.user || await signIn());
   } catch (err) {
     showMessage("Sign-in didn't work.", err.message);
     return false;
   }
 }
 
-// A short video that ships with the app, for seeing what it does (and for
-// checking a fresh deployment end to end).
 $("try-sample").addEventListener("click", async () => {
   hideMessage();
-  if (!(await ensureSignedIn())) return;
-  const button = $("try-sample");
-  button.disabled = true;
-  try {
-    const response = await fetch("/static/sample/ode-to-joy.mp4");
-    if (!response.ok) throw new Error(String(response.status));
-    chooseFile(new File([await response.blob()], "Ode to Joy (sample).mp4", { type: "video/mp4" }));
-    run("", { check: false });
-  } catch {
-    showMessage("The sample couldn't be loaded.", "Check your connection and try again.");
-  } finally {
-    button.disabled = false;
-  }
+  if (await ensureSignedIn()) run("", { sample: true });
 });
+
+/** A short video that ships with the app, for seeing what it does (and for checking a fresh deployment end to end). */
+async function fetchSample(signal) {
+  const response = await server.patiently(() => fetch("/static/sample/ode-to-joy.mp4", { signal }), signal);
+  if (!response.ok) throw new api.ApiError(response.status, { error: "The sample couldn't be loaded." });
+  return new File([await response.blob()], "Ode to Joy (sample).mp4", { type: "video/mp4" });
+}
 
 // ============================================================
 // Working
@@ -178,15 +179,16 @@ const onStep = (event) => {
 
 /**
  * From a video to a song: send it, look for the keyboard, let the person
- * check it, transcribe. With check = false the keyboard is only shown when
- * it wasn't recognised.
+ * check it, transcribe. The sample's keyboard is only shown when it wasn't
+ * recognised.
  */
-async function run(url, { check = true } = {}) {
-  const file = state.file;
+async function run(url, { sample = false } = {}) {
+  let file = sample ? null : state.file;
   state.abort = new AbortController();
   const { signal } = state.abort;
 
   const send = async () => {
+    if (sample) file ||= await fetchSample(signal);
     if (!file) return { youtube_url: url };
     const upload_id = await api.uploadFile(file, (f) => {
       setStep("fetch", f, `${bytes(f * file.size)} of ${bytes(file.size)}`);
@@ -196,8 +198,8 @@ async function run(url, { check = true } = {}) {
   };
 
   try {
-    startSteps(file ? "Opening your video" : "Opening the video",
-      file ? "Upload the video" : "Fetch the video from YouTube");
+    startSteps(sample ? "Opening the sample" : file ? "Opening your video" : "Opening the video",
+      file || sample ? "Upload the video" : "Fetch the video from YouTube");
     setStep("fetch", 0, "");
     let video = await api.inspect(await send(), onStep, signal);
     state.upload = video.upload_id;
@@ -205,7 +207,7 @@ async function run(url, { check = true } = {}) {
     let problem = video.found ? null
       : "The keyboard wasn't recognised by itself. Drag the edges to the ends of the keys, and the line to where the notes land.";
     let plan = { alignment: null, trim_start: "", trim_end: "" };
-    for (let ask = check || Boolean(problem); ; ask = true) {
+    for (let ask = !sample || Boolean(problem); ; ask = true) {
       if (ask) {
         setScene("align");
         plan = await align.open(video, problem);
@@ -213,6 +215,7 @@ async function run(url, { check = true } = {}) {
       }
       startSteps("Reading your video");
       setStep("survey", 0);
+      loadEngraver().catch(() => {});              // there is time for it now
       const transcribe = () => api.transcribe({ upload_id: video.upload_id, ...plan }, onStep, signal);
       try {
         let job;
@@ -229,10 +232,11 @@ async function run(url, { check = true } = {}) {
         }
         state.upload = null;
         align.close();
+        if (file) keepVideo(job.job_id, file);          // to watch it along with the score
         clearFile();
         urlInput.value = "";
         openJob(job);
-        refreshLibrary();
+        library.refresh();
         return;
       } catch (err) {
         // These can be put right by aligning differently, or using another part.
@@ -263,107 +267,76 @@ $("cancel").addEventListener("click", () => {
 });
 
 // ============================================================
-// Library
+// Coming and going
 // ============================================================
-async function refreshLibrary() {
-  if (state.auth && !state.user) { $("library").hidden = true; return; }
-  let data;
-  try { data = await api.listJobs(); } catch { return; }
-  const list = $("library-list");
-  list.textContent = "";
-  $("library").hidden = !data.jobs.length;
-  // Without cloud storage the songs live on the server's own disk: this
-  // computer when running locally, a short-lived instance when deployed.
-  $("library-note").textContent = data.persistent ? ""
-    : state.config.auth ? "Kept for a short while only. Download what you want to keep."
-    : "Kept on this computer only";
-  for (const job of data.jobs) {
-    const li = document.createElement("li");
-    const open = document.createElement("button");
-    open.type = "button";
-    open.className = "song-open";
-    const name = document.createElement("span");
-    name.className = "song-name";
-    name.textContent = job.title || "Untitled";
-    const when = document.createElement("span");
-    when.className = "song-when";
-    when.textContent = ago(job.created_at);
-    const meta = document.createElement("span");
-    meta.className = "song-meta";
-    const s = job.summary || {};
-    meta.textContent = job.legacy
-      ? "Made with the earlier version — transcribe it again for sheet music"
-      : [s.key, s.time_signature, s.bpm ? `${Math.round(s.bpm)} BPM` : "", s.notes ? `${s.notes} notes` : "",
-         duration(s.seconds)].filter(Boolean).join(", ");
-    open.append(name, when, meta);
-    open.addEventListener("click", () => openJobById(job.job_id));
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "link-btn song-delete";
-    remove.textContent = "Delete";
-    remove.setAttribute("aria-label", `Delete ${job.title || "this song"}`);
-    remove.addEventListener("click", async () => {
-      if (!confirm(`Delete “${job.title || "this song"}”? This can't be undone.`)) return;
-      try { await api.deleteJob(job.job_id); } catch (err) { showMessage(...explain(err)); }
-      refreshLibrary();
-    });
-    li.append(open, remove);
-    list.appendChild(li);
-  }
-}
-
-on("renamed", refreshLibrary);
-
 $("new-video").addEventListener("click", () => {
   closeJob();
   setScene("idle");
-  refreshLibrary();
+  library.refresh();
 });
 
-// ============================================================
-// Boot
-// ============================================================
-function route() {
-  const hash = location.hash.slice(1);
-  if (UUID.test(hash) && !(studio.job && studio.job.job_id === hash)) openJobById(hash);
+/** Open the song that the address names. */
+async function route() {
+  const id = location.hash.slice(1);
+  if (!UUID.test(id) || (studio.job && studio.job.job_id === id)) return;
+  const title = library.titleOf(id);
+  $("opening-title").textContent = title ? `Opening “${title}”` : "Opening your song";
+  setScene("opening");
+  if (state.auth) {
+    await state.auth.catch(() => {});
+    if (scene() !== "opening") return;
+    if (!state.user) {
+      setScene("idle");
+      showMessage("Sign in to open this song.");
+      return;
+    }
+  }
+  openJobById(id);
 }
 window.addEventListener("hashchange", route);
 
-async function boot() {
-  stage.start();
-  try { state.config = await api.getConfig(); } catch { /* defaults */ }
-  $("fineprint").textContent =
-    `Works with any video that shows notes falling onto a piano keyboard, up to ${state.config.max_minutes} minutes `
-    + `and ${bytes(state.config.max_upload_bytes)}.`;
+$("opening-back").addEventListener("click", () => {
+  closeJob();
+  setScene("idle");
+});
 
-  if (!state.config.auth) {
-    refreshLibrary();
-    route();
-    return;
+/** Somebody has signed in or out, or it has turned out who is signed in (null: nobody). */
+function changeUser(user) {
+  state.user = user;
+  $("account").classList.add("known");
+  $("sign-in").hidden = Boolean(user);
+  $("user").hidden = !user;
+  library.belongsTo(user ? user.uid : null);
+  if (user) {
+    $("user-name").textContent = user.displayName || user.email || "";
+    $("user-photo").hidden = !user.photoURL;
+    if (user.photoURL) $("user-photo").src = user.photoURL;
+    hideMessage();
+    if (scene() === "idle") route();
+  } else if (scene() === "studio") {
+    closeJob();
+    setScene("idle");
   }
-  $("account").hidden = false;
-  try {
-    const { startAuth } = await import("./auth.js");
-    state.auth = await startAuth((user) => {
-      state.user = user;
-      $("sign-in").hidden = !!user;
-      $("user").hidden = !user;
-      if (user) {
-        $("user-name").textContent = user.displayName || user.email || "";
-        if (user.photoURL) $("user-photo").src = user.photoURL; else $("user-photo").hidden = true;
-        refreshLibrary();
-        route();
-      } else {
-        $("library").hidden = true;
-        if (scene() === "studio") setScene("idle");
-      }
-    });
-    api.setTokenProvider(state.auth.getToken);
-    $("sign-in").addEventListener("click", () => state.auth.signIn().catch((err) => showMessage("Sign-in didn't work.", err.message)));
-    $("sign-out").addEventListener("click", () => state.auth.signOut());
-  } catch (err) {
-    showMessage("Sign-in couldn't be loaded.", "Check your connection and reload the page.");
+}
+
+function boot() {
+  stage.start();
+  const returning = library.showRemembered();
+  const shared = takeShared();
+  if (shared) urlInput.value = shared;
+
+  if (settings.auth) {
+    $("account").hidden = false;
+    // Without a connection it can't be loaded: once more when there is one.
+    state.auth = startAuth(changeUser).catch(async () => { await server.ready(); return startAuth(changeUser); });
+    state.auth.catch(() => showMessage("Sign-in couldn't be loaded.", "Check your connection and reload the page."));
+    api.setTokenProvider(async () => (await state.auth).getToken());
+    $("sign-in").addEventListener("click", ensureSignedIn);
+    $("sign-out").addEventListener("click", async () => (await state.auth).signOut());
+    if (returning) server.wake();
+  } else {
+    library.refresh();
   }
+  route();
 }
 boot();

@@ -6,7 +6,7 @@ music, MIDI and a playable piano roll back. This module is the thin HTTP
 layer; all the work happens in ``src.pipeline``.
 
 Run locally:  DEBUG=1 python app.py        (no sign-in required)
-Production:   gunicorn app:app             (Firebase sign-in, see DEPLOYMENT.md)
+Production:   sh start.sh                  (gunicorn, Firebase sign-in; see DEPLOYMENT.md)
 """
 
 from __future__ import annotations
@@ -25,21 +25,24 @@ import uuid
 from functools import lru_cache
 from urllib.parse import quote
 
-import cv2
-import firebase_admin
-from firebase_admin import auth as firebase_auth
 from flask import Flask, Response, abort, jsonify, request, send_from_directory, stream_with_context
 from werkzeug.security import safe_join
 
-from src import storage
-from src.inspection import find_in, frame_jpeg, inspect_video
-from src.keyboard import MAX_TILT, Alignment
-from src.page import VERSION_LENGTH, Page
-from src.pipeline import (MAX_DURATION_SECONDS, Edits, Settings, Transcription, TranscriptionError,
-                          is_outdated, reinterpret, transcribe)
-from src.render import encode_jpeg
-from src.video import VideoError, parse_timecode, probe
-from src.video_downloader import DownloadFailedError, NotPianoError, download_youtube_video
+from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, storage
+from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
+from src.later import Later, WarmUp
+from src.page import VERSION_LENGTH, Page, page_settings
+
+# The slow parts. Naming them here loads nothing: each is imported when it is
+# first used, or by the warm-up below. See ``src.later``.
+signin = Later("src.signin")
+pipeline = Later("src.pipeline")
+inspection = Later("src.inspection")
+keyboard = Later("src.keyboard")
+render = Later("src.render")
+video = Later("src.video")
+cv2 = Later("cv2")
+downloader = Later("src.video_downloader")
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("light_to_sheet")
@@ -48,10 +51,6 @@ app = Flask(__name__, static_folder=None)        # "Pages" below serves the file
 
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
-MAX_UPLOAD_BYTES = 500 * 1024 * 1024
-# Uploads arrive in pieces: Cloud Run rejects request bodies over 32 MB, and
-# pieces give the browser honest progress and a way to resume.
-CHUNK_BYTES = 8 * 1024 * 1024
 app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
 
 WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
@@ -73,12 +72,7 @@ _uploads_lock = threading.Lock()
 # all, so the app can be run and tested without any Google credentials.
 
 AUTH_ENABLED = not DEBUG
-if AUTH_ENABLED:
-    try:
-        firebase_admin.initialize_app()
-    except Exception:
-        log.exception("Firebase could not be initialised; every request will be rejected")
-else:
+if not AUTH_ENABLED:
     log.warning("DEBUG is on: sign-in is disabled and everyone shares one local library")
 
 
@@ -98,8 +92,9 @@ def current_user() -> dict:
     if not header.startswith("Bearer "):
         raise AuthError("Please sign in first.")
     try:
-        return firebase_auth.verify_id_token(header.split("Bearer ", 1)[1])
+        return signin.check(header.split("Bearer ", 1)[1])
     except Exception as e:
+        log.warning("A sign-in was refused: %s", type(e).__name__)      # or could not be checked
         raise AuthError("Your sign-in has expired. Please sign in again.") from e
 
 
@@ -127,11 +122,53 @@ def valid_id(value: str) -> str:
         raise ValueError("Invalid ID")
 
 
+# A few locks for all songs: two songs that share one wait for each other now
+# and then, and nothing has to be tidied up.
+_turns = [threading.Lock() for _ in range(64)]
+PATIENCE_SECONDS = 20
+
+
+def in_turn(handler):
+    """Decorator: whoever wants something of a song waits until the one before is done with it.
+
+    A song is read, worked on for a moment and written back as a whole. If two
+    changes overlapped, such as a correction and a setting made within the
+    same second, each would write back the song without the other. That is
+    a matter of a second or two. Whatever takes much longer is stuck, and must
+    not lock everybody else out: then they go ahead.
+    """
+    def wrapper(user, job_id: str):
+        job_id = valid_id(job_id)
+        turn = _turns[hash((user["uid"], job_id)) % len(_turns)]
+        mine = turn.acquire(timeout=PATIENCE_SECONDS)
+        try:
+            return handler(user, job_id)
+        finally:
+            if mine:
+                turn.release()
+    wrapper.__name__ = handler.__name__
+    return wrapper
+
+
 @app.after_request
 def _security_headers(response):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+@app.after_request
+def _compress(response):
+    """Songs travel compressed: a score is about thirty times smaller that way. Cloud Run doesn't do it by itself."""
+    if (response.mimetype in ("application/json", "application/vnd.recordare.musicxml+xml")
+            and not response.is_streamed and "Content-Encoding" not in response.headers
+            and len(response.get_data()) > 2000 and request.accept_encodings.quality("gzip") > 0):
+        response.set_data(gzip.compress(response.get_data(), 6))
+        response.content_encoding = "gzip"
+        response.vary.add("Accept-Encoding")
     return response
 
 
@@ -140,23 +177,18 @@ def _too_large(_):
     return jsonify({"error_type": "validation", "error": "That request is too large."}), 413
 
 
+@app.errorhandler(500)
+def _broken(_):
+    # JSON like every answer of ours: a web page with this number is Google's, sent
+    # while the server isn't there, and the browser then asks again (server.js).
+    return jsonify({"error_type": "unknown", "error": "Something went wrong on the server. Please try again."}), 500
+
+
 # ---------------------------------------------------------------------------
 # Pages
 # ---------------------------------------------------------------------------
 
-# Whether browsers keep the page (static/sw.js). SERVICE_WORKER=off is the emergency
-# exit. While developing, a kept page would only confuse: there it takes /?sw=1.
-_WORKER = "off" if os.environ.get("SERVICE_WORKER", "").lower() == "off" else "ask" if DEBUG else "on"
-
-# What the page knows from its first moment, without having to ask: a server that
-# is still waking up would keep it waiting.
-page = Page({
-    "auth": AUTH_ENABLED,
-    "max_upload_bytes": MAX_UPLOAD_BYTES,
-    "chunk_bytes": CHUNK_BYTES,
-    "max_minutes": MAX_DURATION_SECONDS // 60,
-    "worker": _WORKER,
-}, watch=DEBUG)
+page = Page(page_settings(auth=AUTH_ENABLED), watch=DEBUG)
 
 _VERSIONED = re.compile(rf"([0-9a-f]{{{VERSION_LENGTH}}})/(.+)")
 _TEXT = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
@@ -194,6 +226,11 @@ def manifest():
     return static_file("manifest.webmanifest")
 
 
+@app.route("/robots.txt")
+def robots():
+    return static_file("robots.txt")
+
+
 @app.route("/static/<path:name>")
 def static_file(name: str):
     """A file of the page, under its plain address or the lasting one with a version in it."""
@@ -221,14 +258,51 @@ def static_file(name: str):
 
 @app.route("/api/config")
 def api_config():
-    """What the frontend needs to know before it does anything."""
-    return jsonify({
-        "auth": AUTH_ENABLED,
-        "max_upload_bytes": MAX_UPLOAD_BYTES,
-        "chunk_bytes": CHUNK_BYTES,
-        "max_minutes": MAX_DURATION_SECONDS // 60,
-        "library_persistent": storage.get_store().persistent,
-    })
+    """What the page was told from the start. It asks this to hear whether the server is awake."""
+    return jsonify(page_settings(auth=AUTH_ENABLED))
+
+
+# ---------------------------------------------------------------------------
+# Waking up
+# ---------------------------------------------------------------------------
+
+# In the order in which people need it: first their songs, then the engine.
+# (A lambda where naming the function alone would already load its module.)
+warm_up = WarmUp(
+    loading=[
+        *([("sign-in", signin.load)] if AUTH_ENABLED else []),
+        ("library", storage.load),
+        ("engine", lambda: (pipeline.load(), inspection.load())),       # and with them OpenCV and NumPy
+        ("downloads", lambda: downloader.prepare()),
+    ],
+    meanwhile=[
+        *([("keys for sign-in", lambda: signin.fetch_keys())] if AUTH_ENABLED else []),
+        ("connection to the library", storage.connect),
+        ("FFmpeg", lambda: video.check_ffmpeg()),
+    ])
+
+
+@app.after_request
+def _then_warm_up(response):
+    """Get the slow parts ready once somebody has the page. (Not for robots, which ask for all kinds of things.)"""
+    if request.endpoint in ("index", "api_config"):
+        response.call_on_close(warm_up.start)           # that is, after the last byte is out
+    return response
+
+
+@app.route("/api/ready")
+def api_ready():
+    """Answers when the slow parts are loaded, and names those that can't be.
+
+    The page asks this right away and doesn't wait for it. What counts is that
+    a request is open: Cloud Run hardly gives the app any processor time
+    otherwise, and the warm-up would stand still until somebody needs it.
+    """
+    warm_up.start()
+    missing = warm_up.wait(60)
+    if missing:
+        return jsonify({"ready": False, "missing": missing}), 503
+    return jsonify({"ready": True})
 
 
 # ---------------------------------------------------------------------------
@@ -500,7 +574,7 @@ def api_inspect(user):
         folder = _upload_dir(upload_id)
         if fetched:
             on_progress("download", 0.0, "Fetching the video from YouTube")
-            path, title, video_id = download_youtube_video(youtube_url, folder)
+            path, title, video_id = downloader.download_youtube_video(youtube_url, folder)
             os.replace(path, os.path.join(folder, "video"))
             path = os.path.join(folder, "video")
             _write_upload_meta(upload_id, {
@@ -511,7 +585,7 @@ def api_inspect(user):
         on_progress("survey", 0.0, "Looking for the keyboard")
         _claim_decoder()
         try:
-            about, plate = inspect_video(path)
+            about, plate = inspection.inspect_video(path)
         finally:
             _decoding.release()
         if plate is not None:
@@ -537,7 +611,7 @@ def api_upload_frame(user, upload_id: str):
     data = None
     if request.args.get("plate"):
         plate = cv2.imread(os.path.join(_upload_dir(upload_id), "plate.png"))
-        data = encode_jpeg(plate, 88) if plate is not None else None
+        data = render.encode_jpeg(plate, 88) if plate is not None else None
     else:
         try:
             at = float(request.args.get("t", "0"))
@@ -547,7 +621,7 @@ def api_upload_frame(user, upload_id: str):
             raise ValueError("Invalid time")
         with _peeking:
             try:
-                data = frame_jpeg(probe(path), at)
+                data = inspection.frame_jpeg(video.probe(path), at)
             except VideoError as e:
                 raise ValueError(str(e))
     if data is None:
@@ -563,13 +637,13 @@ def api_upload_detect(user, upload_id: str):
     _uploaded_video(upload_id, user["uid"])
     tilt = (request.get_json(silent=True) or {}).get("tilt")
     if tilt is not None and (isinstance(tilt, bool) or not isinstance(tilt, (int, float))
-                             or not abs(tilt) <= MAX_TILT):
+                             or not abs(tilt) <= keyboard.MAX_TILT):
         raise ValueError("Invalid tilt")
     plate = cv2.imread(os.path.join(_upload_dir(upload_id), "plate.png"))
     if plate is None:
         return jsonify({"found": None})
     with _peeking:
-        return jsonify({"found": find_in(plate, tilt)})
+        return jsonify({"found": inspection.find_in(plate, tilt)})
 
 
 # ---------------------------------------------------------------------------
@@ -640,12 +714,12 @@ def api_process(user):
     if not (youtube_url or upload_id or (direct_file and direct_file.filename)):
         raise ValueError("Paste a YouTube link or choose a video file.")
 
-    trim_start = parse_timecode(form.get("trim_start"))
-    trim_end = parse_timecode(form.get("trim_end"))
+    trim_start = video.parse_timecode(form.get("trim_start"))
+    trim_end = video.parse_timecode(form.get("trim_end"))
     if trim_start is not None and trim_end is not None and trim_end <= trim_start:
         raise ValueError("The trim end must be after the trim start.")
 
-    alignment = Alignment.from_dict(form.get("alignment"))
+    alignment = keyboard.Alignment.from_dict(form.get("alignment"))
 
     refused = _too_soon(uid, "process")
     if refused:
@@ -686,14 +760,14 @@ def api_process(user):
         nonlocal video_path, title
         if video_path is None:
             on_progress("download", 0.0, "Fetching the video from YouTube")
-            video_path, yt_title, video_id = download_youtube_video(youtube_url, work)
+            video_path, yt_title, video_id = downloader.download_youtube_video(youtube_url, work)
             title = yt_title or title
             source["video_id"] = video_id
             on_progress("download", 1.0, "Video downloaded")
 
         _claim_decoder()
         try:
-            result = transcribe(
+            result = pipeline.transcribe(
                 video_path,
                 title=(title or "").strip()[:MAX_TITLE_LEN] or f"Untitled · {job_id[:8]}",
                 trim_start=trim_start, trim_end=trim_end, alignment=alignment,
@@ -749,7 +823,7 @@ def api_jobs(user):
     })
 
 
-def _save_notation(store, uid: str, job_id: str, result: Transcription) -> dict:
+def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription) -> dict:
     """Store a re-notated transcription; returns its document."""
     store.write(uid, job_id, {
         "transcription.json": json.dumps(result.document, ensure_ascii=False,
@@ -774,7 +848,7 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
         # are all it needs, so bring the score, MIDI and document up to date
         # together rather than showing a new document against an old score.
         try:
-            document = _save_notation(store, uid, job_id, reinterpret(document))
+            document = _save_notation(store, uid, job_id, pipeline.reinterpret(document))
         except Exception:
             log.exception("Job %s could not be brought up to date", job_id)
     return document
@@ -782,6 +856,7 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
 
 @app.route("/api/jobs/<job_id>", methods=["GET"])
 @api
+@in_turn
 def api_job(user, job_id: str):
     job_id = valid_id(job_id)
     store = storage.get_store()
@@ -793,6 +868,7 @@ def api_job(user, job_id: str):
 
 @app.route("/api/jobs/<job_id>", methods=["PATCH"])
 @api
+@in_turn
 def api_job_update(user, job_id: str):
     """Rename a job, re-notate it with different settings, or correct its notes.
 
@@ -806,7 +882,9 @@ def api_job_update(user, job_id: str):
     if not job:
         return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
 
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
     title = body.get("title")
     if title is not None:
         title = str(title).strip()
@@ -822,10 +900,10 @@ def api_job_update(user, job_id: str):
                          "Run the video again to get sheet music.")
     if document is not None and (renotate or title is not None):
         # A new title alone also goes through here: it is printed on the score.
-        settings = Settings.from_dict(body["settings"]) if "settings" in body else None
-        edits = Edits.from_dict(body["edits"], document) if "edits" in body else None
+        settings = pipeline.Settings.from_dict(body["settings"]) if "settings" in body else None
+        edits = pipeline.Edits.from_dict(body["edits"], document) if "edits" in body else None
         try:
-            result = reinterpret(document, settings, title or job.get("title"), edits)
+            result = pipeline.reinterpret(document, settings, title or job.get("title"), edits)
         except TranscriptionError as e:
             raise ValueError(str(e))
         document = _save_notation(store, uid, job_id, result)
@@ -838,6 +916,7 @@ def api_job_update(user, job_id: str):
 
 @app.route("/api/jobs/<job_id>", methods=["DELETE"])
 @api
+@in_turn
 def api_job_delete(user, job_id: str):
     job_id = valid_id(job_id)
     if not storage.get_store().delete(user["uid"], job_id):
