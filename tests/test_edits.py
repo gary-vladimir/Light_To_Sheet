@@ -843,8 +843,8 @@ def test_a_slow_connection_holds_up_nobody(client):                         # no
 
     text = b'{"title": "Through at last"}'
     with ThreadPoolExecutor() as pool:
-        change = pool.submit(client.patch, job, input_stream=Slow(text), content_length=len(text),
-                             content_type="application/json")
+        change = pool.submit(client.application.test_client().patch, job, input_stream=Slow(text),
+                             content_length=len(text), content_type="application/json")
         assert asked.wait(30)
         try:
             assert pool.submit(client.get, job).result(timeout=10).get_json()["title"] == "Demo"
