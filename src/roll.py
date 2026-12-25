@@ -184,8 +184,7 @@ def build_roll(
         return fade[frame - dark] if dark <= frame < dark + len(fade) else 1.0
 
     # Crop inside FFmpeg so only the bands travel through the pipe.
-    frames = _read_bands(info.path, fps, info.width, crops, an_width, band_rows, start, duration,
-                         survey.seek_run_up, info.straighten)
+    frames = _read_bands(info, fps, crops, an_width, band_rows, start, duration, survey.seek_run_up)
 
     expected = max(int(span * fps), 1)
     filled = 0
@@ -322,8 +321,7 @@ def _fade_in(info: VideoInfo, survey: Survey, start: float, fps: float) -> tuple
     reference -= reference.mean()
     power = max(float((reference * reference).sum()), 1.0)
 
-    bands = _read_bands(info.path, fps, info.width, [(top, height)], width, rows,
-                        start, MAX_INTRO_SECONDS, survey.seek_run_up, info.straighten)
+    bands = _read_bands(info, fps, [(top, height)], width, rows, start, MAX_INTRO_SECONDS, survey.seek_run_up)
     seen: list[float] = []
     level: list[float] = []
     streak = 0
@@ -354,7 +352,7 @@ def _fade_in(info: VideoInfo, survey: Survey, start: float, fps: float) -> tuple
     return first, [min(s, 1.0) for s in seen[first:lit]]
 
 
-def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0.0, straighten=""):
+def _read_bands(info: VideoInfo, fps, crops, out_w, out_h, start, duration, run_up=0.0):
     """Stream the scan bands of every frame, cropped and scaled by FFmpeg.
 
     Yields ``(len(crops) * out_h, out_w, 3)`` arrays: the bands stacked in the
@@ -363,9 +361,9 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
     parts = []
     labels = []
     split = "".join(f"[s{i}]" for i in range(len(crops)))
-    graph = f"[0:v]fps={fps:.6f},{straighten}split={len(crops)}{split};"
+    graph = f"[0:v]fps={fps:.6f},{info.straighten}split={len(crops)}{split};"
     for i, (top, height) in enumerate(crops):
-        parts.append(f"[s{i}]crop={src_w}:{height}:0:{max(top, 0)},scale={out_w}:{out_h}:flags=area[b{i}]")
+        parts.append(f"[s{i}]crop={info.width}:{height}:0:{max(top, 0)},scale={out_w}:{out_h}:flags=area[b{i}]")
         labels.append(f"[b{i}]")
     graph += ";".join(parts)
     if len(crops) > 1:
@@ -373,7 +371,7 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
         out_label = "[out]"
     else:
         out_label = "[b0]"
-    cmd = _base_cmd(path, start, duration, run_up) + [
+    cmd = _base_cmd(info.path, start, duration, run_up, info.threads) + [
         "-an", "-sn", "-filter_complex", graph, "-map", out_label,
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]

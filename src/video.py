@@ -30,6 +30,8 @@ from .errors import VideoError
 # 1280x720, because the first look has 256 frames in memory at once.
 MAX_ANALYSIS_WIDTH = 1280
 
+FULL_HD = 1920 * 1088      # pixels; what is larger has fewer decoders at work, for the sake of the memory
+
 
 @dataclass(frozen=True)
 class VideoInfo:
@@ -46,6 +48,11 @@ class VideoInfo:
         if abs(self.tilt) < 0.01:
             return ""
         return f"rotate=a={math.radians(self.tilt):.6f}:ow=iw:oh=ih:c=black:bilinear=1,"
+
+    @property
+    def threads(self) -> int:
+        """How many threads read it from end to end. More of them would gain little for the memory they take."""
+        return 4 if self.width * self.height <= FULL_HD else 2
 
     def analysis_size(self) -> tuple[int, int]:
         """Frame size used for analysis."""
@@ -189,15 +196,19 @@ def probe(path: str) -> VideoInfo:
     return VideoInfo(path=path, width=width, height=height, fps=fps, duration=duration)
 
 
-def _base_cmd(path: str, start: float | None, duration: float | None, run_up: float = 0.0) -> list[str]:
+def _base_cmd(path: str, start: float | None, duration: float | None, run_up: float, threads: int) -> list[str]:
     """Common FFmpeg prefix: seek to ``start`` and read ``duration`` seconds.
 
     Some files (intra-refresh encodes, sloppy remuxes) return frozen or broken
     frames right after a seek. ``run_up`` starts decoding that many seconds
     early and throws the extra frames away, so the decoder has recovered by
     the time the wanted frames arrive.
+
+    Every one of the decoder's ``threads`` keeps some pictures of its own, which
+    are 25 MB each in a phone's 4K recording. FFmpeg would take one for each of
+    the machine's processors, even where only two of them are for us.
     """
-    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"]
+    cmd = ["ffmpeg", "-threads", str(threads), "-nostdin", "-loglevel", "error"]
     start = max(start or 0.0, 0.0)
     seek = max(start - max(run_up, 0.0), 0.0)
     if seek > 0:
@@ -223,16 +234,14 @@ def grab_burst(
     """Return up to ``count`` consecutive frames starting at ``start`` seconds.
 
     Shape ``(n, H, W, 3)``; ``n`` may be smaller than ``count`` (or zero) near
-    the end of the file. Every one of the ``threads`` keeps some pictures of its
-    own, which are 25 MB each in a phone's 4K recording.
+    the end of the file.
     """
     width, height = size
-    cmd = _base_cmd(path, start, None, run_up) + [
+    cmd = _base_cmd(path, start, None, run_up, threads) + [
         "-an", "-sn", "-frames:v", str(count),
         "-vf", f"fps={fps:.6f},{straighten}scale={width}:{height}:flags=area",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
-    cmd[1:1] = ["-threads", str(threads)]
     # Straight into the array: pictures are big, and collecting them first would take twice the memory.
     frames = np.empty((count, height, width, 3), dtype=np.uint8)
     try:

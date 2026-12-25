@@ -31,14 +31,12 @@ import numpy as np
 from .keyboard import (
     Alignment, KeyboardLayout, KeyboardNotFound, detect_keyboard, layout_from_alignment,
 )
-from .video import VideoInfo, grab_burst
+from .video import FULL_HD, VideoInfo, grab_burst
 
 BURST_SECONDS = 0.5
 BURST_COUNT = 16
 SEEK_RUN_UP = 6.0          # seconds of decode run-up for files that seek badly
 _NOISE_FLOOR = 36.0        # summed |BGR| difference below this is treated as background
-
-PIXELS_AT_ONCE = 2 * 1920 * 1088    # two decoders for full HD, one for anything larger
 
 _WORKERS = min(4, os.cpu_count() or 4)
 
@@ -167,7 +165,7 @@ def decoders(info: VideoInfo) -> tuple[int, int]:
     phone in 4K take 350 MB. So such a video has only one, which is as quick as
     two when it has two threads.
     """
-    at_once = max(1, min(_WORKERS, PIXELS_AT_ONCE // (info.width * info.height)))
+    at_once = max(1, min(_WORKERS, 2 * FULL_HD // (info.width * info.height)))
     return at_once, 1 if at_once > 1 else 2
 
 
