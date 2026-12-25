@@ -32,22 +32,22 @@ COSTS = {
     # The thumb reaches outwards easily, up to three keys further than it lies ...
     "out": .036, "far_out": .3,
     # ... and under the hand, by this many white keys:
-    "under": (.129, .145, .173, .343, .348, 2.0, 4.0),
+    "under": (.129, .174, .179, .343, .348, 2.0, 4.0),
     # The other fingers, towards the thumb and away from it, by the square of the distance.
-    "in2": .219, "in3": .36, "in4": .527, "in5": .586,
-    "off2": .676, "off3": .246, "off4": .298, "off5": .136,
-    "weak4": .046,                                  # whenever the fourth finger plays
+    "in2": .175, "in3": .36, "in4": .607, "in5": .703,
+    "off2": .973, "off3": .246, "off4": .238, "off5": .15,
+    "weak4": .045,                                  # whenever the fourth finger plays
     # Alone on a black key the short fingers pull the hand forward, and next to a white key back again.
-    "thumb_black": .29, "fifth_black": .071, "thumb_forward": .5, "fifth_forward": .211,
+    "thumb_black": .418, "fifth_black": .071, "thumb_forward": .5, "fifth_forward": .211,
     # Moving the hand, per white key, while a finger keeps in touch: it holds on by the share
     # of its spring, but no more than a turn of the hand when the thumb passes ...
-    "move": .04, "pivot": .958, "turn": .5,
+    "move": .06, "pivot": .958, "turn": .5,
     # ... or letting go of the keys, and per white key then.
-    "let_go": .8, "leap": .138,
+    "let_go": .96, "leap": .199,
     "loose": .5,                                  # the share of that which each further note of a chord leaves
     # The thumb passing a finger: easier under a long one up on a black key, harder the further it goes,
     # and past a black key.
-    "cross": .201, "cross_black": .479, "cross_wide": .06, "cross_whole": .056, "cross5": 2.0,
+    "cross": .192, "cross_black": .383, "cross_wide": .086, "cross_whole": .056, "cross5": 2.0,
     "change": .9,                                  # another finger on the key just played
     "hop": .4,                                     # the same finger on another key
     "no_thumb": .15,                               # a chord of three notes or more without the thumb
@@ -254,7 +254,7 @@ class Player:
         # What depends on the fingers alone. One finger can't be on two keys in a row and stay in touch.
         pairs = (len(a.ways), len(b.ways))
         hops = (a.strikes[:, None] & b.strikes & (a.at[:, None] != b.at + shift)).any(2)
-        let_go, always, same = loose * (c["let_go"] + c["hop"] * hops), np.zeros(pairs), np.ones(pairs, bool)
+        let_go, always, same = loose * c["let_go"] + (loose == 1) * c["hop"] * hops, np.zeros(pairs), np.ones(pairs, bool)
         before = {key[0]: i for i, key in enumerate(a.keys)}
         for j, (place, _, how) in enumerate(b.keys):
             if place + shift not in before:
