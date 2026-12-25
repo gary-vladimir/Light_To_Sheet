@@ -308,24 +308,32 @@ def _separate(
 
 
 def _voice(quantised: list[_Quantised], beat_ticks: int, measure_ticks: int,
-           triplets: set[int] = frozenset()) -> list[_Chord]:
-    """One hand as a line of ``(start, end, pitches, ids, held)`` chords, in tick order."""
+           triplets: set[int] = frozenset(), beside: list[_Chord] = ()) -> list[_Chord]:
+    """One hand as a line of ``(start, end, pitches, ids, held)`` chords, in tick order.
+
+    ``beside`` are the chords the same hand holds meanwhile. To strike one it
+    lets go of this line, unless a key clearly stays down.
+    """
     chords: dict[int, list[_Quantised]] = {}
     for q in quantised:
         chords.setdefault(q.on, []).append(q)
     starts = sorted(chords)
+    strikes = [chord[0] for chord in beside]
     line: list[_Chord] = []
     for i, start in enumerate(starts):
         members = chords[start]
         end = max(q.off for q in members)
-        if i + 1 < len(starts):
-            nxt = starts[i + 1]
+        nxt = starts[i + 1] if i + 1 < len(starts) else None
+        strike = next((s for s in strikes if s > start), None)
+        if strike is not None and end < strike + EIGHTH and (nxt is None or strike < nxt):
+            nxt = strike
+        if nxt is not None:
             if end > nxt:
                 end = nxt                       # the hand moves on
             elif nxt - end < beat_ticks:
                 end = nxt                       # close small gaps: read as legato
         # The pedal holds what the fingers have let go.
-        limit = starts[i + 1] if i + 1 < len(starts) else (start // measure_ticks + 1) * measure_ticks
+        limit = nxt if nxt is not None else (start // measure_ticks + 1) * measure_ticks
         limit = min(limit, (end // measure_ticks + 1) * measure_ticks)
         sound = max(q.sound for q in members)
         if end < limit:
@@ -838,7 +846,7 @@ def build_score(notes: list[Note], meter: Meter, key: Key, title: str = "Untitle
     pauses = {(h - meter.downbeat) * beat_ticks for h in meter.long_holds()}
     for staff, hand in ((TREBLE, "R"), (BASS, "L")):
         moving, kept = _separate([q for q in quantised if q.hand == hand], beat_ticks, measure_ticks)
-        line = _voice(moving, beat_ticks, measure_ticks, triplet_beats[hand])
+        line = _voice(moving, beat_ticks, measure_ticks, triplet_beats[hand], kept)
         layout = (n_measures, measure_ticks, beat_ticks, meter.compound, triplet_beats[hand])
         staves[staff] = _engrave_staff(line, *layout, beside=kept)
         held[staff] = [[seg for seg in bar if not seg.is_rest] for bar in _engrave_staff(kept, *layout)] \
