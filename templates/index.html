@@ -604,7 +604,14 @@
     try {
       const last = Number(sessionStorage.getItem("started over") || 0);
       sessionStorage.setItem("started over", String(Date.now()));
-      if (Date.now() - last > 60000) { location.reload(); return; }
+      if (Date.now() - last > 60000) {
+        // Safari remembers a file that has failed, and doesn't ask for it again after a reload
+        // either, unless something else has done so in between.
+        const files = [...document.querySelectorAll('link[rel="modulepreload"]')].map((link) => fetch(link.href));
+        const late = new Promise((r) => setTimeout(r, 5000));
+        Promise.race([Promise.allSettled(files), late]).then(() => location.reload());
+        return;
+      }
     } catch { /* nothing can be kept here, so it can't be told how often this happened */ }
     // It is said on the start screen, also when a link to a song was opened.
     document.getElementById("app").dataset.scene = "idle";
