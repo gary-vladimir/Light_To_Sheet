@@ -24,6 +24,7 @@ import { loadEngraver } from "./engraver.js";
 export const state = {
   job: null,         // the open job, as the server sent it
   dirty: true,       // something moved: draw the next frame even when not playing
+  covered: false,    // the music stand is in front: the studio needn't draw itself
 };
 
 export const player = new Player();
@@ -32,7 +33,7 @@ export const overview = new Overview($("overview"), player);
 export const sheet = new SheetView({
   host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
   playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"), back: $("to-playhead"),
-}, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); } });
+}, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); }, standstill: (seconds) => player.bridge(seconds) });
 
 const listeners = new Map();
 export function on(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }
@@ -299,9 +300,11 @@ for (const type of ["state", "seek", "ended", "hands", "loop"]) {
 function frame() {
   if (scene() === "studio" && (player.playing || state.dirty)) {
     state.dirty = false;
-    roll.draw();
-    overview.draw();
-    sheet.setTime(player.time, player.playing);
+    if (!state.covered) {
+      roll.draw();
+      overview.draw();
+      sheet.setTime(player.time, player.playing);
+    }
     emit("frame", player.time);
   }
   requestAnimationFrame(frame);

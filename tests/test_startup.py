@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import ast
 import base64
+import importlib.util
 import json
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -255,8 +255,6 @@ def test_the_first_sign_ins_after_waking_up_work(fresh, tmp_path):
 # The container
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skipif(shutil.which("gunicorn") is None, reason="gunicorn is not installed")
-@needs_ffmpeg
 def test_system_libraries_are_read_ahead_too(tmp_path, monkeypatch):
     """Only Linux, and so the container, has such a list. This is what it looks like."""
     from src import headstart
@@ -273,6 +271,8 @@ def test_system_libraries_are_read_ahead_too(tmp_path, monkeypatch):
         "app.py", "/usr/local/bin/python3.11", "[heap]", "/usr/lib/x86_64-linux-gnu/libc.so.6"]
 
 
+@pytest.mark.skipif(importlib.util.find_spec("gunicorn") is None, reason="gunicorn is not installed")
+@needs_ffmpeg
 def test_the_container_starts_and_stops(tmp_path):
     """What the Dockerfile does: load every single part, note the files, and start with them read ahead."""
     env = _environment(tmp_path, **SIGN_IN)
@@ -287,11 +287,16 @@ def test_the_container_starts_and_stops(tmp_path):
     (tmp_path / "files.txt").write_text(made.stdout)
     with open(os.path.join(ROOT, "start.sh"), encoding="utf-8") as f:
         (tmp_path / "start.sh").write_text(f.read().replace("0.0.0.0", "127.0.0.1"))     # not for the whole network
+    gunicorn = tmp_path / "bin" / "gunicorn"                    # the one of this Python, wherever it is
+    gunicorn.parent.mkdir()
+    gunicorn.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m gunicorn "$@"\n')
+    gunicorn.chmod(0o755)
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    env = _environment(tmp_path, PORT=str(port), PYTHONPATH=ROOT, OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES", **NO_SIGN_IN)
+    env = _environment(tmp_path, PATH=f"{gunicorn.parent}{os.pathsep}{os.environ['PATH']}", PORT=str(port),
+                       PYTHONPATH=ROOT, OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES", **NO_SIGN_IN)
     with open(tmp_path / "log", "w") as log:
         server = subprocess.Popen(["sh", "start.sh"], cwd=tmp_path, env=env, stdout=log, stderr=log)
     try:
