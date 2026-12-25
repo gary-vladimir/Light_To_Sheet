@@ -468,6 +468,16 @@ function pressedEarly() {
   return early.pressed;
 }
 
+/** Google's part of the page. Without a connection it can't be loaded: then again when there is one, and a little later. */
+async function loadAuth() {
+  for (const wait of [0, 1500]) {
+    try { return await startAuth(changeUser); } catch { /* perhaps in a moment */ }
+    await server.ready();
+    await new Promise((r) => setTimeout(r, wait));
+  }
+  return startAuth(changeUser);
+}
+
 function boot() {
   const press = pressedEarly();
   chooseFile(fileInput.files[0]);
@@ -479,8 +489,7 @@ function boot() {
   const work = rememberedWork();
   if (settings.auth) {
     $("account").hidden = false;
-    // Without a connection it can't be loaded: once more when there is one.
-    state.auth = startAuth(changeUser).catch(async () => { await server.ready(); return startAuth(changeUser); });
+    state.auth = loadAuth();
     state.auth.catch(() => showMessage("Sign-in couldn't be loaded.", "Check your connection and reload the page."));
     api.setTokenProvider(async () => (await state.auth).getToken());
     $("sign-in").addEventListener("click", () => ensureSignedIn($("sign-in")));

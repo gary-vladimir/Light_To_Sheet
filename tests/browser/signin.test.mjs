@@ -37,11 +37,11 @@ const AUTH = `
   export const signOut = async () => google.change(null);`;
 
 /** Answer for Google's servers, or don't. */
-let unreachable = false;
+let unreachable = false, refused = 0;
 async function firebase() {
   page._hooks.push((method, params) => {
     if (method !== "Fetch.requestPaused") return;
-    if (unreachable) { page.cdp("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionFailed" }); return; }
+    if (unreachable) { refused++; page.cdp("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionFailed" }); return; }
     const body = params.request.url.endsWith("firebase-app.js") ? APP : AUTH;
     page.cdp("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 200, body: Buffer.from(body).toString("base64"),
       responseHeaders: [{ name: "Content-Type", value: "text/javascript" }, { name: "Access-Control-Allow-Origin", value: "*" }] });
@@ -92,6 +92,7 @@ test("a press before that shows at once that it counts, and is carried out after
   await page.click("#cancel");
   await page.waitFor(() => document.querySelector("#library-list li"));
   assert.equal(await page.eval(() => document.querySelector("#user-name").textContent), "ada");
+  await gate.took.soon("DELETE /api/uploads/");          // or else it gets into the next test
 });
 
 test("pressed twice before it is known who is signed in, it is still one video", async () => {
@@ -299,8 +300,11 @@ test("the page is there without Google, and signing in comes later", async () =>
   await page.goto(gate.url);
   await page.waitFor(() => window.video2notes);
   assert.equal(await messages(), "");
-  unreachable = false;                                  // it was only a bad moment
+  const before = refused;
   gate.awake();
+  for (let i = 0; i < 100 && refused === before; i++) await page.sleep(20);
+  assert.ok(refused > before, "it is tried again as soon as the server answers");
+  unreachable = false;                                  // it was only a bad moment
   await known();
   assert.equal(await visible("#sign-in"), true);
   assert.equal(await messages(), "");
