@@ -1,0 +1,299 @@
+// The studio: one open song, and everything that shows it.
+//
+// What can be done in the studio lives in modules of its own (transport,
+// notation, corrections, layout, …). They take the shared pieces from here —
+// the open job, the player, the piano roll, the score — and sign up for what
+// they want to hear about:
+//
+//   on("open", (job) => …)     a song was opened (made by an early version, it has no transcription)
+//   on("song", (doc) => …)     its notes are loaded: just opened, or changed
+//   on("engraved", () => …)    its score has been drawn (again)
+//   on("frame", (time) => …)   the picture is redrawn: it plays, or something moved
+//   on("renamed", () => …)     it has a new title
+//   on("leave", () => …)       the studio is not showing any more
+
+import * as api from "./api.js";
+import { $, duration } from "./util.js";
+import { explain, onScene, scene, setScene, showMessage } from "./scenes.js";
+import { Player } from "./player.js";
+import { Overview, RollView } from "./roll.js";
+import { SheetView } from "./sheet.js";
+
+export const state = {
+  job: null,         // the open job, as the server sent it
+  dirty: true,       // something moved: draw the next frame even when not playing
+  history: [],       // corrections as they were before each change, for Undo
+};
+
+export const player = new Player();
+export const roll = new RollView($("roll"), player);
+export const overview = new Overview($("overview"), player);
+export const sheet = new SheetView({
+  host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
+  playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"),
+}, { seek: (time) => player.seek(time) });
+
+const listeners = new Map();
+export function on(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }
+function emit(type, detail) { for (const fn of listeners.get(type) || []) fn(detail); }
+
+/** The transcription of the open song, or null. */
+export const currentDoc = () => (state.job && state.job.transcription) || null;
+
+onScene((name) => {
+  if (name === "studio") {
+    roll.resize();
+    overview.resize();
+  } else {
+    player.pause();
+    emit("leave");
+  }
+});
+
+// ============================================================
+// Opening a song
+// ============================================================
+export async function openJobById(id) {
+  try {
+    openJob(await api.getJob(id));
+  } catch (err) {
+    history.replaceState(null, "", location.pathname);
+    setScene("idle");
+    showMessage(...explain(err));
+  }
+}
+
+export function openJob(job) {
+  state.job = job;
+  state.history = [];
+  const doc = job.transcription;
+  history.replaceState(null, "", `#${job.job_id}`);
+  titleEl.textContent = job.title || "Untitled";
+  document.title = `${job.title || "Untitled"} — video2notes`;
+  emit("open", job);
+
+  const exportsEl = $("downloads");
+  exportsEl.textContent = "";
+  const base = safeName(job.title);
+  $("benches").hidden = !doc;
+  document.querySelector(".transport").hidden = !doc;
+  document.querySelector(".view-switch").hidden = !doc;
+
+  if (!doc) {
+    // Made before the engine wrote scores: offer what exists, explain the rest.
+    $("song-facts").textContent = "";
+    showWarnings(["This song was made with the earlier version, which didn't write sheet music. "
+      + "Transcribe the video again to get a score, MIDI and playback. Its original files are still here."]);
+    for (const name of job.files) exportsEl.appendChild(fileButton(`Download ${name}`, () => download(name, `${base} - ${name}`)));
+    player.load([], 0, 0);
+    sheet.clear();
+    setScene("studio");
+    return;
+  }
+
+  exportsEl.append(
+    fileButton("Download MIDI", () => download("song.mid", `${base}.mid`)),
+    fileButton("Download MusicXML", () => download("sheet.musicxml", `${base}.musicxml`)),
+    fileButton("Print or save PDF", () => sheet.print()),
+  );
+
+  showSong(doc, { keepPosition: false });
+  setScene("studio");
+
+  // The strip stitched from the video, for "show the video underneath".
+  roll.setImage(null);
+  $("xray").checked = false;
+  roll.setXray(false);
+  $("xray").disabled = !job.files.includes("roll.jpg");
+  if (job.files.includes("roll.jpg")) {
+    const id = job.job_id;
+    api.getFile(id, "roll.jpg").then((blob) => createImageBitmap(blob)).then((image) => {
+      if (state.job && state.job.job_id === id) roll.setImage(image);
+    }).catch(() => { $("xray").disabled = true; });
+  }
+}
+
+/** Leave the song (the start screen follows). */
+export function closeJob() {
+  state.job = null;
+  history.replaceState(null, "", location.pathname);
+  document.title = "video2notes — piano videos to sheet music";
+}
+
+/** (Re)load everything that depends on the transcription document. */
+export async function showSong(doc, { keepPosition }) {
+  const job = state.job;
+  const music = doc.music, summary = doc.summary, kb = doc.keyboard || {};
+  const position = player.time;
+
+  const length = (summary.last_note ?? 0) - (summary.first_note ?? 0);
+  const keys = music.keys || [];
+  $("song-facts").textContent =
+    `${summary.notes} notes, ${duration(length)}, `
+    + (keys.length > 1 ? keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then ")
+      : `read from a keyboard of ${kb.n_keys || 88} keys`);
+  showWarnings(doc.warnings || []);
+
+  const firstBar = music.measure_times && music.measure_times.length ? music.measure_times[0] : summary.first_note;
+  const start = Math.max(0, Math.min(firstBar, summary.first_note) - 0.4);
+  player.load(doc.notes, start, summary.last_note + 0.8);
+  player.setBeats(music.beats || [], music.beats_per_bar);
+  if (keepPosition) player.seek(position);
+  roll.setSong(doc);
+  overview.setSong();
+  emit("song", doc);
+  state.dirty = true;
+
+  try {
+    const xml = await (await api.getFile(job.job_id, "sheet.musicxml")).text();
+    if (state.job === job) await sheet.show(xml, music, { keepPlace: keepPosition });
+  } catch {
+    sheet.clear();
+  }
+  emit("engraved");
+  state.dirty = true;
+}
+
+/**
+ * Change the open song on the server — { settings }, { edits } or { title } —
+ * and show what comes back. accepted() runs when the server has agreed and
+ * nothing is redrawn yet. Resolves to false if another song was opened
+ * meanwhile; a refusal is thrown.
+ */
+export async function update(patch, accepted = () => {}) {
+  const job = state.job;
+  const updated = await api.updateJob(job.job_id, patch);
+  if (state.job !== job) return false;
+  accepted();
+  state.job = updated;
+  await showSong(updated.transcription, { keepPosition: true });
+  return true;
+}
+
+function showWarnings(warnings) {
+  const list = $("heads-up");
+  list.textContent = "";
+  for (const warning of warnings) {
+    const li = document.createElement("li");
+    li.textContent = warning;
+    list.appendChild(li);
+  }
+  list.hidden = !warnings.length;
+}
+
+// ============================================================
+// Files
+// ============================================================
+function fileButton(label, handler) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "quiet-btn";
+  button.textContent = label;
+  button.addEventListener("click", handler);
+  return button;
+}
+
+async function download(name, saveAs) {
+  try {
+    const blob = await api.getFile(state.job.job_id, name);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = saveAs;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (err) {
+    alert(explain(err)[0]);
+  }
+}
+
+function safeName(title) {
+  return (title || "song").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "").trim().slice(0, 120) || "song";
+}
+
+// ============================================================
+// Title
+// ============================================================
+const titleEl = $("song-title");
+if (titleEl.contentEditable !== "plaintext-only") titleEl.contentEditable = "true";
+
+let titleBefore = "";
+titleEl.addEventListener("focus", () => { titleBefore = titleEl.textContent; });
+titleEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); titleEl.blur(); }
+  if (e.key === "Escape") { titleEl.textContent = titleBefore; titleEl.blur(); }
+});
+titleEl.addEventListener("paste", (e) => {
+  e.preventDefault();
+  const text = (e.clipboardData || window.clipboardData).getData("text").replace(/\s+/g, " ").trim();
+  document.execCommand("insertText", false, text);
+});
+titleEl.addEventListener("blur", async () => {
+  const next = titleEl.textContent.replace(/\s+/g, " ").trim().slice(0, 200);
+  titleEl.textContent = next || titleBefore;
+  titleEl.scrollLeft = 0;
+  if (!next || next === titleBefore || !state.job) return;
+  const job = state.job;
+  try {
+    const updated = await api.updateJob(job.job_id, { title: next });
+    if (state.job !== job) return;
+    state.job = updated;
+    document.title = `${next} — video2notes`;
+    titleEl.classList.add("saved");
+    setTimeout(() => titleEl.classList.remove("saved"), 900);
+    // The title is printed on the score too.
+    if (updated.transcription) {
+      const xml = await (await api.getFile(updated.job_id, "sheet.musicxml")).text();
+      if (state.job === updated) sheet.show(xml, updated.transcription.music);
+    }
+    emit("renamed");
+  } catch (err) {
+    titleEl.textContent = titleBefore;
+    alert(explain(err)[0]);
+  }
+});
+
+// ============================================================
+// The video underneath, and how it was read
+// ============================================================
+$("xray").addEventListener("change", () => roll.setXray($("xray").checked));
+
+$("how-read").addEventListener("click", async () => {
+  const job = state.job, doc = currentDoc();
+  if (!doc) return;
+  const kb = doc.keyboard || {}, engine = doc.engine || {};
+  const ignored = engine.not_scrolling
+    ? ` ${engine.not_scrolling} things on screen that looked like notes but didn't scroll — titles, logos, sparkles — were left out.`
+    : "";
+  $("keyboard-text").textContent =
+    `Found ${kb.n_keys} keys, ${kb.range}. Notes are read as they cross the lower green line and `
+    + `confirmed on the upper one; anything that doesn't travel between the two isn't a note.${ignored}`;
+  try {
+    const blob = await api.getFile(job.job_id, "keyboard.jpg");
+    $("keyboard-img").src = URL.createObjectURL(blob);
+  } catch { $("keyboard-img").removeAttribute("src"); }
+  $("keyboard-dialog").showModal();
+});
+
+// ============================================================
+// Drawing
+// ============================================================
+for (const type of ["state", "seek", "ended", "hands", "loop"]) {
+  player.addEventListener(type, () => { state.dirty = true; });
+}
+
+function frame() {
+  if (scene() === "studio" && (player.playing || state.dirty)) {
+    state.dirty = false;
+    roll.draw();
+    overview.draw();
+    sheet.setTime(player.time, player.playing);
+    emit("frame", player.time);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// Handy in the browser console when something looks off (the browser tests use it too).
+window.video2notes = { state, player, roll, overview, sheet };

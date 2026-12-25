@@ -1,0 +1,73 @@
+// The keyboard shortcuts of the studio. A feature adds its own:
+//
+//   shortcut("l", "Repeat a few bars", toggleLoop);
+//   shortcut("Mod+z", "Undo a correction", undo);           // Cmd on a Mac, Ctrl elsewhere
+//   shortcut("Escape", null, close, { when: isOpen, anywhere: true });
+//
+// Keys go by their names in KeyboardEvent.key; the space bar is "Space". The
+// shortcut added last is asked first. One whose when() says no, or whose run()
+// returns false, passes the key on to the next. Without a label a shortcut is
+// left out of the list that "?" shows.
+
+import { $ } from "./util.js";
+import { scene } from "./scenes.js";
+
+const shortcuts = [];
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+/**
+ * @param options.when      a function; the shortcut only works while it returns true
+ * @param options.anywhere  also while a field or a button has the focus
+ */
+export function shortcut(keys, label, run, { when = () => true, anywhere = false } = {}) {
+  shortcuts.unshift({ keys, label, run, when, anywhere });
+}
+
+function pressed(e) {
+  const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const held = `${e.metaKey || e.ctrlKey ? "Mod+" : ""}${e.altKey ? "Alt+" : ""}`;
+  // Shift counts when a shortcut asks for it, and is overlooked otherwise.
+  return e.shiftKey ? [`${held}Shift+${key}`, `${held}${key}`] : [`${held}${key}`];
+}
+
+document.addEventListener("keydown", (e) => {
+  if (scene() !== "studio" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+  const el = e.target;
+  const busy = el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName);
+  for (const keys of pressed(e)) {
+    for (const s of shortcuts) {
+      if (s.keys !== keys || (busy && !s.anywhere) || !s.when()) continue;
+      if (s.run(e) === false) continue;
+      e.preventDefault();
+      return;
+    }
+  }
+});
+
+// ---- the list of them, behind "?" ------------------------------------
+const NAMES = { Mod: MAC ? "⌘" : "Ctrl", Alt: MAC ? "⌥" : "Alt", Shift: "Shift", ArrowLeft: "←", ArrowRight: "→",
+                ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", PageUp: "Page ↑", PageDown: "Page ↓" };
+
+export function showShortcuts() {
+  const list = $("keys-list");
+  list.textContent = "";
+  const byLabel = new Map();
+  for (const s of [...shortcuts].reverse()) {
+    if (s.label) byLabel.set(s.label, [...(byLabel.get(s.label) || []), s.keys]);
+  }
+  for (const [label, combinations] of byLabel) {
+    const keys = document.createElement("dt"), what = document.createElement("dd");
+    combinations.forEach((combination, i) => {
+      if (i) keys.append(" or ");
+      for (const key of combination.split("+")) {
+        const cap = document.createElement("kbd");
+        cap.textContent = NAMES[key] || (key.length === 1 ? key.toUpperCase() : key);
+        keys.append(cap);
+      }
+    });
+    what.textContent = label;
+    list.append(keys, what);
+  }
+  $("keys-dialog").showModal();
+}
+shortcut("?", "Show this list", showShortcuts);
