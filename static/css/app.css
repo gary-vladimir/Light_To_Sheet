@@ -817,7 +817,7 @@ kbd {
   .studio .toggle::after, .studio .link-btn::after, .hand::after { content: ""; position: absolute; inset: -8px -3px; }
   @container (max-width: 520px) { #fix-mode::after { inset: -3px; } }
   .loop-range input, .volume input { height: 40px; }
-  .studio .stepper button { min-width: 40px; }
+  .studio .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
   .home { min-width: 40px; justify-content: center; }
 }
 @media (max-width: 1060px) {
