@@ -174,12 +174,8 @@ test("in the end it says what was hard, the next time too, and repeats that more
   await page.waitFor((t) => window.video2notes.player.waiting && window.video2notes.player.time === t, { args: [inside[0].t] });
   await space();
   await says(/better than last time/);
-  // With another tempo the bars lie elsewhere: that is no reason to forget the way back.
-  await page.eval(async (transport) => {
-    const { state } = window.video2notes, { loopBars } = await import(transport);
-    state.job.transcription = { ...state.job.transcription };
-    loopBars(3, 4);
-  }, await page.module("transport.js"));
+  // After a change of the tempo a bar line may lie elsewhere: that is no reason to forget the way back.
+  await page.eval(() => { const { player } = window.video2notes, [from, to] = player.loop; player.setLoop([from, to + 0.1]); });
   await page.click("#practice-whole");
   assert.deepEqual([(await look()).loop, (await look()).rate], [null, 1]);
 });
