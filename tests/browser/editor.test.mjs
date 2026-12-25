@@ -8,8 +8,8 @@ const { BASE_URL, SONG_ID } = process.env;
 let browser, page;
 
 /**
- * Stands between page and server. No song has doubtful places for sure, so this
- * one gets some: two blocks that were left out, and the fifth note isn't sure.
+ * Stands between page and server. What is doubtful in a song depends on the song,
+ * so here it is always the same: two blocks that were left out, and the fifth note.
  * The server knows nothing of them. With window.refusal set it takes no changes.
  */
 function doubtful() {
@@ -32,8 +32,8 @@ function doubtful() {
     doc.maybe = [{ midi: 96, start: a.start, end: a.start + 0.5, hand: "R", why: "Smoke hides most of it." },
       { midi: 33, start: b.start, end: b.start + 0.5, hand: "L", why: "faint" }];
     doc.edits = { ...doc.edits, dismissed, kept };
-    doc.detected[4].unsure = true;
-    for (const n of doc.notes) if (n.id === 4 && !kept.includes(4)) n.unsure = true;
+    doc.detected.forEach((n, i) => { n.unsure = i === 4; });
+    for (const n of doc.notes) n.unsure = n.id === 4 && !kept.includes(4);
     return new Response(JSON.stringify(job), { status: response.status, headers: { "Content-Type": "application/json" } });
   };
 }
@@ -177,7 +177,7 @@ test("a block of the video that has no note gives it its shape", async () => {
     roll.setXray(true);
     const read = roll.notes.slice(0, 60).map((n) => {
       const block = blockAt(n.midi, (n.start + n.end) / 2, roll.notes.filter((other) => other !== n));
-      return block ? Math.max(Math.abs(block.start - n.start), Math.abs(block.end - n.end)) : Infinity;
+      return block ? Math.max(Math.abs(block.start - n.start), Math.abs(block.end - n.end)) : 9;
     });
     roll.setXray(false);
     return read;
@@ -255,11 +255,11 @@ test("on a phone a finger adds and stretches, and the menu lies below", async ()
   await count(0);
   await touch("touchEnd");
 
-  await phone.swipe(spot, { x: spot.x, y: spot.y - 70 });
+  await phone.swipe(spot, { x: spot.x, y: spot.y - 120 });
   await count(1);
   const [note] = await added(phone);
   assert.equal(note.midi, spot.midi);
-  assert.ok(note.end - note.start > 0.25, `from ${note.start} to ${note.end}`);
+  assert.ok(note.end - note.start > 0.35, `from ${note.start} to ${note.end}`);
   await phone.waitFor(() => document.querySelector("#note-menu").getClientRects().length);
   const menu = await phone.box("#note-menu");
   assert.ok(menu.x === 0 && menu.w === 375 && menu.y + menu.h === 812 && menu.h < 220, JSON.stringify(menu));
