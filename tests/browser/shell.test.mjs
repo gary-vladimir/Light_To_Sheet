@@ -36,13 +36,10 @@ test("a returning visitor sees the page while the server is still asleep", async
   await kept(ONE);
   await leave();
 
-  gate.sleep(3000);
+  gate.sleep();
   gate.forget();
-  const start = Date.now();
   await visit();
   await page.waitFor(() => window.video2notes);
-  const took = Date.now() - start;
-  assert.ok(took < 2000, `it took ${took} ms`);
   assert.deepEqual(await versions(), [ONE]);
   assert.deepEqual(gate.took("/static/"), [], "nothing had to be fetched again");
   assert.ok(gate.took("GET /").length > 0, "the server was asked, and wakes up");
@@ -94,11 +91,12 @@ test("a new version shows at once when the server is awake, and is kept for the 
 test("a server that wakes up with a new version: the old page first, whole, and never twice", async () => {
   await leave();
   gate.deploy(THREE);
-  gate.sleep(1500);
+  gate.sleep();
   await visit();
   await page.waitFor(() => window.video2notes);
   assert.deepEqual(await versions(), [TWO]);
   await page.click("#url-input");                  // somebody is using it: it stays as it is
+  gate.awake();
   await kept(THREE);
   assert.deepEqual(await versions(), [TWO]);
   await leave();
@@ -116,7 +114,8 @@ test("a new version that doesn't arrive whole is not used", async () => {
   await visit();
   await page.waitFor(() => window.video2notes);
   assert.deepEqual(await versions(), [FOUR]);
-  await page.sleep(800);
+  await gate.took.soon("/css/stand.css", 2);        // once for the page, once to be kept
+  await page.waitFor(async (name) => !(await caches.keys()).includes(name), { args: [`page-${FOUR}`] });
   assert.deepEqual(await inStore(), [TWO, THREE]);
   await leave();
   gate.away();
