@@ -9,6 +9,9 @@
 // returns false, passes the key on to the next. The label is for the list in the
 // help, and is what the button for the same thing says; a shortcut without one
 // is left out of it.
+//
+// What opens and closes again adds its Escape when it opens and takes it back
+// when it closes. So Escape closes what was opened last, and nothing below it.
 
 import { scene } from "./scenes.js";
 
@@ -18,9 +21,12 @@ const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /**
  * @param options.when      a function; the shortcut only works while it returns true
  * @param options.anywhere  also while a field has the focus, or a button that would take the key
+ * @returns a function that takes the shortcut back
  */
 export function shortcut(keys, label, run, { when = () => true, anywhere = false } = {}) {
-  shortcuts.unshift({ keys, label, run, when, anywhere });
+  const added = { keys, label, run, when, anywhere };
+  shortcuts.unshift(added);
+  return () => { shortcuts.splice(shortcuts.indexOf(added), 1); };
 }
 
 function pressed(e) {
@@ -53,7 +59,7 @@ document.addEventListener("keydown", (e) => {
   if (scene() !== "studio" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
   const busy = wanted(e.target, e.key);
   for (const keys of pressed(e)) {
-    for (const s of shortcuts) {
+    for (const s of [...shortcuts]) {
       if (s.keys !== keys || (busy && !s.anywhere) || !s.when()) continue;
       if (s.run(e) === false) continue;
       e.preventDefault();

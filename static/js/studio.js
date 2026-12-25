@@ -276,7 +276,7 @@ let titleBefore = "";
 titleEl.addEventListener("focus", () => { titleBefore = titleEl.textContent; });
 titleEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); titleEl.blur(); }
-  if (e.key === "Escape") { titleEl.textContent = titleBefore; titleEl.blur(); }
+  if (e.key === "Escape") { e.preventDefault(); titleEl.textContent = titleBefore; titleEl.blur(); }     // and ends nothing else
 });
 titleEl.addEventListener("paste", (e) => {
   e.preventDefault();
