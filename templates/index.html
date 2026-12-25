@@ -65,7 +65,7 @@
   </header>
 
   <!-- The falling notes behind the start and working screens. -->
-  <div class="stage" id="stage" aria-hidden="true">
+  <div class="stage" aria-hidden="true">
     <div class="beams" id="beams"></div>
     <div class="horizon"></div>
     <div class="keyboard"><div class="kb" id="kb"></div></div>
@@ -83,7 +83,7 @@
       <div class="source">
         <input id="url-input" class="url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
                placeholder="Paste a YouTube link" aria-label="YouTube link">
-        <span class="or" id="or-label">or</span>
+        <span class="or">or</span>
         <button type="button" class="quiet-btn" id="pick-file">Choose a video</button>
         <input type="file" id="file-input" accept="video/*,.mkv" hidden>
         <button type="submit" class="go" id="go">Transcribe</button>
@@ -140,7 +140,7 @@
   <main class="working" id="scene-opening" hidden>
     <h1 class="headline" id="opening-title" tabindex="-1">Opening your song</h1>
     <p class="waiting" id="opening-waiting" data-news="going" role="status"></p>
-    <button type="button" class="link-btn" id="opening-back">Back to the start</button>
+    <button type="button" class="link-btn" id="opening-back">Back to your songs</button>
   </main>
   <script>
     // A link to a song: the start screen isn't what was asked for, so it doesn't show first.
@@ -158,7 +158,7 @@
   <!-- ===================== Check the keyboard ===================== -->
   <main class="align" id="scene-align" hidden>
     <header class="align-head">
-      <button type="button" class="quiet-btn back" id="align-back">Back</button>
+      <button type="button" class="quiet-btn" id="align-back">Back</button>
       <div>
         <h1 class="align-title" id="align-title" tabindex="-1">Check the keyboard</h1>
         <p class="align-status" id="align-status" role="status"></p>
@@ -270,7 +270,7 @@
           <button type="button" class="toggle" id="original-open" aria-pressed="false" title="Watch it in step with the score (O)" hidden>Original video
             <small>Watch it in step with the score</small></button>
         </div>
-        <div class="song-menu" id="song-menu">
+        <div class="song-menu">
           <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel" aria-label="Print or download, and more">
             <span class="menu-word">Print or download</span>
             <svg class="icon fold-sign"><use href="#i-fold"/></svg>
@@ -279,7 +279,7 @@
           <div class="song-panel fold" id="song-panel">
             <div class="studio-tools" id="menu-tools"></div>
             <!-- (Not id="exports": a global of that name confuses UMD scripts.) -->
-            <div class="exports" id="downloads"></div>
+            <div id="downloads"></div>
             <div class="song-about" id="song-about">
               <ul class="song-notes" id="song-notes"></ul>
               <button type="button" id="rename">Rename</button>
@@ -417,7 +417,7 @@
           </p>
         </form>
 
-        <div class="paper-wrap" id="paper-wrap" tabindex="0" role="group" aria-label="Sheet music">
+        <div class="paper-wrap" id="paper-wrap" tabindex="0" role="group" aria-label="Score">
           <div class="paper" id="paper">
             <div id="osmd"></div>
             <div id="loop-marks"></div>
@@ -436,13 +436,13 @@
       <p class="said" id="said" role="status"></p>
     </div>
 
-    <!-- Of the note that is picked in the roll: beside it, or on a phone at the bottom of the window. -->
+    <!-- Of the note that is picked, in the roll or the score: beside it, or on a phone at the bottom of the window. -->
     <div class="note-menu" id="note-menu" role="dialog" aria-labelledby="note-menu-title" hidden>
       <div class="note-menu-head">
         <p class="note-menu-title" id="note-menu-title"></p>
         <button type="button" class="icon-btn" id="note-done" aria-label="Done" title="Done"><svg class="icon"><use href="#i-close"/></svg></button>
       </div>
-      <div class="note-steps" id="note-steps">
+      <div class="note-steps">
         <div class="field"><span>Pitch</span><span class="stepper" role="group" aria-label="Pitch">
           <button type="button" data-step="pitch:-1" aria-label="A semitone lower" title="A semitone lower (↓)">−</button>
           <output id="note-pitch"></output>
@@ -545,8 +545,8 @@
     <span class="note-tip-hint" id="note-tip-hint" hidden></span>
   </div>
 
-  <dialog class="sheet-dialog" id="keyboard-dialog">
-    <h2>How this video was read</h2>
+  <dialog class="sheet-dialog" id="keyboard-dialog" aria-labelledby="keyboard-title">
+    <h2 id="keyboard-title">How this video was read</h2>
     <img id="keyboard-img" alt="The video's background with the detected keys and scan lines drawn in">
     <p id="keyboard-text"></p>
     <form method="dialog"><button class="quiet-btn">Close</button></form>

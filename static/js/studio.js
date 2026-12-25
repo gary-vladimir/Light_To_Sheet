@@ -5,7 +5,7 @@
 // the open job, the player, the piano roll, the score — and sign up for what
 // they want to hear about:
 //
-//   on("open", (job) => …)     a song was opened (made by an early version, it has no transcription)
+//   on("open", (job) => …)     a song was opened (one from an early version has no transcription)
 //   on("song", (doc) => …)     its notes are loaded: just opened, or changed
 //   on("engraved", () => …)    its score has been drawn (again)
 //   on("drawn", () => …)       the score is laid out differently: engraved, or another width or size
@@ -115,10 +115,9 @@ export function openJob(job) {
   roll.setXray(false);
   $("xray").disabled = !job.files.includes("roll.jpg");
   if (job.files.includes("roll.jpg")) {
-    const id = job.job_id;
-    api.getFile(id, "roll.jpg").then((blob) => createImageBitmap(blob)).then((image) => {
-      if (state.job && state.job.job_id === id) roll.setImage(image);
-    }).catch(() => { $("xray").disabled = true; });
+    api.getFile(job.job_id, "roll.jpg").then((blob) => createImageBitmap(blob))
+      .then((image) => { if (isOpen(job)) roll.setImage(image); })
+      .catch(() => { if (isOpen(job)) $("xray").disabled = true; });
   }
 }
 
@@ -198,7 +197,7 @@ let awaited = 0;                         // how many are waiting for the score: 
  * changed has been saved and the score on the page is the new one, to whether
  * that is so. Without a connection nobody is kept waiting.
  */
-export async function settled() {
+async function settled() {
   awaited++;
   try {
     let all, last;
@@ -331,24 +330,24 @@ $("rename").addEventListener("click", () => {
 });
 
 // ============================================================
-// The video underneath, and how it was read
+// The video behind the notes, and how it was read
 // ============================================================
 $("xray").addEventListener("change", () => roll.setXray($("xray").checked));
 
 $("how-read").addEventListener("click", async () => {
   const job = state.job, doc = currentDoc();
   if (!doc) return;
-  const kb = doc.keyboard || {}, engine = doc.engine || {};
-  const ignored = engine.not_scrolling
-    ? ` ${engine.not_scrolling} things on screen that looked like notes but didn't scroll — titles, logos, sparkles — were left out.`
-    : "";
+  const kb = doc.keyboard || {}, things = (doc.engine || {}).not_scrolling;
+  const ignored = !things ? ""
+    : things === 1 ? " One thing on screen that looked like a note but didn't scroll, such as a title or a logo, was left out."
+    : ` ${things} things on screen that looked like notes but didn't scroll — titles, logos, sparkles — were left out.`;
   $("keyboard-text").textContent =
     `Found ${kb.n_keys} keys, ${kb.range}. Notes are read as they cross the lower green line and `
     + `confirmed on the upper one; anything that doesn't travel between the two isn't a note.${ignored}`;
-  try {
-    const blob = await api.getFile(job.job_id, "keyboard.jpg");
-    $("keyboard-img").src = URL.createObjectURL(blob);
-  } catch { $("keyboard-img").removeAttribute("src"); }
+  const picture = await api.getFile(job.job_id, "keyboard.jpg").catch(() => null), img = $("keyboard-img");
+  if (!isOpen(job)) return;
+  URL.revokeObjectURL(img.src);
+  if (picture) img.src = URL.createObjectURL(picture); else img.removeAttribute("src");
   $("keyboard-dialog").showModal();
 });
 

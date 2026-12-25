@@ -92,13 +92,13 @@ export function taking(edits, other, which) {
 /** The ids of the notes in which two sets differ (doubts and confirmations aside). */
 export const difference = (a, b) => unlike({ ...a, dismissed: [], kept: [] }, { ...b, dismissed: [], kept: [] });
 
-/** How many notes and doubts somebody has decided about. */
+/** How many notes somebody has corrected. */
 export function countEdits(edits) {
   const e = copyOf(edits);
   return e.deleted.length + new Set([...Object.keys(e.hands), ...Object.keys(e.changed)]).size + e.added.length;
 }
 
-/** The same in words, with the places that were found to be right: "1 note added, 2 changed, 1 removed, 1 place checked". */
+/** The same in words, with the places that were only checked: "1 note added, 2 changed, 1 removed, 1 place checked". */
 export function describeEdits(edits) {
   const e = copyOf(edits), changed = Object.keys(e.changed), checked = e.dismissed.length + e.kept.length;
   const moved = Object.keys(e.hands).filter((id) => !changed.includes(id));
@@ -201,6 +201,11 @@ function spelled(midi, flat) {
   return flat ? name.replace(/^[A-G]♯/, (sharp) => FLATS[sharp]) : name;
 }
 export const nameOf = (doc, midi) => spelled(midi, isFlat(doc));
+
+/** Which hand plays a note, or that it was taken out, in words. */
+export const handOf = (note) => (note.removed ? "removed" : `${note.hand === "L" ? "left" : "right"} hand`);
+/** A note in words: "F♯4, right hand". Where the server has named it, that is its name. */
+export const describeNote = (doc, note) => `${note.name || nameOf(doc, note.midi)}, ${handOf(note)}`;
 
 /** The notes taken out by hand, as they were read, to be found and put back. */
 export function removedNotes(doc, edits) {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { Draft } from "../../static/js/draft.js";
-import { FIRST_ADDED, add, copyOf, sameEdits, takenApart } from "../../static/js/edits.js";
+import { add, copyOf, sameEdits, takenApart } from "../../static/js/edits.js";
 
 beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
 afterEach(() => mock.timers.reset());

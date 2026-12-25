@@ -2,10 +2,8 @@
 // notes to come, and moving as seldom as possible, since the keys move away
 // under the fingers.
 
-import { whiteIndex } from "./roll.js";
+import { whiteIndex, whiteKey } from "./roll.js";
 import { clamp, isBlack } from "./util.js";
-
-const whiteKey = (index) => Math.floor(index / 7) * 12 + [0, 2, 4, 5, 7, 9, 11][index % 7];
 
 /** The first and last white key that some keys need: a black key wants both its neighbours. */
 function extent(keys) {

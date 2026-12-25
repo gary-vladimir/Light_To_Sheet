@@ -351,7 +351,7 @@ export class SheetView {
   /** All heads of a note, in the order of the music: more than one when it is tied over. */
   headsOf(id) { return this.bars.flatMap((bar) => (bar ? bar.heads.filter((head) => head.id === id) : [])); }
 
-  /** When the music gets to a notehead, in seconds. */
+  /** When the music gets to a notehead, or to any other place in a bar, in seconds. */
   timeOf({ bar, rel }) {
     const start = this.measureTimes[bar], end = this.measureTimes[bar + 1] ?? start;
     return start + (rel / this.barLength) * (end - start);
@@ -497,9 +497,7 @@ export class SheetView {
       while (k < a.length - 2 && a[k + 1][1] <= x) k++;
       const span = a[k + 1][1] - a[k][1];
       const rel = a[k][0] + (span > 0 ? clamp((x - a[k][1]) / span, 0, 1) * (a[k + 1][0] - a[k][0]) : 0);
-      const start = this.measureTimes[i];
-      const end = this.measureTimes[i + 1] ?? start;
-      this.on.seek(start + (rel / this.barLength) * (end - start));
+      this.on.seek(this.timeOf({ bar: i, rel }));
       return;
     }
   }

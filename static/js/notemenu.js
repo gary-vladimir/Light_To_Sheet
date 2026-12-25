@@ -5,7 +5,7 @@
 import { $, clamp } from "./util.js";
 import { Card, beside } from "./card.js";
 import { correct, noteOf, now, onCorrected } from "./corrections.js";
-import { FIRST_ADDED, asIn, isAsRead, limitsOf, nameOf, neighbour, remove, reshape } from "./edits.js";
+import { FIRST_ADDED, asIn, describeNote, isAsRead, limitsOf, nameOf, neighbour, remove, reshape } from "./edits.js";
 import { tellOf } from "./fixbar.js";
 import { escapeFrom, shortcut } from "./keys.js";
 import { gridOf, lengthName, placeName, stepLength, stepTime } from "./snap.js";
@@ -112,8 +112,7 @@ function tell() {
   left = { id: note.id, midi: note.midi, when: note.start };
   const { music } = now.doc, grid = gridOf(music), place = placeName(grid, music.measure_times, note.start);
   const length = lengthName(grid, note.start, note.end);
-  tellOf(`${nameOf(now.doc, note.midi)}, ${note.removed ? "removed" : `${note.hand === "L" ? "left" : "right"} hand`}, `
-    + `${length === "short" ? "a short note" : length}${place ? ` in bar ${place.bar}` : ""}`);
+  tellOf(`${describeNote(now.doc, note)}, ${length === "short" ? "a short note" : length}${place ? ` in bar ${place.bar}` : ""}`);
 }
 
 // ---- hearing it ------------------------------------------------------------
@@ -192,7 +191,7 @@ const isOff = (button) => button.getAttribute("aria-disabled") === "true";
 function fill() {
   const note = picked(), { doc, edits } = now, grid = gridOf(doc.music), place = placeName(grid, doc.music.measure_times, note.start);
   const other = note.hand === "L" ? "right" : "left", brief = asSheet.matches, out = Boolean(note.removed);
-  $("note-menu-title").textContent = `${note.name || nameOf(doc, note.midi)}, ${out ? "removed" : note.hand === "L" ? "left hand" : "right hand"}`;
+  $("note-menu-title").textContent = describeNote(doc, note);
   $("note-pitch").textContent = note.name || nameOf(doc, note.midi);
   $("note-start").textContent = place ? `bar ${place.bar}, beat ${place.beat}` : `${note.start.toFixed(2)} s`;
   $("note-length").textContent = lengthName(grid, note.start, note.end);
@@ -297,7 +296,7 @@ forPicked("Alt+ArrowLeft", "Move it to an earlier or later moment", (note) => st
 forPicked("Alt+ArrowRight", "Move it to an earlier or later moment", (note) => steps.start(note, 1));
 forPicked("Shift+ArrowLeft", "Make it shorter or longer", (note) => steps.length(note, -1));
 forPicked("Shift+ArrowRight", "Make it shorter or longer", (note) => steps.length(note, 1));
-forPicked("h", "Give it to the other hand", toOtherHand);
+forPicked("h", "Move it to the other hand", toOtherHand);
 forPicked("Delete", "Remove it", takeOut);
 forPicked("Backspace", null, takeOut);
 shortcut("Enter", "Open its menu", () => {

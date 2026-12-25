@@ -165,6 +165,18 @@ test("the alignment can be used by finger and by ear, and reading a video says h
   assert.equal(await page.eval(() => document.activeElement === document.querySelector("#scene-idle h1")), true);
 });
 
+test("a video can be dropped anywhere on the start page", async () => {
+  page = await browser.page({ width: 1280, height: 800 });
+  await page.goto(BASE_URL);
+  await page.waitFor(() => window.video2notes);
+  const chosen = () => page.eval(() => (document.querySelector("#chosen").hidden ? "" : document.querySelector("#chosen-name").textContent));
+  await page.drop("h1", [SAMPLE]);
+  assert.equal(await chosen(), "ode-to-joy.mp4");
+  assert.equal(await page.eval(() => document.querySelector("#start-form").classList.contains("dragging")), false);
+  await page.click("#clear-file");
+  assert.equal(await chosen(), "");
+});
+
 test("the sample is called the sample, and words have a ground of their own in front of the falling notes", async () => {
   page = await browser.page(LYING);
   await pretend([], false);

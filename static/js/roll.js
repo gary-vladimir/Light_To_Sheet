@@ -22,7 +22,7 @@ export function whiteIndex(midi) {
   return octave * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][pc];
 }
 /** The white key with this many white keys below it. */
-const whiteKey = (index) => Math.floor(index / 7) * 12 + [0, 2, 4, 5, 7, 9, 11][((index % 7) + 7) % 7];
+export const whiteKey = (index) => Math.floor(index / 7) * 12 + [0, 2, 4, 5, 7, 9, 11][((index % 7) + 7) % 7];
 
 export class RollView {
   constructor(canvas, player) {
@@ -340,14 +340,8 @@ export class RollView {
 
   // ---- drawing --------------------------------------------------------
   draw() {
-    const ctx = this.ctx;
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const { ctx } = this, { w, h, laneH, keysH, time: t, yOf } = this.geometry();
     if (!w || !h) return;
-    const keysH = this._keysH(h);
-    const laneH = h - keysH;
-    const t = this.player.time;
-    const pps = laneH / this.window;
-    const yOf = (time) => laneH - (time - t) * pps;
 
     ctx.fillStyle = "#050508";
     ctx.fillRect(0, 0, w, h);

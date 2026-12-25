@@ -53,6 +53,9 @@ export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 /** What one does with something on the screen, to begin a sentence with. */
 export const press = () => (window.matchMedia("(pointer: coarse)").matches ? "Tap" : "Click");
 
+/** Whether what is being dragged is a file, and not a link or a word. */
+export const carriesFile = (e) => Boolean(e.dataTransfer) && Array.from(e.dataTransfer.types).includes("Files");
+
 export const reducedMotion = () =>
   window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -85,7 +88,7 @@ export function factsOf({ summary, music, keyboard }, seconds) {
   const keys = music.keys || [], size = (keyboard && keyboard.n_keys) || 88;
   return [
     duration(seconds),
-    `${summary.notes} notes`,
+    `${summary.notes} ${summary.notes === 1 ? "note" : "notes"}`,
     keys.length > 1 && keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then "),
     size < 88 && `read from a keyboard of ${size} keys`,
   ].filter(Boolean).join(", ");

@@ -11,13 +11,14 @@
 // work, so every third key is worked out once; its neighbours play it a
 // semitone faster or slower.
 
+import { clamp } from "./util.js";
+
 export const LOWEST = 21, HIGHEST = 108;
 
 const STEP = 3;                 // semitones from one computed key to the next
 const FLOOR = -70;              // dB below the note where a partial is given up
 
 const fromDb = (db) => 10 ** (db / 20);
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /** Read a row of numbers as a line: the value at x, with the first at x = 0. Past the last it goes on as before. */
 function along(row, x) {

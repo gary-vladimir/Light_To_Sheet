@@ -213,8 +213,9 @@ export class Follower {
   }
 
   _scrolled() {
+    if (!this.view.height || !this.wrap.clientHeight) return;    // put away on its way: that is no scrolling by hand
     const top = this.wrap.scrollTop;
-    if (!this.view.height || Math.abs(top - this.view.top) <= SLACK) return;
+    if (Math.abs(top - this.view.top) <= SLACK) return;
     this.view.top = top;
     this._target = null;
     this.following = false;

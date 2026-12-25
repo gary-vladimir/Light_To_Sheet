@@ -82,7 +82,7 @@ for (const event of ["open", "leave"]) {
 }
 
 /** Change some of the settings, or (reset) go back to what was detected. */
-export async function applySettings(patch, reset = false) {
+async function applySettings(patch, reset = false) {
   const doc = currentDoc(), mine = pending;
   if (!doc) return;
   mine.settings = reset ? {} : { ...(mine.settings || doc.settings), ...patch };

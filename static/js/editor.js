@@ -17,6 +17,7 @@ import { correct, freeId, noteOf, now, preview } from "./corrections.js";
 import { add, asRead, limitsOf, nameOf, reshape } from "./edits.js";
 import { hint } from "./fixbar.js";
 import { escapeFrom, shortcut } from "./keys.js";
+import { touch } from "./layout.js";
 import { asSheet, closeMenu, inSight, lastKey, letGo, menuOpen, openMenu, pick, picked, rollPane, sound, veilMenu } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { SHORTEST, gridOf, guessHand, lengthName, roomAt, snap, usualEnd } from "./snap.js";
@@ -27,7 +28,7 @@ import { blockAt, handAt, underneath } from "./underneath.js";
 // How exact a mouse and a finger are, in pixels.
 const MOUSE = { reach: 7, aside: 12, body: 14, knob: 7, ends: 17, inside: 6, still: 4 };
 const FINGER = { reach: 10, aside: 24, body: 34, knob: 19, ends: 42, inside: 10, still: 9 };
-const handOf = (e) => (e.pointerType === "mouse" ? MOUSE : FINGER);
+const pointerOf = (e) => (e.pointerType === "mouse" ? MOUSE : FINGER);
 
 let adding = false;
 let ghost = null;            // what a click would add: { midi, start, end, hand, seen }
@@ -133,7 +134,7 @@ function partAt(note, { x, y }, by) {
 }
 
 function reshaping(note, part, pressed, e) {
-  const by = handOf(e), limits = limitsOf(now.doc), from = roll.geometry();
+  const by = pointerOf(e), limits = limitsOf(now.doc), from = roll.geometry();
   const { midi, start, end } = note, held = from.timeAt(pressed.y);
   const middle = from.blockX(midi)[0] + from.blockX(midi)[1] / 2;
   const [least, most] = roomAt(now.notes, midi, (start + end) / 2, note.id) || [-Infinity, Infinity];
@@ -211,7 +212,7 @@ function keyAt(x, t, by) {
 }
 
 function writing(pressed, e) {
-  const by = handOf(e), limits = limitsOf(now.doc), id = freeId(), held = roll.geometry().timeAt(pressed.y);
+  const by = pointerOf(e), limits = limitsOf(now.doc), id = freeId(), held = roll.geometry().timeAt(pressed.y);
   let shape = null, block = null, long = false, last = pressed, alt = e.altKey;
 
   const follow = () => {
@@ -284,7 +285,7 @@ function addHere() {
 
 roll.addTool({
   down(point, e) {
-    const g = roll.geometry(), note = picked(), by = handOf(e);
+    const g = roll.geometry(), note = picked(), by = pointerOf(e);
     if (point.y >= g.laneH || !now.doc) return null;
     if (note && !note.removed) {
       const part = partAt(note, point, by);
@@ -302,7 +303,7 @@ roll.addTool({
   },
 
   hover(point, e) {
-    const g = roll.geometry(), note = picked(), by = handOf(e);
+    const g = roll.geometry(), note = picked(), by = pointerOf(e);
     ghost = guide = null;
     if (!dragged) light(null);
     if (point.y >= g.laneH) return "";
@@ -326,8 +327,6 @@ roll.addTool({
 // ============================================================
 // What the roll shows of it
 // ============================================================
-const touch = window.matchMedia("(pointer: coarse)");
-
 roll.addLayer({
   draw(ctx, g) {
     if (grid && (adding || dragged)) lines(ctx, g);

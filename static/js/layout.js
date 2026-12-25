@@ -12,6 +12,8 @@ import { countOnsets, nextStep, zoomFor } from "./notesize.js";
 // Small: a phone, on its side or not, or a tablet held upright. (The styles ask the same questions.)
 export const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
 export const small = window.matchMedia(`(max-width: 900px), ${lying.media}`);
+// Whether there is a finger to hit things with, and not a mouse.
+export const touch = window.matchMedia("(pointer: coarse)");
 // A phone. (All that is small and no phone has room for a little more.)
 const phone = window.matchMedia(`(max-width: 700px), ${lying.media}`);
 // A tablet held upright: small, but with room for one pane above the other.

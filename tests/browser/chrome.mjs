@@ -305,6 +305,12 @@ export class Page {
     await this.cdp("DOM.setFileInputFiles", { nodeId, files });
   }
 
+  /** Drag files from another window onto something, and let them go there. */
+  async drop(target, files) {
+    const point = await this._point(target), data = { items: [], files, dragOperationsMask: 1 };
+    for (const type of ["dragEnter", "dragOver", "drop"]) await this.cdp("Input.dispatchDragEvent", { type, ...point, data });
+  }
+
   /** A PNG of the window, or of one element or area of it ({ of: selector } or { clip: { x, y, w, h } }). */
   async shot(path, { of, clip, scale = 1 } = {}) {
     const area = of ? await this.box(of) : clip;
@@ -335,3 +341,9 @@ export async function openSong(page, base, id, { score = true } = {}) {
     await page.sleep(80);
   }
 }
+
+/** Wait for a drawing of the score that is as wide as the paper is now. */
+export const engraved = (page) => page.waitFor(() => {
+  const { drawing } = window.video2notes.sheet, spare = drawing && document.querySelector("#osmd").clientWidth - drawing.width;
+  return drawing && spare >= 0 && spare < 12 && document.querySelector("#paper-status").hidden;
+}, { timeout: 40000 });

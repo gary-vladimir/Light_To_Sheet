@@ -490,8 +490,10 @@ function togglePlay() {
 }
 
 function syncPlay() {
+  const word = player.playing ? "Pause" : "Play";
   $("stand-play-icon").setAttribute("d", player.playing ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M7 4l14 8-14 8z");
-  $("stand-play").setAttribute("aria-label", player.playing ? "Pause" : "Play");
+  $("stand-play").setAttribute("aria-label", word);
+  $("stand-play").title = `${word} (P)`;
 }
 for (const type of ["state", "seek", "ended"]) player.addEventListener(type, syncPlay);
 player.addEventListener("ended", () => { if (dialog.open) showTools(); });

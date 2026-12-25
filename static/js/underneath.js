@@ -139,9 +139,9 @@ export function handAt(midi, block, notes) {
   if (currentDoc().music.hands_method !== "colour") return null;
   const samples = { L: [], R: [] };
   // Black keys have a darker shade of their own.
-  const alike = notes.filter((n) => isBlack(n.midi) === isBlack(midi) && Math.abs(n.start - block.start) < 30)
+  const near = notes.filter((n) => isBlack(n.midi) === isBlack(midi) && Math.abs(n.start - block.start) < 30)
     .sort((a, b) => Math.abs(a.start - block.start) - Math.abs(b.start - block.start));
-  for (const n of alike) {
+  for (const n of near) {
     if (samples[n.hand].length === 5) continue;
     const middle = (n.start + n.end) / 2, lane = roll.laneOf(n.midi, middle, middle + 0.001);
     if (lane) samples[n.hand].push(lane.columns[1][0]);

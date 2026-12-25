@@ -3,7 +3,7 @@
 // names that need room, loudness, pedal, and rests that have their own place.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { launch, openSong } from "./chrome.mjs";
+import { engraved, launch, openSong } from "./chrome.mjs";
 
 const { BASE_URL, SONG_ID } = process.env;
 const BARS = 72;
@@ -63,11 +63,6 @@ const show = (bars, kind) => page.eval((xml, n) => {
   const times = Array.from({ length: n + 1 }, (_, i) => 2 * i);
   return window.video2notes.sheet.show(xml, { measure_times: times });
 }, piece(bars, kind), bars);
-/** Wait for a drawing as wide as the paper is now. */
-const engraved = () => page.waitFor(() => {
-  const { drawing } = window.video2notes.sheet, spare = drawing && document.querySelector("#osmd").clientWidth - drawing.width;
-  return drawing && spare >= 0 && spare < 12 && document.querySelector("#paper-status").hidden;
-}, { timeout: 40000 });
 
 test("loudness and pedal are offered only where there was sound", async () => {
   const [offered, heard] = await page.eval(() => [
@@ -98,7 +93,7 @@ for (const [width, when] of [[1280, "as first drawn"], [820, "drawn again on nar
   test(`chord names have the room they need, and no more: ${when}`, async () => {
     await page.size({ width, height: 800 });
     if (width === 1280) await show(BARS);
-    await engraved();
+    await engraved(page);
     const all = await bars(), names = all.flatMap((bar) => bar.names.map((name) => ({ ...name, bar })));
     assert.equal(names.length, BARS);
     names.forEach((name, i) => {
@@ -237,7 +232,7 @@ test("a long title is broken into lines that fit on the paper, however wide it i
     await show(BARS, { title });
     for (const width of [1280, 820, 375]) {
       await page.size({ width, height: 800 });
-      await engraved();
+      await engraved(page);
       check(await page.eval(() => window.titleOn(document.querySelector("#osmd svg"))), title, `${width} pixels`);
     }
     check((await print(BARS, { title }))[0].title, title, "printed");

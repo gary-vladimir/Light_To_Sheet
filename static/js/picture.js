@@ -3,7 +3,8 @@
 // page. What is known of the keyboard (document.keyboard) is measured on a frame
 // of frame_width × frame_height, which may be smaller than the video itself.
 
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+import { whiteIndex } from "./roll.js";
+import { clamp, isBlack } from "./util.js";
 
 /**
  * The size of the picture and where it begins, so that its keys reach from x0
@@ -50,15 +51,12 @@ export function heightOf({ whole, room, below, share = null, usual = 42, least =
   return Math.round(clamp(((share ?? usual) / 100) * room, Math.min(least, whole), most));
 }
 
-const WHITE = [0, null, 1, null, 2, 3, null, 4, null, 5, null, 6];       // pitch class -> place among the white keys
-const whitesBelow = (midi) => Math.floor(midi / 12) * 7 + WHITE[midi % 12];
-
 /** Where a key is in the picture: [left, width] in the frame's pixels, or null if it isn't there. */
 export function keyIn(keyboard, midi) {
   const black = (keyboard.black_keys || []).find((key) => key.midi === midi);
   if (black) return [black.x - keyboard.black_width_px / 2, keyboard.black_width_px];
-  if (WHITE[midi % 12] === null || midi < keyboard.midi_low || midi > keyboard.midi_high) return null;
-  const edges = keyboard.white_edges || [], i = whitesBelow(midi) - whitesBelow(keyboard.midi_low);
+  if (isBlack(midi) || midi < keyboard.midi_low || midi > keyboard.midi_high) return null;
+  const edges = keyboard.white_edges || [], i = whiteIndex(midi) - whiteIndex(keyboard.midi_low);
   return edges[i + 1] > edges[i] ? [edges[i], edges[i + 1] - edges[i]] : null;
 }
 

@@ -27,4 +27,5 @@ test("a song's facts: its length as the player shows it, and only what is out of
   assert.equal(factsOf({ ...doc, keyboard: { n_keys: 61 } }, 35), "35 s, 850 notes, read from a keyboard of 61 keys");
   const keys = [{ name: "A major", bar: 0 }, { name: "E major", bar: 29 }];
   assert.equal(factsOf({ ...doc, music: { keys } }, 60), "1 min, 850 notes, A major, then E major from bar 30");
+  assert.equal(factsOf({ ...doc, summary: { notes: 1 } }, 4), "4 s, 1 note");
 });

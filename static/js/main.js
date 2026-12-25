@@ -7,7 +7,7 @@
 // there some seconds earlier (see shell.js).
 
 import * as api from "./api.js";
-import { $, bytes, clock } from "./util.js";
+import { $, bytes, carriesFile, clock } from "./util.js";
 import { explain, hideMessage, onScene, scene, setScene, showMessage, stage } from "./scenes.js";
 import { AlignView } from "./align.js";
 import { startAuth } from "./auth.js";
@@ -26,7 +26,7 @@ import "./doubts.js";
 import "./scorefix.js";
 import "./fingering.js";
 import "./stand.js";
-import { keepVideo } from "./original.js";
+import { SAMPLE, keepVideo } from "./original.js";
 import "./practice.js";
 import "./help.js";
 
@@ -84,7 +84,7 @@ $("clear-file").addEventListener("click", clearFile);
 const form = $("start-form");
 let dragDepth = 0;
 window.addEventListener("dragenter", (e) => {
-  if (scene() !== "idle" || !e.dataTransfer || !Array.from(e.dataTransfer.types).includes("Files")) return;
+  if (scene() !== "idle" || !carriesFile(e)) return;
   dragDepth++;
   form.classList.add("dragging");
 });
@@ -160,9 +160,9 @@ async function ensureSignedIn(button) {
 
 /** A short video that ships with the app, for seeing what it does (and for checking a fresh deployment end to end). */
 async function fetchSample(signal) {
-  const response = await server.patiently(() => fetch("/static/sample/ode-to-joy.mp4", { signal }), signal);
+  const response = await server.patiently(() => fetch(SAMPLE.address, { signal }), signal);
   if (!response.ok) throw new api.ApiError(response.status, { error: "The sample couldn't be loaded." });
-  return new File([await response.blob()], "Ode to Joy (sample).mp4", { type: "video/mp4" });
+  return new File([await response.blob()], SAMPLE.name, { type: "video/mp4" });
 }
 
 // ============================================================

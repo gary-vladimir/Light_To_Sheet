@@ -10,7 +10,7 @@
 // the place on the page: above the piano roll, so that a note falls in the same
 // column in both and the score keeps its height.
 
-import { $, clock, recall, remember } from "./util.js";
+import { $, carriesFile, clock, recall, remember } from "./util.js";
 import { currentView, lying, small } from "./layout.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
@@ -22,7 +22,8 @@ import { cutAt, heightOf, pictureOver } from "./picture.js";
 import { canKeep, chooseVideo, keepPlace, videoFrom } from "./places.js";
 import { FileVideo, YouTubeVideo } from "./videos.js";
 
-const SAMPLE = { name: "Ode to Joy (sample).mp4", address: "/static/sample/ode-to-joy.mp4" };
+/** The video that ships with the app. */
+export const SAMPLE = { name: "Ode to Joy (sample).mp4", address: "/static/sample/ode-to-joy.mp4" };
 const benches = $("benches"), opener = $("original-open");
 
 const files = new Map();       // the videos of this visit: a song's id -> its File
@@ -54,8 +55,7 @@ const MARKUP = `
     <label class="check original-outline" title="Draw what was read over the falling notes: one without an outline was missed" hidden>
       <input type="checkbox"> <span>Outline<i> the</i> notes</span></label>
     <button type="button" class="icon-btn original-close" aria-label="Close the video" title="Close the video (O)">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
-    </button>
+      <svg class="icon"><use href="#i-close"/></svg></button>
   </div>
   <p class="original-note" role="status" hidden></p>
   <div class="original-stage">
@@ -97,7 +97,6 @@ function build() {
   panel.input.addEventListener("change", () => { if (panel.input.files[0]) choose(panel.input.files[0]); });
 
   // A file can also be dropped here.
-  const carriesFile = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
   section.addEventListener("dragover", (e) => { if (carriesFile(e)) { e.preventDefault(); section.classList.add("dropping"); } });
   section.addEventListener("dragleave", () => section.classList.remove("dropping"));
   section.addEventListener("drop", (e) => {
@@ -318,7 +317,6 @@ function dress() {
   panel.title.hidden = audible;
   panel.title.textContent = duet && video.silent ? "This video has no sound" : "Original video";
   panel.outline.hidden = !(duet && outlines);
-  panel.section.classList.toggle("asking", !video);
   fit();
 }
 
