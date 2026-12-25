@@ -106,17 +106,23 @@ function mendWidths({ VexFlowMusicSheetCalculator: { prototype: calculator } }) 
 
 /**
  * Pedal lines keep a little away from the notes above them. They run on to the
- * bar line where a system ends, not just to its last note.
+ * bar line where a system ends, not just to its last note. And they stay level:
+ * where an 8vb line begins, the library would let them bend out of its way,
+ * though they have been given a place below it already.
  */
 function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
   const place = calculator.calculatePedalSkyBottomLine, seen = new WeakSet();
+  const level = (stave) => Object.create(stave, { options: { value: { ...stave.options, bottom_text_position: stave.options.num_lines } } });
+  const inPlace = (note) => Object.create(note, {
+    getStave: { value: () => level(note.getStave()) },
+    getAbsoluteX: { value: () => (note.isCenterAligned() ? note.getStave().getNoteStartX() : note.getAbsoluteX()) },
+  });
   calculator.calculatePedalSkyBottomLine = function (start, end, pedal, staffLine) {
     const { getPedalMarking } = pedal, { BottomLine: bottom } = staffLine;
     pedal.getPedalMarking = () => {
       const marking = getPedalMarking.call(pedal), { BRACKET_OPEN_END, BRACKET_OPEN_BOTH } = marking.constructor.Styles;
       if ([BRACKET_OPEN_END, BRACKET_OPEN_BOTH].includes(marking.style)) Object.assign(marking, { EndsStave: true, endStaveAddedWidth: 0 });
-      marking.notes = marking.notes.map((note) => (note.isCenterAligned()
-        ? Object.create(note, { getAbsoluteX: { value: () => note.getStave().getNoteStartX() } }) : note));
+      marking.notes = marking.notes.map(inPlace);
       return marking;
     };
     if (!seen.has(staffLine)) bottom.forEach((y, i) => { bottom[i] = y + ABOVE_PEDAL; });
