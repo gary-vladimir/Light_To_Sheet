@@ -66,6 +66,20 @@ def test_modules_and_stylesheets_find_each_other_relatively():
             assert not re.search(r"""["'(]/static/(?!sample/)""", text), name
 
 
+def test_nothing_is_left_to_be_fetched_later():
+    """A tab may stay open for longer than its version is on the server, so the page starts with everything it needs.
+
+    (A worker is a file of its own that is fetched when it starts. It is kept
+    like the others, and whoever starts one has to get by without it anyway.)
+    """
+    for folder in ("js", "css"):
+        for name in os.listdir(os.path.join(ROOT, "static", folder)):
+            with open(os.path.join(ROOT, "static", folder, name), encoding="utf-8") as f:
+                text = f.read()
+            assert not re.search(r"""\bimport\(\s*["'`]\.""", text), f"{name}: import it at the top"
+            assert not re.search(r"""\burl\(\s*["']?(?!data:|#)""", text), f"{name}: put the picture into the page or the stylesheet"
+
+
 def test_the_files_of_another_version_are_gone_rather_than_mixed_in(client):
     answer = client.get("/static/0123456789/js/main.js")
     assert answer.status_code == 404
@@ -209,6 +223,14 @@ def test_the_page_knows_the_settings_without_asking(client):
     assert "</script><b>" not in tricky
 
 
+def test_the_page_names_the_limits_there_are(client):
+    """It says so in plain text, so that nothing has to be filled in, and nothing moves, once the page is showing."""
+    import app as web
+
+    html = client.get("/").get_data(as_text=True)
+    assert f"up to {web.MAX_DURATION_SECONDS // 60} minutes and {web.MAX_UPLOAD_BYTES // 1024 // 1024} MB" in html
+
+
 def test_modules_are_announced_so_that_they_load_side_by_side(client):
     html = client.get("/").get_data(as_text=True)
     announced = re.findall(r'<link rel="modulepreload" href="/static/\w+/js/([\w-]+\.js)">', html)
@@ -234,3 +256,24 @@ def test_texts_travel_compressed_when_the_browser_takes_it(client):
         assert client.get(address, headers={"Accept-Encoding": "gzip", "If-None-Match": packed.headers["ETag"]}).status_code == 304
     refused = client.get("/", headers={"Accept-Encoding": "gzip;q=0"})
     assert "Content-Encoding" not in refused.headers
+
+
+# ---------------------------------------------------------------------------
+# What the page makes of answers under /api/
+# ---------------------------------------------------------------------------
+
+def test_answers_are_never_stored_unless_they_say_so(client):
+    assert client.get("/api/config").headers["Cache-Control"] == "no-store"
+    assert client.get("/api/nothing").headers["Cache-Control"] == "no-store"
+
+
+def test_our_own_errors_are_json(client, monkeypatch):
+    """The page repeats a request that was answered with a web page: that is Google, while our server isn't there."""
+    import app as web
+
+    def broken():
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(web.storage, "get_store", broken)
+    answer = client.get("/api/jobs")
+    assert answer.status_code == 500 and answer.get_json()["error"]

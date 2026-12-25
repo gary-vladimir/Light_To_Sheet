@@ -132,12 +132,21 @@ def _security_headers(response):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
 @app.errorhandler(413)
 def _too_large(_):
     return jsonify({"error_type": "validation", "error": "That request is too large."}), 413
+
+
+@app.errorhandler(500)
+def _broken(_):
+    # JSON like every answer of ours: a web page with this number is Google's, sent
+    # while the server isn't there, and the browser then asks again (server.js).
+    return jsonify({"error_type": "unknown", "error": "Something went wrong on the server. Please try again."}), 500
 
 
 # ---------------------------------------------------------------------------

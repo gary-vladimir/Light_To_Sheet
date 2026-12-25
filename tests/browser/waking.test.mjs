@@ -1,0 +1,114 @@
+// Using the page while the server is still waking up, or while there is no
+// connection: nothing is lost, and people are told what they are waiting for.
+import assert from "node:assert/strict";
+import { after, afterEach, before, beforeEach, test } from "node:test";
+import { launch } from "./chrome.mjs";
+import { openGate } from "./gate.mjs";
+
+const { BASE_URL, SONG_ID } = process.env;
+const API = { of: (path) => path.startsWith("/api/") };       // the page itself comes from somewhere quicker
+let browser, gate, page;
+before(async () => { browser = await launch(); gate = await openGate(BASE_URL); });
+after(async () => { await browser.close(); await gate.close(); });
+beforeEach(async () => { gate.awake(); gate.forget(); page = await browser.page(); });
+afterEach(async () => { await page.close(); });
+
+/** What is said in one of the places for it, or "" while that isn't displayed. */
+const said = (id) => page.eval((i) => { const el = document.getElementById(i); return el.offsetParent || el.getClientRects().length ? el.textContent : ""; }, id);
+const until = (id, text) => page.waitFor((i, t) => document.getElementById(i).textContent.includes(t), { args: [id, text] });
+const quiet = () => page.waitFor(() => [...document.querySelectorAll("[data-news]")].every((el) => !el.textContent));
+const place = (selector) => page.eval((s) => document.querySelector(s).getBoundingClientRect().top, selector);
+const firstVisit = () => page.cdp("Storage.clearDataForOrigin", { origin: gate.url, storageTypes: "all" });
+
+test("the page works at once, and says what the server is doing without moving", async () => {
+  await firstVisit();
+  gate.sleep(2000, API);
+  await page.goto(gate.url);
+  await page.waitFor(() => window.video2notes);
+  const before = await place("#try-sample");
+  assert.equal(await said("start-waiting"), "", "a short wait isn't worth a word");
+  await until("start-waiting", "waking up");
+  assert.equal(await place("#try-sample"), before);
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  assert.equal(await said("start-waiting"), "");
+  assert.equal(await place("#try-sample"), before);
+  assert.deepEqual(page.problems, []);
+});
+
+test("the songs of the last visit are there before the server", async () => {
+  gate.sleep(2000, API);
+  await page.goto(gate.url);
+  await page.waitFor(() => document.querySelector("#library-list li"), { timeout: 1000 });
+  await until("songs-waiting", "waking up");
+  assert.equal(await said("start-waiting"), "", "it is said once");
+  // One is pressed: it opens as soon as the server can send it.
+  const title = await page.eval(() => document.querySelector(".song-name").textContent);
+  await page.click(".song-open");
+  assert.equal(await page.eval(() => document.querySelector(".song-when").textContent), "Opening…");
+  await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
+  assert.equal(await page.eval(() => document.querySelector("#song-title").textContent), title);
+  await page.click("#new-video");
+  assert.notEqual(await page.eval(() => document.querySelector(".song-when").textContent), "Opening…");
+  assert.deepEqual(page.problems, []);
+});
+
+test("a link to a song says that the song is being opened, and never shows the start screen", async () => {
+  await page.before(() => {
+    window.scenes = new Set();
+    const look = () => {
+      const shown = [...document.querySelectorAll("main")].find((el) => el.getClientRects().length);
+      if (shown) window.scenes.add(shown.id);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  gate.sleep(2000, API);
+  await page.goto(`${gate.url}/#${SONG_ID}`);
+  await until("opening-waiting", "waking up");
+  assert.match(await page.eval(() => document.querySelector("#opening-title").textContent), /^Opening “.+”$/);
+  await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
+  assert.deepEqual(await page.eval(() => [...window.scenes]), ["scene-opening", "scene-studio"]);
+});
+
+test("the way back is open while a song is on its way", async () => {
+  gate.sleep(1000, API);
+  await page.goto(`${gate.url}/#${SONG_ID}`);
+  await page.waitFor(() => document.querySelector("#scene-opening:not([hidden])"));
+  await page.click("#opening-back");
+  await page.sleep(1300);
+  assert.equal(await page.eval(() => document.querySelector("#app").dataset.scene), "idle");
+  assert.equal(await page.eval(() => location.hash), "");
+});
+
+test("what was pressed meanwhile is done as soon as the server is there, once", async () => {
+  gate.sleep(2000, { of: (path) => path.startsWith("/api/") || path.startsWith("/static/sample") });
+  await page.goto(gate.url);
+  await page.click("#try-sample");
+  await until("work-waiting", "waking up");
+  await page.waitFor(() => /MB of/.test(document.querySelector("#steps").textContent) || document.querySelector("#steps li[data-state=done]"));
+  await quiet();
+  assert.equal(gate.took("POST /api/uploads").length, 1);
+  await page.click("#cancel");
+  assert.deepEqual(page.problems, []);
+});
+
+test("errors of the platform don't reach anybody", async () => {
+  await firstVisit();
+  gate.fail(503, 3, API);
+  await page.goto(gate.url);
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  assert.equal(await page.eval(() => document.querySelector("#start-error").hidden), true);
+});
+
+test("without a connection there is a kind line, and everything goes on when it is back", async () => {
+  await page.goto(gate.url);
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  gate.forget();
+  await page.eval(() => { Date.now = ((now) => () => now() + 3600000)(Date.now); });      // an hour later
+  await page.network({ offline: true });
+  await page.click(".song-open");
+  await until("songs-waiting", "You're offline");
+  await page.network({ offline: false });
+  await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
+  await quiet();
+});
