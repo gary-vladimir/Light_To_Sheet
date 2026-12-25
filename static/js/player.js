@@ -202,6 +202,9 @@ export class Player extends EventTarget {
       squash.ratio.value = 5;
       this._master.connect(squash).connect(this._ctx.destination);
       this._piano = new Piano(this._ctx, this._master);
+      // An iPhone or iPad takes the sound away, for a call or when somebody looks at another
+      // app, and doesn't always give it back. The song stops then, and goes on with a press.
+      this._ctx.addEventListener("statechange", () => { if (this._ctx.state === "interrupted") this.pause(); });
     }
     return this._ctx;
   }
@@ -209,7 +212,7 @@ export class Player extends EventTarget {
   async play() {
     if (this.playing || !this.notes.length) return;
     const ctx = this._audio();
-    if (ctx.state === "suspended") await ctx.resume();
+    if (ctx.state !== "running") await ctx.resume();          // "suspended", or in Safari also "interrupted"
     if (this.playing) return;                                 // asked twice while the sound was waking up
     if (this._time >= this.end - 0.05) this.seek(this.start);
     if (this.loop && this._time >= this.loop[1] - 0.05) this.seek(this.loop[0]);

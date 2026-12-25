@@ -141,6 +141,14 @@ test("asked to play twice while the sound wakes up, it starts once", async () =>
   assert.equal(struck.length, before);
 });
 
+test("a sound that was taken away is woken up as well", async () => {
+  ctx.state = "interrupted";                       // what Safari says after a call or another app
+  await player.play();
+  assert.equal(ctx.state, "running");
+  run(1);
+  near(player.time, 1.44);
+});
+
 test("the song sounds on while the page stands still", async () => {
   await player.play();
   run(0.3);

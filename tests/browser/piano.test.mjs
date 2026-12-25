@@ -168,4 +168,22 @@ test("a song plays to its end and leaves no voice behind", async () => {
   await page.waitFor(() => window.video2notes.player._piano.voices.size === 0, { timeout: 3000 });
 });
 
+test("when the sound is taken away the song stops, and a press gets both going again", async () => {
+  await page.eval(async () => {
+    const { player } = window.video2notes, ctx = player._ctx, { get } = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, "state");
+    // Chrome has no other way to say it: as Safari does after a call, for example.
+    Object.defineProperty(ctx, "state", { get: () => (get.call(ctx) === "running" ? "running" : "interrupted") });
+    player.seek(player.start);
+    await player.play();
+    await ctx.suspend();
+  });
+  await page.waitFor(() => !window.video2notes.player.playing);
+  assert.equal(await page.eval(() => document.querySelector("#play").getAttribute("aria-label")), "Play");
+  const { time } = await page.eval(() => ({ time: window.video2notes.player.time }));
+  await page.key(" ");
+  await page.waitFor((t) => window.video2notes.player.time > t + 0.2, { args: [time] });
+  assert.equal(await page.eval(() => window.video2notes.player._ctx.state), "running");
+  await page.key(" ");
+});
+
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
