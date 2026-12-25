@@ -77,6 +77,7 @@ WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
 # All videos together. On Cloud Run this folder is in memory, and reading two of them needs the rest of it.
 ROOM_FOR_VIDEOS_BYTES = 600 * 1024 * 1024
+ROOM_AHEAD_BYTES = 50 * 1024 * 1024     # made each time when nobody says how much of a video there is to come
 LEFT_ALONE_SECONDS = 120                # after that, a video that nobody is busy with makes room for others
 UPLOAD_BLOCK_BYTES = 256 * 1024
 RATE_LIMIT_SECONDS = 15
@@ -691,15 +692,18 @@ def _fetch(url: str, upload_id: str, uid: str, on_progress) -> None:
     folder, doing = _upload_dir(upload_id), "Fetching the video from YouTube"
     about = {"uid": uid, "filename": "", "source_type": "youtube", "source_url": url}
     on_progress("download", 0.0, doing)
+    counted = 0
 
     def arriving(got: int, size: int) -> None:
+        nonlocal counted
         if max(got, size) > MAX_UPLOAD_BYTES:       # more may come than was announced, if anything was
             raise VideoError(f"That video is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB. "
                              "Download it yourself, cut out the part you need, and upload that.")
-        if not got:                                 # now it is known how large it is
+        if not counted or got > counted:            # without an announcement, it is counted as it comes
+            counted = max(size, got + ROOM_AHEAD_BYTES)
             with _uploads_lock:
-                _make_room(size, upload_id)
-                _write_upload_meta(upload_id, {**about, "size": size})
+                _make_room(counted, upload_id)
+                _write_upload_meta(upload_id, {**about, "size": counted})
         on_progress("download", got / size if size else 0.0, doing)
 
     path, title, video_id = downloader.download_youtube_video(url, folder, arriving)

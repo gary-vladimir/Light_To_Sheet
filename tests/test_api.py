@@ -820,6 +820,39 @@ def test_a_link_needs_room_too(client, link):
     _until(lambda: len(os.listdir(link.web.WORK_DIR)) == 1)
 
 
+def test_links_that_do_not_say_how_large_they_are_are_counted_as_they_come(client, link, monkeypatch):
+    """Two of them, 400 MB each. Whoever needs more when there is no room left has to go, and the other one goes on."""
+    far, go_on = threading.Event(), threading.Event()
+
+    def download(url, folder, arriving):
+        for got in range(0, 401, 10):
+            if got == 250 and url.endswith("first"):
+                far.set()
+                go_on.wait(10)
+            arriving(got * MEGABYTE, 0)
+        path = os.path.join(folder, "download.mp4")
+        with open(path, "wb") as f:
+            f.write(VIDEO)
+        return path, "A song", "abcdefghijk"
+
+    monkeypatch.setattr(link.web.downloader, "download_youtube_video", download)
+    first = client.post("/api/inspect", json={"youtube_url": "https://youtu.be/first"}, buffered=False)
+    assert far.wait(10)
+    last = _events(client.post("/api/inspect", json={"youtube_url": "https://youtu.be/second"}))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "busy")
+    _until(lambda: len(os.listdir(link.web.WORK_DIR)) == 1)                     # with what had come of it
+    go_on.set()
+    assert _events(first)[-1]["event"] == "done"
+
+
+def test_a_small_link_finds_room_beside_others_without_saying_how_large_it_is(client, link):
+    link.size = 0
+    link.go.set()
+    _announce(client, 150)
+    assert _events(client.post("/api/inspect", json=link.ask))[-1]["event"] == "done"
+    assert _announce(client, 440).status_code == 200, "once it is here, it takes no more than it has"
+
+
 # ---------------------------------------------------------------------------
 # Sign-in (production mode), with Firebase's token check stood in for
 # ---------------------------------------------------------------------------
