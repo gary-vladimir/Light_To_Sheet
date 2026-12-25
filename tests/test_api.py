@@ -477,6 +477,31 @@ def test_a_change_that_is_just_being_saved_is_not_taken_for_half_saved(client, c
     assert client.get(song).get_json()["transcription"] == changed
 
 
+@pytest.mark.parametrize("how", [{}, {"version": 2}])
+def test_whoever_no_longer_waits_for_a_change_writes_nothing(client, cloud, before_saving, monkeypatch, how):
+    """To them a change that takes long looks half saved, or not brought up to date. Putting that right would undo it."""
+    import app as web
+    from src.pipeline import FORMAT_VERSION
+
+    monkeypatch.setattr(web, "PATIENCE_SECONDS", 0.1)
+    song, answers, stored = f"/api/jobs/{_saved_song(**how)}", [], []
+
+    def meanwhile():
+        if not stored:
+            stored.append(dict(cloud.files))
+            answers.append(client.get(song))
+            own = answers[0].get_json()["transcription"]["score_version"]
+            answers.append(client.get(f"{song}/files/sheet.musicxml?version={own}"))
+            stored.append(dict(cloud.files))
+
+    with before_saving("transcription.json", meanwhile):
+        changed = client.patch(song, json={"settings": {"time_signature": "3/4"}}).get_json()["transcription"]
+    assert [answer.status_code for answer in answers] == [200, 200]
+    assert answers[0].get_json()["transcription"]["version"] == FORMAT_VERSION
+    assert stored[0] == stored[1]
+    assert client.get(song).get_json()["transcription"] == changed
+
+
 def test_a_song_without_a_score_does_not_blame_what_was_asked_for(client):
     """The page takes back what makes no sense, so that is only said when it is so."""
     from src import storage

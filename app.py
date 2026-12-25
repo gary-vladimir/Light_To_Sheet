@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
 
-from flask import Flask, Request, Response, abort, jsonify, request, send_from_directory
+from flask import Flask, Request, Response, abort, g, jsonify, request, send_from_directory
 from werkzeug.exceptions import ClientDisconnected
 from werkzeug.security import safe_join
 
@@ -175,8 +175,9 @@ def in_turn(handler):
     changes overlapped, such as a correction and a setting made within the
     same second, each would write back the song without the other. That is
     a matter of a second or two. Whatever takes much longer is stuck, and must
-    not lock everybody else out: then they go ahead. And because everyone who
-    waits keeps a thread from doing something else, only a few may.
+    not lock everybody else out: then they go ahead, and ``g.in_turn`` is false.
+    And because everyone who waits keeps a thread from doing something else, only
+    a few may.
     """
     def wrapper(user, job_id: str, *args):
         song = user["uid"], valid_id(job_id)
@@ -188,7 +189,7 @@ def in_turn(handler):
                     "error": "Several changes to this song are still under way. Try again in a moment.",
                 }), 429
             line.length += 1
-        mine = line.lock.acquire(timeout=PATIENCE_SECONDS)
+        g.in_turn = mine = line.lock.acquire(timeout=PATIENCE_SECONDS)
         try:
             return handler(user, song[1], *args)
         finally:
@@ -1046,9 +1047,13 @@ def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription)
 
 
 def _notate_again(store, uid: str, job_id: str, document: dict) -> dict:
-    """Make the score, MIDI and document of a song anew, from its notes. If that doesn't work, they stay as they are."""
+    """Make the score, MIDI and document of a song anew, from its notes. If that doesn't work, they stay as they are.
+
+    Nobody has asked for it. So it is only stored in turn, or it would undo a change that is taking long.
+    """
     try:
-        return _save_notation(store, uid, job_id, pipeline.reinterpret(document))
+        result = pipeline.reinterpret(document)
+        return _save_notation(store, uid, job_id, result) if g.in_turn else result.document
     except LibraryUnavailable:
         raise
     except Exception:
@@ -1079,8 +1084,11 @@ def _make_whole(user, job_id: str, version: str) -> None:
 
     That is so when storage gave up in the middle of saving a change: the score
     is the new one already, but the song is still the old one. If the song
-    says something else by now, it has been changed, and nothing is wrong.
+    says something else by now, it has been changed, and nothing is wrong. Out
+    of turn there is a change that takes long, and that looks just the same.
     """
+    if not g.in_turn:
+        return
     store = storage.get_store()
     document = _load_document(store, user["uid"], job_id)
     if document and document.get("score_version") == version:
