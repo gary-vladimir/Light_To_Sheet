@@ -624,7 +624,9 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
                                 content_type="application/json")
     assert not_a_number.status_code == 400
     for nothing_we_know in ('["deleted", 1]', '{"title": ', "null", b"\xff"):
-        assert client.patch(f"/api/jobs/{job_id}", data=nothing_we_know, content_type="application/json").status_code == 200
+        # Not "fine": the page would think that its corrections have arrived. And not their fault either.
+        unread = client.patch(f"/api/jobs/{job_id}", data=nothing_we_know, content_type="application/json")
+        assert (unread.status_code, unread.get_json()["error_type"]) == (400, "unreadable")
     assert _open(client, job_id) == before
 
 

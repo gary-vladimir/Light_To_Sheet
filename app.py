@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import quote
@@ -31,11 +32,12 @@ from werkzeug.exceptions import ClientDisconnected
 from werkzeug.security import safe_join
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, one_line, storage
-from src.errors import AuthError, DownloadFailedError, NotPianoError, TranscriptionError, VideoError
+from src.errors import (AuthError, DownloadFailedError, LibraryUnavailable, NotPianoError, TranscriptionError,
+                        VideoError)
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
 from src.patience import Patience
-from src.work import Stopped, Work, Works
+from src.work import Work, Works
 
 # The slow parts. Naming them here loads nothing: each is imported when it is
 # first used, or by the warm-up below. See ``src.later``.
@@ -131,6 +133,8 @@ def api(handler):
             return jsonify({"error_type": "upload_gone", "error": str(e)}), 400
         except ValueError as e:
             return jsonify({"error_type": "validation", "error": str(e)}), 400
+        except LibraryUnavailable as e:
+            return jsonify({"error_type": "unavailable", "error": str(e)}), 503
     wrapper.__name__ = handler.__name__
     return wrapper
 
@@ -636,6 +640,35 @@ def _claim_decoder(work: Work) -> None:
     raise TranscriptionError("The server is busy. Please try again in a minute.", "busy")
 
 
+# Seconds between the tries to save a song. Each may take 20 itself, so it is given up after four to
+# eight minutes. (They are counted rather than timed: without a visitor, the app may stand still.)
+SAVING_AGAIN = (5, 10, 20, 30, 30, 30, 30, 30, 30, 30)
+
+
+def _save(work: Work, on_progress, uid: str, job_id: str, meta: dict, files: dict[str, bytes]) -> dict:
+    """Put a finished song into the library. It took minutes to make, so it isn't lost as soon as that is out of reach."""
+    message = ""
+    try:
+        for pause in (0, *SAVING_AGAIN):
+            on_progress("save", 0.0, message)
+            for _ in range(pause):
+                time.sleep(1)
+                work.check()
+            try:
+                job = storage.get_store().save(uid, job_id, meta, files)
+                work.finish()                       # unless it was called off while it was being saved
+                return job
+            except LibraryUnavailable:
+                message = "Your library can't be reached just now. Trying again."
+        raise TranscriptionError("The song is finished, but it couldn't be saved, because your library can't be reached. "
+                                 "Please try again in a few minutes.", "unavailable")
+    except Exception:
+        # Given up or called off. Some of its files may have arrived.
+        with suppress(LibraryUnavailable):
+            storage.get_store().delete(uid, job_id)
+        raise
+
+
 # ---------------------------------------------------------------------------
 # A look before transcribing: where is the keyboard?
 # ---------------------------------------------------------------------------
@@ -899,7 +932,6 @@ def api_process(user):
         finally:
             _decoding.release()
 
-        on_progress("save", 0.0, "Saving to your library")
         files = {
             "transcription.json": _as_stored(result.document),
             "sheet.musicxml": result.musicxml.encode("utf-8"),
@@ -913,12 +945,7 @@ def api_process(user):
             "title": result.title, "original_title": result.title, **source,
             "summary": _summary_for_card(result.document),
         }
-        job = storage.get_store().save(uid, job_id, meta, files)
-        try:
-            work.finish()
-        except Stopped:                             # while it was being saved
-            storage.get_store().delete(uid, job_id)
-            raise
+        job = _save(work, on_progress, uid, job_id, meta, files)
         work.say("done", job=_job_payload(job, result.document))
         log.info("Job %s: %d notes in %.1fs", job_id, result.document["summary"]["notes"],
                  result.document["engine"].get("seconds", 0))
@@ -959,9 +986,11 @@ def _as_stored(document: dict) -> bytes:
 def _save_notation(store, uid: str, job_id: str, result: pipeline.Transcription) -> dict:
     """Store a re-notated transcription; returns its document."""
     store.write(uid, job_id, {
-        "transcription.json": _as_stored(result.document),
         "sheet.musicxml": result.musicxml.encode("utf-8"),
         "song.mid": result.midi,
+        # Last, because it says what the others were made from. If one of them can't be
+        # written, this is still the old one, and all of it is done again the next time.
+        "transcription.json": _as_stored(result.document),
     })
     store.update(uid, job_id, {"summary": _summary_for_card(result.document)})
     return result.document
@@ -982,6 +1011,8 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
         # together rather than showing a new document against an old score.
         try:
             document = _save_notation(store, uid, job_id, pipeline.reinterpret(document))
+        except LibraryUnavailable:
+            raise
         except Exception:
             log.exception("Job %s could not be brought up to date", job_id)
     return document
@@ -1011,9 +1042,15 @@ def api_job_update(user, job_id: str):
     are others by now, the answer is 409 with the song as it is. A page that
     is closed can't wait for the answer to the change before: it sends that
     one's corrections along as ``edits_sent``, and those are fine as well.
+
+    The page forgets what it hasn't saved yet when the answer is
+    ``validation`` (what was asked for makes no sense) or ``not_found`` (the
+    song was deleted). Whatever else goes wrong must not be called that.
     """
     body = request.get_json(silent=True)        # before its turn comes: a connection that is stuck holds up nobody
-    return _update(user, job_id, body if isinstance(body, dict) else {})
+    if not isinstance(body, dict):
+        return jsonify({"error_type": "unreadable", "error": "That request couldn't be read. Please try again."}), 400
+    return _update(user, job_id, body)
 
 
 def _changed_elsewhere(body: dict, edits: pipeline.Edits, document: dict) -> bool:
@@ -1049,8 +1086,8 @@ def _update(user, job_id: str, body: dict):
     document = _load_document(store, uid, job_id)
     renotate = "settings" in body or "edits" in body
     if renotate and document is None:
-        raise ValueError("This song was made with an older version and can't be re-notated. "
-                         "Run the video again to get sheet music.")
+        return jsonify({"error_type": "no_score", "error": "This song was made with an older version and can't be "
+                                                           "re-notated. Run the video again to get sheet music."}), 409
     if document is not None and (renotate or title is not None):
         # A new title alone also goes through here: it is printed on the score.
         settings = pipeline.Settings.from_dict(body["settings"]) if "settings" in body else None

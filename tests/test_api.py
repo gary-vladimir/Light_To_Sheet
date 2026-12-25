@@ -340,6 +340,101 @@ def test_songs_from_an_earlier_release_are_brought_up_to_date(client):
 
 
 # ---------------------------------------------------------------------------
+# When the library can't be reached
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def cloud(client, monkeypatch):
+    """The library in the cloud. ``cloud("_db", "_bucket")`` takes these parts of it out of reach, ``cloud()`` brings them back."""
+    from src import storage
+    from tests.test_storage import FakeBucket, FakeFirestore, OutOfReach
+
+    store = storage.CloudStore(FakeFirestore(), FakeBucket())
+    monkeypatch.setattr(storage, "_store", store)
+    real = {part: getattr(store, part) for part in ("_db", "_bucket")}
+
+    def out_of_reach(*parts):
+        for part in real:
+            setattr(store, part, OutOfReach() if part in parts else real[part])
+
+    out_of_reach.files = real["_bucket"].objects
+    return out_of_reach
+
+
+@pytest.mark.parametrize("parts", [("_bucket",), ("_db", "_bucket"), ()], ids=["no bucket", "nothing at all", "can't be opened"])
+def test_a_library_out_of_reach_is_not_an_empty_one(client, cloud, monkeypatch, parts):
+    """If a song looked old or gone, the page would throw away the corrections that it hasn't saved yet."""
+    from src import storage
+    from src.errors import LibraryUnavailable
+
+    job_id = _saved_song()
+    song = f"/api/jobs/{job_id}"
+    before = client.get(song).get_json()
+    asks = [
+        lambda: client.get(song),
+        lambda: client.get(f"{song}/files/sheet.musicxml"),
+        lambda: client.patch(song, json={"edits": {"deleted": [1]}}),
+        lambda: client.patch(song, json={"title": "Another"}),
+        lambda: client.delete(song),
+    ]
+    if parts != ("_bucket",):                           # those ask for no files
+        asks += [lambda: client.get("/api/jobs"), lambda: client.post("/api/process", json={"work_id": job_id, "after": 3})]
+
+    def cannot_be_opened():
+        raise LibraryUnavailable()
+
+    with monkeypatch.context() as patch:
+        cloud(*parts)
+        if not parts:
+            patch.setattr(storage, "get_store", cannot_be_opened)
+        for ask in asks:
+            answer = ask()
+            assert (answer.status_code, answer.get_json()) == (503, {
+                "error_type": "unavailable",
+                "error": "Your library can't be reached at the moment. Please try again in a minute."})
+    cloud()
+    assert client.get(song).get_json() == before
+    assert client.patch(song, json={"edits": {"deleted": [1]}}).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["transcription.json", "sheet.musicxml", "song.mid"])
+def test_a_song_that_is_only_half_written_is_put_right_the_next_time(client, cloud, monkeypatch, name):
+    from google.api_core.exceptions import ServiceUnavailable
+    from src.pipeline import FORMAT_VERSION
+    from tests.test_storage import _Blob
+
+    job_id = _saved_song(version=2)                     # opening it brings it up to date
+    path = f"users/local-dev/jobs/{job_id}/"
+    cloud.files[path + "song.mid"] = b"stale", "audio/midi"
+    upload = _Blob.upload_from_string
+
+    def stumble(blob, *args, **kwargs):
+        if blob._path == path + name:
+            raise ServiceUnavailable("Try again later")
+        upload(blob, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Blob, "upload_from_string", stumble)
+        assert client.get(f"/api/jobs/{job_id}").status_code == 503
+    assert client.get(f"/api/jobs/{job_id}").get_json()["transcription"]["version"] == FORMAT_VERSION
+    assert b"<score-partwise" in client.get(f"/api/jobs/{job_id}/files/sheet.musicxml").data
+    assert client.get(f"/api/jobs/{job_id}/files/song.mid").data.startswith(b"MThd")
+
+
+def test_a_song_without_a_score_does_not_blame_what_was_asked_for(client):
+    """The page takes back what makes no sense, so that is only said when it is so."""
+    from src import storage
+
+    job_id = "12345678-1234-4123-8123-123456789abc"
+    storage.get_store().save("local-dev", job_id, {"title": "From the first version"}, {"piano.csv": b"1,2"})
+    for what in ({"edits": {}}, {"settings": {}}):
+        answer = client.patch(f"/api/jobs/{job_id}", json=what)
+        assert (answer.status_code, answer.get_json()["error_type"]) == (409, "no_score")
+        assert "Run the video again" in answer.get_json()["error"]
+    assert client.patch(f"/api/jobs/{job_id}", json={"title": "Renamed"}).get_json()["title"] == "Renamed"
+
+
+# ---------------------------------------------------------------------------
 # When the connection breaks in the middle of a transcription
 # ---------------------------------------------------------------------------
 
@@ -515,6 +610,59 @@ def test_a_link_sent_twice_at_once_is_fetched_once(client, monkeypatch):
     assert first == second and first[-1]["event"] == "done"
     video = first[-1]["inspection"]["upload_id"]
     assert folders == [os.path.join(web.WORK_DIR, video)] and os.listdir(web.WORK_DIR) == [video]
+
+
+TROUBLE = "Your library can't be reached just now. Trying again."
+
+
+def test_a_finished_song_waits_until_the_library_is_back(client, cloud, reading, monkeypatch):
+    from src import storage
+
+    store, tries = storage.get_store(), []
+    save = store.save
+
+    def unsteady(*args):
+        tries.append(args)
+        cloud(*[(), ("_bucket",), ("_db",), ("_db", "_bucket"), ()][len(tries)])
+        return save(*args)
+
+    monkeypatch.setattr(store, "save", unsteady)
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (0,) * 5)
+    reading.finish.set()
+    events = _events(client.post("/api/process", json=reading.ask))
+    assert [e["message"] for e in events if e.get("stage") == "save"] == ["", TROUBLE, TROUBLE, TROUBLE]
+    assert events[-1]["event"] == "done" and reading.runs == 1
+    assert events[-1]["job"] == client.get(f"/api/jobs/{reading.ask['work_id']}").get_json()
+
+
+def test_a_song_that_cannot_be_saved_is_given_up_with_a_word(client, cloud, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (0, 0))
+    cloud("_db")
+    reading.finish.set()
+    last = _events(client.post("/api/process", json=reading.ask))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "unavailable")
+    assert last["error"].startswith("The song is finished, but it couldn't be saved")
+    cloud()
+    assert client.get("/api/jobs").get_json()["jobs"] == [] and cloud.files == {}, "nothing half-saved stays behind"
+    # The video is still there, so it only takes another press of the button.
+    again = _events(client.post("/api/process", json={"upload_id": reading.upload}))
+    assert again[-1]["event"] == "done"
+
+
+def test_a_song_that_waits_to_be_saved_can_be_called_off(client, cloud, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "SAVING_AGAIN", (3600,))
+    cloud("_db")
+    reading.finish.set()
+    heard = 0
+    for part in client.post("/api/process", json=reading.ask, buffered=False).response:
+        heard += len(part.splitlines())
+        if TROUBLE in part.decode():
+            break
+    client.delete(f"/api/uploads/{reading.upload}")
+    last = _events(client.post("/api/process", json={**reading.ask, "after": heard}))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "stopped")
+    cloud()
+    assert client.get("/api/jobs").get_json()["jobs"] == [] and cloud.files == {}
 
 
 def test_the_look_at_a_video_goes_on_too(client, monkeypatch):
