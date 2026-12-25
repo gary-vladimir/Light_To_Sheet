@@ -71,7 +71,7 @@ function build() {
   section.innerHTML = MARKUP;
   const find = (selector) => section.querySelector(selector);
   panel = {
-    section, title: find(".original-title"), hear: find(".original-hear"), note: find(".original-note"),
+    section, bar: find(".original-bar"), title: find(".original-title"), hear: find(".original-hear"), note: find(".original-note"),
     stage: find(".original-stage"), wait: find(".original-wait"), edge: find(".original-edge"),
     outline: find(".original-outline"), input: find(".original-file"),
   };
@@ -318,27 +318,26 @@ let fitted = "";
 /** Give the picture its size: as wide as its pane, and as high as leaves enough for what stands below. */
 function fit() {
   if (!isOpen()) return;
-  const { section, stage, edge } = panel;
+  const { bar, edge, note, stage } = panel;
   const width = stage.clientWidth, room = benches.clientHeight;
   if (!width || !room) return;
-  const alone = !small.matches && currentView() === "sheet";           // nothing stands below it
-  const resizable = Boolean(video) && !beside.matches && !alone;
-  edge.hidden = !resizable;
+  // Beside the score alone, or on a phone on its side, nothing stands below it.
+  const alone = beside.matches || (!small.matches && currentView() === "sheet");
+  edge.hidden = !video || alone;
   if (!video) { stage.style.height = ""; return; }
 
   const keyboard = currentDoc().keyboard, file = video.exact && video.el.videoWidth > 0;
   const ratio = file ? video.el.videoWidth / video.el.videoHeight : 16 / 9;
   // With the piano roll below, the keys of the video stand over those of the roll.
   let keys = [0, width];
-  if (file && !beside.matches && Math.abs(roll.canvas.clientWidth - width) < 2) {
+  if (file && !alone && Math.abs(roll.canvas.clientWidth - width) < 2) {
     const g = roll.geometry(), first = g.keyX(keyboard.midi_low + roll.transpose), last = g.keyX(keyboard.midi_high + roll.transpose);
     keys = [first[0], last[0] + last[1]];
   }
   const picture = file ? pictureOver(keys, keyboard, ratio) : { height: width / ratio };
-  const others = section.clientHeight - stage.clientHeight;             // the bar above it, a line of text
-  const height = beside.matches ? room - others
-    : heightOf({ whole: picture.height, room: room - others, below: alone ? 0 : 200, share: alone ? 100 : share(),
-        least: file ? 120 : 200 });
+  const left = room - bar.offsetHeight - note.offsetHeight;
+  const height = alone ? left : heightOf({ whole: picture.height, room: left, below: 200, share: share(),
+    usual: small.matches && currentView() === "both" ? 30 : 42, least: file ? 120 : 200 });
   const now = [width, height, picture.width, picture.left].join();
   edge.setAttribute("aria-valuenow", String(Math.round((height / room) * 100)));
   if (now === fitted) return;

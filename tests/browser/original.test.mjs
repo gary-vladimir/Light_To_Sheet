@@ -76,10 +76,13 @@ test("it covers nothing, at any size", async () => {
     for (const view of ["roll", "both", "sheet"]) {
       if (await page.eval((view) => { const tab = document.querySelector(`#tab-${view}`); if (tab.hidden) return true; tab.click(); return false; }, view)) continue;
       await page.sleep(120);
-      const [video, ...panes] = await page.eval(() => ["#original", "#roll-pane", "#sheet-pane"].map((s) => document.querySelector(s))
-        .filter((el) => el.offsetParent).map((el) => { const b = el.getBoundingClientRect(); return { name: el.id, l: b.left, t: b.top, r: b.right, b: b.bottom }; }));
+      const [stage, picture, close, video, ...panes] = await page.eval(() => [".original-stage", ".original-stage video", ".original-close", "#original", "#roll-pane", "#sheet-pane"]
+        .map((s) => document.querySelector(s)).filter((el) => el.offsetParent)
+        .map((el) => { const b = el.getBoundingClientRect(); return { name: el.id, l: b.left, t: b.top, r: b.right, b: b.bottom }; }));
       const where = `${size.width} × ${size.height}, ${view}`;
-      assert.ok(video.b - video.t >= 150 && video.r - video.l >= 200 && video.b <= size.height, `${where}: the video is ${video.r - video.l} × ${video.b - video.t}`);
+      const high = Math.min(stage.b, picture.b) - Math.max(stage.t, picture.t);
+      assert.ok(high >= 120 && stage.r - stage.l >= 200 && stage.b <= size.height, `${where}: ${stage.r - stage.l} × ${high} of the picture show`);
+      assert.ok(close.r <= video.r && close.b - video.t <= 48, `${where}: the bar is one line`);
       for (const p of panes) {
         assert.ok(p.r <= video.l + 1 || p.l >= video.r - 1 || p.b <= video.t + 1 || p.t >= video.b - 1, `${where}: it covers the ${p.name}`);
         assert.ok(p.b - p.t >= 150 && p.b <= size.height + 1, `${where}: ${p.b - p.t} pixels are left for the ${p.name}`);
