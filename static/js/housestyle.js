@@ -7,6 +7,7 @@
 /** Mend the library itself, once, as soon as it is there. */
 export function mend(library) {
   mendText(library);
+  mendTitle(library);
   mendRests(library);
   mendColumns(library);
   mendWidths(library);
@@ -23,6 +24,67 @@ export function mend(library) {
 function mendText({ VexFlowConverter }) {
   const { font } = VexFlowConverter;
   VexFlowConverter.font = (...asked) => font.apply(VexFlowConverter, asked).replace(`'${FONTS}'`, FONTS);
+}
+
+/**
+ * Titles from the web are long. The library writes any title in one line, and
+ * lets both ends of it run off the paper. Here it is broken between words into
+ * two lines; if these are too long its letters get smaller, and then there is a
+ * third. This happens at every drawing, so it suits the width of each.
+ */
+function mendTitle({ VexFlowMusicSheetCalculator, GraphicalLabel, Label }) {
+  const { prototype: calculator } = VexFlowMusicSheetCalculator, { calculateSheetLabelBoundingBoxes } = calculator;
+  calculator.calculateSheetLabelBoundingBoxes = function () {
+    calculateSheetLabelBoundingBoxes.call(this);
+    const { rules, graphicalMusicSheet: sheet } = this;
+    if (!sheet.Title) return;
+    const { Label: whole } = sheet.Title, room = sheet.ParentMusicSheet.pageWidth - 2 * BESIDE_TITLE;
+    // Emoji are the wider the smaller they are. Measured in small print, they have room at any size.
+    const widthOf = (text) => VexFlowMusicSheetCalculator.TextMeasurer.computeTextWidthToHeightRatio(text, whole.font, whole.fontStyle, whole.fontFamily, 10);
+    const { lines, height } = breakTitle(whole.text, room, widthOf);
+    const broken = Object.assign(new Label(), whole, { text: lines.join("\n") });     // the next drawing needs it whole again
+    sheet.Title = new GraphicalLabel(broken, height, whole.textAlignment, rules);
+    sheet.Title.setLabelPositionAndShapeBorders();
+    rules.SheetTitleHeight = height * lines.length;       // the room that is kept for it
+  };
+}
+
+/** Where to break a title that has this much room, and how high its letters are. widthOf tells how wide a text is when they are 1 high. */
+function breakTitle(title, room, widthOf) {
+  const words = title.trim().split(/\s+(?![-–—|]\s)/);        // a dash stays with the word before it
+  /** How many letters fit, with something behind them. */
+  const fit = (letters, most, end = "") => {
+    let fits = 1, tooMany = letters.length + 1;
+    while (tooMany - fits > 1) {
+      const middle = (fits + tooMany) >> 1;
+      if (widthOf(letters.slice(0, middle).join("") + end) <= most) fits = middle; else tooMany = middle;
+    }
+    return fits;
+  };
+  /** Line after line, each as full as it gets. A word that is wider than a line is cut. */
+  const fill = (most) => {
+    const lines = [];
+    for (const word of words) {
+      const longer = lines.length ? `${lines[lines.length - 1]} ${word}` : word;
+      if (widthOf(longer) <= most) lines.splice(-1, 1, longer);
+      else for (const rest = [...word]; rest.length;) lines.push(rest.splice(0, fit(rest, most)).join(""));
+    }
+    return lines;
+  };
+  for (const [height, count] of TITLES) {
+    const most = room / height, needed = fill(most).length;
+    if (needed > count) continue;
+    // Lines of about the same length look better than a full one and a single word. So they get as narrow as they can.
+    let narrow = Math.min(most, Math.max(...words.map(widthOf))), wide = most;
+    for (let i = 0; i < 8; i++) {
+      const middle = (narrow + wide) / 2;
+      if (fill(middle).length > needed) narrow = middle; else wide = middle;
+    }
+    return { lines: fill(wide), height };
+  }
+  const [height, count] = TITLES[TITLES.length - 1], most = room / height, lines = fill(most);
+  const last = [...lines.slice(count - 1).join(" ")];
+  return { lines: [...lines.slice(0, count - 1), `${last.slice(0, fit(last, most, "…")).join("").trimEnd()}…`], height };
 }
 
 function mendRests({ AccidentalCalculator, ClefEnum, VexFlowConverter }) {
@@ -226,6 +288,8 @@ function mendPedal({ VexFlowMusicSheetCalculator: { prototype: calculator } }) {
 
 const FONTS = "Times New Roman, STIXGeneral, Arial Unicode MS, Apple Symbols, Segoe UI Symbol, serif";
 // Distances are in staff spaces, the unit of an engraver and of the library.
+const TITLES = [[4, 2], [3.4, 2], [2.8, 3]];  // how high the letters are, and how many lines there may be of them
+const BESIDE_TITLE = 2;
 const ABOVE_PEDAL = 0.6, HALF_A_HEAD = 0.6;
 const BETWEEN_NAMES = 1;
 const BEFORE_NOTES = 0.5, AFTER_NOTES = 1;   // what the library leaves free in a bar

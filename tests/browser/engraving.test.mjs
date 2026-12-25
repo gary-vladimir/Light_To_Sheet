@@ -12,6 +12,13 @@ before(async () => {
   browser = await launch();
   page = await browser.page({ width: 1280, height: 800 });
   await openSong(page, BASE_URL, SONG_ID);
+  await page.eval(() => {
+    /** The lines of the title on this page, and how many pixels of paper are left beside each. (Bar numbers are written like it.) */
+    window.titleOn = (svg) => [...svg.querySelectorAll(":scope > .vf-text text")].filter((text) => /\D/.test(text.textContent)).map((line) => {
+      const box = line.getBoundingClientRect(), paper = svg.getBoundingClientRect();
+      return { text: line.textContent, beside: Math.min(box.left - paper.left, paper.right - box.right) };
+    });
+  });
 });
 after(() => browser.close());
 
@@ -22,7 +29,7 @@ after(() => browser.close());
  * With fingers there are some for whole chords, which takes room; and beside the
  * highest of them a name stands where the right hand strikes nothing.
  */
-function piece(bars, { fingers = false } = {}) {
+function piece(bars, { fingers = false, title = "Made up" } = {}) {
   const long = ["B", -1, "major-seventh", "maj7", "F"], longToo = ["F", 1, "minor-seventh", "m7", "C"], short = ["G", 0, "diminished", "dim"];
   const name = ([root, alter, kind, text, bass]) => `<harmony><root><root-step>${root}</root-step><root-alter>${alter}</root-alter></root>
     <kind text="${text}">${kind}</kind>${bass ? `<bass><bass-step>${bass}</bass-step></bass>` : ""}<staff>1</staff></harmony>`;
@@ -48,7 +55,7 @@ function piece(bars, { fingers = false } = {}) {
     <clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>`;
   const all = Array.from({ length: bars }, (_, i) => `<measure number="${i + 1}">${i ? "" : start}${above[i % 4]}<backup><duration>4</duration></backup>
     ${pedal(i ? "change" : "start")}${left[i % 8] ?? below("C3")}${i === bars - 1 ? pedal("stop") : ""}</measure>`);
-  return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>Made up</work-title></work>
+  return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>${title}</work-title></work>
     <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${all.join("")}</part></score-partwise>`;
 }
 
@@ -163,7 +170,7 @@ test("there is more air between two lines of music than within one", async () =>
   assert.ok(Math.min(...air) > 2, `${Math.min(...air)} spaces between two lines`);
 });
 
-/** Print a piece. For every page: the height of a staff in mm, what is between its systems, and how many chord names touch a finger number. */
+/** Print a piece. For every page: its title, the height of a staff in mm, what is between its systems, and how many chord names touch a finger number. */
 async function print(bars, kind) {
   await show(bars, kind);
   await page.eval(() => addEventListener("beforeprint", () => {
@@ -175,6 +182,7 @@ async function print(bars, kind) {
       const fingers = texts(/^[1-5]$/), over = (a, b) => a.left < b.right && b.left < a.right && Math.abs(a.top + a.bottom - b.top - b.bottom) < (a.height + b.height) / 2;
       const high = (five) => five[4] - five[0], between = lines.map((_, i) => i).filter((i) => i && i % 2 === 0);
       return {
+        title: window.titleOn(svg),
         staff: 186 * high(lines[0]) / paper.width,
         inside: ink.every((box) => box.top >= paper.top - air && box.bottom <= paper.bottom && box.left >= paper.left && box.right <= paper.right),
         foot: (Math.max(...ink.map((box) => box.bottom)) - paper.top) / paper.height,
@@ -212,6 +220,27 @@ test("the notes are printed smaller to save a page, and none is pulled apart", a
       assert.equal(touching, 0, `${bars} bars: on page ${i + 1} ${touching} chord names touch a finger number`);
       assert.ok(Math.max(0, ...white) < 1.05, `${bars} bars: on page ${i + 1} there is ${white} times a system between two`);
     });
+  }
+});
+
+test("a long title is broken into lines that fit on the paper, however wide it is", async () => {
+  const usual = "River Flowing Home - Easy Piano Tutorial (Synthesia)", endless = "🎵Evening".repeat(22);
+  const check = (lines, title, where) => {
+    const text = lines.map((line) => line.text);
+    assert.ok(lines.length >= 1 && lines.length <= 3, `${where}: ${lines.length} lines`);
+    for (const { text: line, beside } of lines) assert.ok(beside > 5, `${where}: “${line}” has ${beside} pixels beside it`);
+    if (title === usual) assert.equal(text.join(" "), usual, `${where}: ${text.join(" / ")}`);
+    else assert.ok(text.join("") === title || text.at(-1).endsWith("…"), `${where}: something is missing, and nothing says so`);
+  };
+  await page.eval(() => document.querySelector("#tab-sheet").click());
+  for (const title of [usual, endless]) {
+    await show(BARS, { title });
+    for (const width of [1280, 820, 375]) {
+      await page.size({ width, height: 800 });
+      await engraved();
+      check(await page.eval(() => window.titleOn(document.querySelector("#osmd svg"))), title, `${width} pixels`);
+    }
+    check((await print(BARS, { title }))[0].title, title, "printed");
   }
 });
 
