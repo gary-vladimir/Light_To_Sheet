@@ -340,14 +340,8 @@ export class RollView {
 
   // ---- drawing --------------------------------------------------------
   draw() {
-    const ctx = this.ctx;
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const { ctx } = this, { w, h, laneH, keysH, time: t, yOf } = this.geometry();
     if (!w || !h) return;
-    const keysH = this._keysH(h);
-    const laneH = h - keysH;
-    const t = this.player.time;
-    const pps = laneH / this.window;
-    const yOf = (time) => laneH - (time - t) * pps;
 
     ctx.fillStyle = "#050508";
     ctx.fillRect(0, 0, w, h);

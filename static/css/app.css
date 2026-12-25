@@ -912,7 +912,7 @@ kbd {
   .song-title { font-size: 1.2rem; }
   .head-end { flex: none; gap: 4px; }
   .studio-head:has(.song-title:focus) .view-switch { display: none; }      /* a new name wants more room than is left there */
-  .song-panel { right: 0; width: 360px; }
+  .song-panel { width: 360px; }
   .pane-bar { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
 
   /* The paper reaches from edge to edge. It would lie on the frame around it, so it has the frame itself. */
