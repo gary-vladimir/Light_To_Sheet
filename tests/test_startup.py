@@ -40,7 +40,8 @@ SIGN_IN = {"GOOGLE_CLOUD_PROJECT": "demo", "FIREBASE_AUTH_EMULATOR_HOST": "127.0
 def _environment(tmp_path, **more) -> dict:
     """Ours, without anything that could lead to a real Google account."""
     mine = {name: value for name, value in os.environ.items()
-            if name not in ("DEBUG", "GCS_BUCKET", "DOWNLOAD_PROXY_URL", "GOOGLE_APPLICATION_CREDENTIALS")}
+            if name not in ("DEBUG", "GCS_BUCKET", "DOWNLOAD_PROXY_URL", "GOOGLE_APPLICATION_CREDENTIALS",
+                            "FIREBASE_AUTH_EMULATOR_HOST")}
     return {**mine, "CLOUDSDK_CONFIG": str(tmp_path / "no-account"), **more}
 
 
@@ -53,6 +54,34 @@ def fresh(tmp_path):
         assert done.returncode == 0, done.stderr
         return json.loads(done.stdout.splitlines()[-1])
     return run
+
+
+# Firebase as deployed, but without an account, and with ``internet`` in Google's place:
+# the keys that sign-ins are signed with, or nothing while it can't be reached.
+FIREBASE = """
+import json
+import firebase_admin, requests
+from firebase_admin import credentials
+from google.auth.credentials import AnonymousCredentials
+
+class Nobody(credentials.Base):
+    def get_credential(self):
+        return AnonymousCredentials()
+
+begin = firebase_admin.initialize_app
+firebase_admin.initialize_app = lambda: begin(Nobody(), {"projectId": "demo"})
+asked, internet = [], {"keys": {}}
+
+def request(session, method, url, **how):
+    asked.append(url)
+    if "keys" not in internet:
+        raise requests.ConnectionError("Google can't be reached")
+    answer = requests.Response()
+    answer.status_code, answer._content = 200, json.dumps(internet["keys"]).encode()
+    return answer
+
+requests.Session.request = request
+"""
 
 
 def _token(uid: str, project: str = "demo") -> str:
@@ -247,32 +276,62 @@ def test_who_needs_the_engine_meanwhile_waits_for_it(fresh, tmp_path, monkeypatc
 
 def test_googles_keys_are_there_before_the_first_sign_in(fresh):
     """They come with the check of a token that is bound to fail, so this depends on how Firebase goes about it."""
-    asked = fresh("""
-        import json
-        import firebase_admin, requests
-        from firebase_admin import credentials
-        from google.auth.credentials import AnonymousCredentials
-
-        class Nobody(credentials.Base):
-            def get_credential(self):
-                return AnonymousCredentials()
-
-        begin = firebase_admin.initialize_app
-        firebase_admin.initialize_app = lambda: begin(Nobody(), {"projectId": "demo"})
-        asked = []
-
-        def request(session, method, url, **how):
-            asked.append(url)
-            answer = requests.Response()
-            answer.status_code, answer._content = 200, b"{}"
-            return answer
-
-        requests.Session.request = request
+    asked = fresh(FIREBASE + textwrap.dedent("""
         from src import signin
         signin.fetch_keys()
         print(json.dumps(asked))
-    """)
+    """))
     assert asked == ["https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"]
+
+
+def test_only_who_is_not_signed_in_is_told_to_sign_in(fresh, tmp_path):
+    """If Google can't be reached, or a library can't be loaded, that says nothing about the person."""
+    answers = fresh(FIREBASE + textwrap.dedent(f"""
+        import importlib, time
+        from cryptography.hazmat.primitives import serialization as pem
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from google.auth import crypt, jwt
+        import app
+        from src import storage
+
+        storage._store = storage.LocalStore({str(tmp_path / "library")!r})
+
+        def new_key():
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            internet["keys"]["ours"] = key.public_key().public_bytes(
+                pem.Encoding.PEM, pem.PublicFormat.SubjectPublicKeyInfo).decode()
+            return crypt.RSASigner.from_string(key.private_bytes(
+                pem.Encoding.PEM, pem.PrivateFormat.TraditionalOpenSSL, pem.NoEncryption()), key_id="ours")
+
+        def songs(key, age=60):
+            made = int(time.time()) - age
+            token = jwt.encode(key, {{"iss": "https://securetoken.google.com/demo", "aud": "demo", "sub": "ana",
+                                     "iat": made, "exp": made + 3600}}).decode()
+            answer = app.app.test_client().get("/api/jobs", headers={{"Authorization": "Bearer " + token}})
+            return [answer.status_code, answer.get_json().get("error_type")]
+
+        load, answers = importlib.import_module, {{}}
+        forged, key = new_key(), new_key()
+
+        def broken(name):
+            raise MemoryError if name == "src.signin" else ImportError(name)
+
+        importlib.import_module = broken
+        answers["cannot be loaded"] = songs(key)
+        importlib.import_module = load
+        answers["signed in"] = songs(key)
+        answers["expired"] = songs(key, age=7200)
+        answers["forged"] = songs(forged)
+        keys = internet.pop("keys")
+        answers["cannot be reached"] = songs(key)
+        internet["keys"] = keys
+        answers["signed in as before"] = songs(key)
+        print(json.dumps(answers))
+    """))
+    assert answers == {
+        "cannot be loaded": [503, "unavailable"], "signed in": [200, None],
+        "expired": [401, "auth"], "forged": [401, "auth"],
+        "cannot be reached": [503, "unavailable"], "signed in as before": [200, None]}
 
 
 def test_the_first_sign_ins_after_waking_up_work(fresh, tmp_path):

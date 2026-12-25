@@ -10,17 +10,30 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 
 import firebase_admin
 import google.auth.compute_engine       # noqa: F401 (else the first question to Google would import it)
 from firebase_admin import auth
 
+from .errors import AuthError
+
+log = logging.getLogger(__name__)
+
 firebase_admin.initialize_app()
 
 
 def check(token: str) -> dict:
-    """What Google says about the person who sent ``token``. Raises if it is not valid (any more)."""
-    return auth.verify_id_token(token)
+    """What Google says about the person who sent ``token``.
+
+    Raises ``AuthError`` if it is not a valid sign-in (any more). Any other
+    error says nothing about that: then it could not be checked.
+    """
+    try:
+        return auth.verify_id_token(token)
+    except auth.InvalidIdTokenError as e:           # which includes expired and revoked ones
+        log.warning("A sign-in was refused: %s", type(e).__name__)
+        raise AuthError("Your sign-in has expired. Please sign in again.") from e
 
 
 def fetch_keys() -> None:

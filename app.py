@@ -29,7 +29,7 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory,
 from werkzeug.security import safe_join
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, storage
-from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
+from src.errors import AuthError, DownloadFailedError, NotPianoError, TranscriptionError, VideoError
 from src.later import Later, WarmUp
 from src.page import VERSION_LENGTH, Page, page_settings
 
@@ -76,26 +76,18 @@ if not AUTH_ENABLED:
     log.warning("DEBUG is on: sign-in is disabled and everyone shares one local library")
 
 
-class AuthError(Exception):
-    pass
-
-
 class UploadGone(ValueError):
     """The uploaded video is no longer on this server; the browser may send it again."""
 
 
 def current_user() -> dict:
-    """Decoded claims of the caller. Raises ``AuthError`` if not signed in."""
+    """Decoded claims of the caller. Raises ``AuthError`` if not signed in, and others if that can't be checked."""
     if not AUTH_ENABLED:
         return {"uid": "local-dev", "email": "dev@localhost"}
-    header = request.headers.get("Authorization", "")
-    if not header.startswith("Bearer "):
+    kind, _, token = request.headers.get("Authorization", "").partition(" ")
+    if kind != "Bearer" or not token.strip():
         raise AuthError("Please sign in first.")
-    try:
-        return signin.check(header.split("Bearer ", 1)[1])
-    except Exception as e:
-        log.warning("A sign-in was refused: %s", type(e).__name__)      # or could not be checked
-        raise AuthError("Your sign-in has expired. Please sign in again.") from e
+    return signin.check(token.strip())
 
 
 def api(handler):
@@ -105,6 +97,12 @@ def api(handler):
             user = current_user()
         except AuthError as e:
             return jsonify({"error_type": "auth", "error": str(e)}), 401
+        except Exception:
+            # Google's keys can't be fetched, say, or the library for it can't be loaded.
+            # That isn't the person's fault, and signing in again wouldn't help.
+            log.exception("A sign-in could not be checked")
+            return jsonify({"error_type": "unavailable", "error": "Your sign-in can't be checked at the moment. "
+                                                                  "Please try again in a minute."}), 503
         try:
             return handler(user, *args, **kwargs)
         except UploadGone as e:
