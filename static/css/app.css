@@ -815,14 +815,19 @@ kbd {
 @media (pointer: coarse) {
   /* A finger needs 40 pixels. Pills and links keep their looks and catch it around them. */
   .studio .icon-btn { min-width: 40px; min-height: 40px; }
-  .heads-up summary, .studio-tools button, .studio .check { min-height: 40px; }
-  .view-switch button, .choice button, .menu-btn, .in-force,
-  .studio .field select, .studio .field input[type="number"], .studio .stepper button, .studio .stepper output { height: 40px; }
+  .heads-up summary, .studio-tools button, .check { min-height: 40px; }
+  .view-switch button, .choice button, .menu-btn, .in-force, .align-tools input[type="range"],
+  :is(.studio, .align) :is(.field select, .field input[type="number"], .stepper button, .stepper output) { height: 40px; }
   .brand, .link-btn, .hand, :is(.quiet-btn, .studio .toggle):not(.song-panel *) { position: relative; }      /* a menu's rows touch */
   :is(.brand, .link-btn, .hand, :is(.quiet-btn, .studio .toggle):not(.song-panel *))::after { content: ""; position: absolute; inset: -8px -3px; }
   @container (max-width: 520px) { #fix-mode::after { inset: -3px; } }
   .loop-range input, .volume input { height: 40px; }
-  .studio .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
+  :is(.studio, .align) .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
+  .align-track input { inset: -7px 0; height: 40px; }
+  .align-edge { width: 40px; margin-left: -20px; }
+  .align-edge::before { left: 14px; }
+  .align-line { height: 40px; margin-top: -20px; }
+  .align-line::before { top: 14px; }
   .home { min-width: 40px; justify-content: center; }
 }
 @media (max-width: 1060px) {
