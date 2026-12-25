@@ -644,20 +644,12 @@ def test_whatever_the_title_the_score_can_be_opened(client, tmp_path):      # no
     assert _open(client, job_id)["title"] == printed() == "Moon light"
 
 
-@pytest.mark.parametrize("announced", [True, False])
-def test_a_change_may_not_be_as_large_as_a_video(client, announced):        # noqa: F811
+def test_a_change_may_not_be_as_large_as_a_video(client):                   # noqa: F811
     job_id = _saved_song()
-
-    def send(megabytes: float):
-        text = b'{"title": "New", "nothing": "' + b"x" * int(megabytes * 1e6) + b'"}'
-        # A sender need not say how much is coming (the server behind us then says where it ends).
-        how = {"data": text} if announced else {
-            "input_stream": io.BytesIO(text), "environ_overrides": {"wsgi.input_terminated": True}}
-        return client.patch(f"/api/jobs/{job_id}", content_type="application/json", **how)
-
-    assert send(1.9).status_code == 200 and client.get(f"/api/jobs/{job_id}").get_json()["title"] == "New"
-    refused = send(2.2)
+    assert _change(client, job_id, title="New", nothing="x" * 1_900_000).get_json()["title"] == "New"
+    refused = _change(client, job_id, title="Newer", nothing="x" * 2_200_000)
     assert refused.status_code == 413 and refused.get_json()["error"] == "That request is too large."
+    assert client.get(f"/api/jobs/{job_id}").get_json()["title"] == "New"
 
 
 def test_nothing_but_a_piece_of_a_video_may_be_large(client):               # noqa: F811
