@@ -472,6 +472,7 @@ button { cursor: pointer; }
 
 .head-end { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .studio-tools { display: flex; gap: 8px; }
+.head-end > .studio-tools small { display: none; }        /* what they are good for is said in the menu */
 .song-menu { position: relative; }
 .menu-btn {
   display: inline-flex; align-items: center; gap: 4px;

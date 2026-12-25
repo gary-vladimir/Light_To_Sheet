@@ -16,7 +16,7 @@ import { currentDoc, on, player, sheet, state } from "./studio.js";
 import { SheetView } from "./sheet.js";
 import { fitPages, foldOf, layoutFor, pageOf, SIZES, spreadOf, systemsOf, viewAt } from "./pages.js";
 
-const dialog = $("stand"), screen = $("stand-screen"), sheets = $("stand-sheets"), tools = $("stand-tools");
+const dialog = $("stand"), surface = $("stand-screen"), sheets = $("stand-sheets"), tools = $("stand-tools");
 
 const BY_HAND = 220, BY_ITSELF = 480;      // how long a turn takes, in ms
 const LINGER = 3000;                       // how long the tools stay when nothing moves
@@ -27,11 +27,12 @@ const make = (className, tag = "div") => Object.assign(document.createElement(ta
 const playhead = make("playhead"), barCursor = make("bar-cursor");
 
 let plan = { columns: 1, width: 0, zoom: 1 };       // how the score is set, see layoutFor
-let room = { side: 0, top: 0, height: 0 };          // the margins, and how high the music may be
+let room = { side: 0, top: 0, width: 0, height: 0 };          // the margins, and how much there is between them
 let pieces = [];                                    // the systems, cut out: { first, last, y, height, svg }
 let pages = [], leaves = [];                        // see pagesOf; the sheets they are on
 let panes = [];                                     // one or two piles of sheets
 let shown = [];                                     // what is on the screen: [{ page, over }], see viewAt
+let ready = false;                                  // whether the score of the open song has arrived
 let engraved = "";                                  // the width and size the pieces were made at
 let anchor = 0;                                     // the bar to stay at when everything is laid out again
 
@@ -47,6 +48,9 @@ const score = new SheetView({
 // Laying out the pages
 // ============================================================
 let asked = 0, busy = false;
+
+/** How the score is set at one of the sizes. */
+const planAt = (i) => layoutFor(room.width, room.height, SIZES[i], { gutter: 2 * room.side, dots: window.devicePixelRatio || 1 });
 
 /** Lay out the pages for the screen as it is now, staying at the same bar. */
 async function layOut() {
@@ -66,15 +70,15 @@ async function layOut() {
 async function layOutOnce() {
   const width = sheets.clientWidth, height = sheets.clientHeight;
   if (!width || !height) return;
-  const side = Math.round(clamp(width * 0.03, 8, 36));
-  room = { side, top: Math.round(clamp(height * 0.022, 8, 22)), height: 0 };
-  room.height = height - room.top - 6;
-  plan = layoutFor(width - 2 * side, room.height, SIZES[size], { gutter: 2 * side, dots: window.devicePixelRatio || 1 });
+  const side = Math.round(clamp(width * 0.03, 8, 36)), top = Math.round(clamp(height * 0.022, 8, 22));
+  room = { side, top, width: width - 2 * side, height: height - top - 6 };
+  plan = planAt(size);
 
-  if (!sheet.xml || score.xml !== sheet.xml || engraved !== `${plan.width} ${plan.zoom}`) {
+  if (!ready || score.xml !== sheet.xml || engraved !== `${plan.width} ${plan.zoom}`) {
     showBlank(width, height);
-    if (!sheet.xml) return;                         // it is on its way: "engraved" comes back here
+    if (!ready) return;                             // it is on its way: "engraved" comes back here
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));      // let the empty paper be seen
+    if (!dialog.open || !ready) return;
     // Engraving takes the whole machine for a moment; music that plays meanwhile would stumble.
     const playing = player.playing;
     if (playing) player.pause();
@@ -120,22 +124,30 @@ function cut() {
   }
 }
 
+/** Clear the stand. */
+function putAway() {
+  for (const pane of panes) pane.el.remove();
+  pages = [];
+  leaves = [];
+  panes = [];
+  shown = [];
+  followed = "";
+  showNumber();
+}
+
 /** Put the pieces on sheets, and show the one with the bar we were at. */
 function setPages(width, height) {
   const zoom = plan.zoom;
-  leaves = [];
-  shown = [];
-  followed = "";
+  putAway();
   let title = height > 480 && pieces.length ? titleOf(width / plan.columns) : null;
   if (title && title.height + pieces[0].height > room.height) title = null;
   pages = fitPages(pieces, { height: room.height, gap: 12 * zoom, spread: 110 * zoom, head: title ? title.height : 0 });
-  for (const pane of panes) pane.el.remove();
+  if (!pages.length) return;                        // it couldn't be engraved, and the paper says so
   panes = Array.from({ length: plan.columns }, () => new Pane(height));
   sheets.prepend(...panes.map((pane) => pane.el));
   sheets.classList.toggle("two", plan.columns > 1);
   pages.forEach((page, i) => { leaves[i] = new Leaf(page, i ? null : title); });
-  if (!pages.length) { showNumber(); return; }
-  screen.classList.remove("waiting");
+  surface.classList.remove("waiting");
   show(player.playing ? viewNow() : spreadOf(pageOf(pages, anchor), plan.columns), 0);
   state.dirty = true;                               // puts the playhead in its place
 }
@@ -168,9 +180,15 @@ function showBlank(width, height) {
   const blank = make("stand-blank");
   blank.innerHTML = `<svg width="${width}" height="${height}"><path d="${lines}"/></svg>`;
   sheets.prepend(blank);
-  $("stand-status").textContent = "Engraving…";
-  $("stand-status").hidden = false;
-  screen.classList.add("waiting");
+  say("Engraving…");
+  surface.classList.add("waiting");
+}
+
+function say(text, isError = false) {
+  const line = $("stand-status");
+  line.textContent = text;
+  line.hidden = false;
+  line.classList.toggle("error", isError);
 }
 
 // ============================================================
@@ -288,8 +306,9 @@ function show(view, duration) {
 function showNumber() {
   const numbers = shown.map((v) => v.page + 1).filter((n) => n <= pages.length).sort((a, b) => a - b);
   $("stand-number").textContent = numbers.length ? `${numbers.join("–")} / ${pages.length}` : "";
-  $("stand-back").disabled = !numbers.length || (numbers[0] === 1 && !halfway());
-  $("stand-on").disabled = !numbers.length || (numbers[numbers.length - 1] === pages.length && !halfway());
+  // Not "disabled": a swipe may still begin there.
+  $("stand-back").setAttribute("aria-disabled", String(!numbers.length || (numbers[0] === 1 && !halfway())));
+  $("stand-on").setAttribute("aria-disabled", String(!numbers.length || (numbers[numbers.length - 1] === pages.length && !halfway())));
 }
 
 /** Whether the next page is showing already, but not all of it. */
@@ -397,7 +416,7 @@ player.addEventListener("ended", () => { if (dialog.open) showTools(); });
 // ============================================================
 // Opening and closing
 // ============================================================
-let lock = null, themeBefore = "", goneFull = false;
+let lock = null, themeBefore = "", goneFull = false, opener = null;
 const theme = document.querySelector('meta[name="theme-color"]');
 
 async function open() {
@@ -405,29 +424,38 @@ async function open() {
   const place = sheet.place(player.time);
   anchor = place ? place.index : 0;
   themeBefore = theme ? theme.content : "";
+  opener = document.activeElement;
+  putAway();                                        // what is left from last time may be another song, or another place
   dialog.showModal();
+  history.pushState({ stand: true }, "");           // a phone's "back" closes the stand, not the app
   sheets.focus({ preventScroll: true });
   state.covered = true;
   dress();
   showTools();
   stayAwake();
   // The whole screen where that exists (not on an iPhone); the window otherwise.
-  const full = screen.requestFullscreen && document.fullscreenEnabled
-    ? screen.requestFullscreen({ navigationUI: "hide" }).then(() => { goneFull = true; }, () => {}) : null;
+  const full = surface.requestFullscreen && document.fullscreenEnabled
+    ? surface.requestFullscreen({ navigationUI: "hide" }).then(() => { goneFull = true; }, () => {}) : null;
   await Promise.race([full, new Promise((r) => setTimeout(r, 900))]);
   if (dialog.open) sizes.observe(sheets);           // lays the pages out, now and whenever there is another size
 }
 
-dialog.addEventListener("close", () => {
+dialog.addEventListener("close", async () => {
   sizes.disconnect();
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   goneFull = false;
   if (lock) lock.release().catch(() => {});
   lock = null;
   if (theme) theme.content = themeBefore;
   state.covered = false;
   state.dirty = true;                               // the studio catches up
+  if (history.state && history.state.stand) history.back();
+  // The browser gives the focus back, but not while something fills the screen: nothing else can have it then.
+  if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+  if (dialog.open) return;
+  opener.focus({ preventScroll: true });
+  if (opener !== document.body && document.activeElement !== opener) $("song-more").focus({ preventScroll: true });      // it was in the menu
 });
+window.addEventListener("popstate", (e) => { if (!(e.state && e.state.stand)) dialog.close(); });
 document.addEventListener("fullscreenchange", () => {
   if (goneFull && !document.fullscreenElement) dialog.close();
 });
@@ -448,12 +476,21 @@ async function stayAwake() {
 }
 document.addEventListener("visibilitychange", stayAwake);         // the system takes it back when we are out of sight
 
-on("song", () => { $("stand-open").hidden = !dialog.showModal; });
+on("song", () => { ready = false; $("stand-open").hidden = !dialog.showModal; });
 on("engraved", () => {
-  $("stand-open").hidden = !dialog.showModal || !sheet.xml;
-  if (dialog.open) layOut();
+  ready = Boolean(sheet.xml);
+  $("stand-open").hidden = !dialog.showModal || !ready;
+  if (!dialog.open) return;
+  if (ready) layOut(); else say("The score couldn't be loaded. Check your connection, then open the song again.", true);
 });
-on("leave", () => dialog.close());
+on("leave", () => {
+  dialog.close();
+  putAway();
+  score.clear();
+  pieces = [];
+  engraved = "";
+  ready = false;
+});
 $("stand-open").addEventListener("click", open);
 shortcut("s", "Put the score on the music stand", open);
 
@@ -463,19 +500,19 @@ shortcut("s", "Put the score on the music stand", open);
 let idle = 0, overTools = false;
 
 function showTools() {
-  screen.classList.add("active");
+  surface.classList.add("active");
   clearTimeout(idle);
   idle = setTimeout(() => {
     if (overTools || tools.querySelector(":focus-visible")) showTools();
-    else screen.classList.remove("active");
+    else surface.classList.remove("active");
   }, LINGER);
 }
-screen.addEventListener("pointerdown", showTools);
-screen.addEventListener("pointermove", (e) => { if (e.movementX || e.movementY) showTools(); });
+surface.addEventListener("pointerdown", showTools);
+surface.addEventListener("pointermove", (e) => { if (e.movementX || e.movementY) showTools(); });
 tools.addEventListener("pointerover", (e) => { overTools = e.pointerType === "mouse"; });
 tools.addEventListener("pointerout", () => { overTools = false; });
 // Keys go to the page again after a click: a pedal that sends the space bar must turn, not press the button once more.
-screen.addEventListener("click", (e) => { if (e.detail) sheets.focus({ preventScroll: true }); });
+surface.addEventListener("click", (e) => { if (e.detail) sheets.focus({ preventScroll: true }); });
 
 function dress() {
   dialog.dataset.paper = dark ? "dark" : "light";
@@ -486,8 +523,11 @@ function dress() {
 }
 
 function setSize(step) {
-  if (!SIZES[size + step]) return;
-  size += step;
+  let next = size + step;
+  if (!SIZES[next] || !room.width) return;
+  // On a coarse screen two sizes can come to the same: go on to one that makes a difference.
+  while (SIZES[next + step] && planAt(next).zoom === plan.zoom) next += step;
+  size = next;
   remember("stand.size", size);
   dress();
   layOut();
