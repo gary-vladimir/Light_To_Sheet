@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -160,6 +161,19 @@ def test_a_part_that_is_broken_is_reported_and_holds_nothing_up(monkeypatch, cap
     reachable.append(True)                          # a failure is not for good, and what is done stays done
     assert web.app.test_client().get("/api/ready").get_json()["missing"] == ["engine"]
     assert sorted(done) == ["FFmpeg", "downloads"]
+
+
+def test_somebody_may_ask_at_the_very_moment_it_begins(monkeypatch):
+    warm_up = later.WarmUp(loading=[("engine", lambda: None)], meanwhile=[("library", lambda: None)])
+
+    class Thread(threading.Thread):
+        def start(self):
+            warm_up.wait(0)
+            super().start()
+
+    monkeypatch.setattr(threading, "Thread", Thread)
+    warm_up.start()
+    assert warm_up.wait(60) == []
 
 
 def test_who_needs_the_engine_meanwhile_waits_for_it(fresh, tmp_path, monkeypatch):
