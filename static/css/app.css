@@ -47,8 +47,6 @@ body {
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
-main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: a screen reader begins there (scenes.js) */
-.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* ---------- shell ---------- */
 .app {
@@ -203,6 +201,7 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
   margin: 0 0 18px;
   text-wrap: balance;
 }
+main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: a screen reader begins there (scenes.js) */
 .lede {
   margin: 0 0 30px;
   max-width: 56ch;
@@ -405,6 +404,7 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
 .steps li[data-state="done"] { color: var(--ink-soft); }
 .steps li[data-state="done"]::before { background: currentColor; }
 .steps li[data-state="skipped"] { display: none; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }      /* only told */
 .step-name { grid-column: 2; }
 .step-note { grid-column: 2; font-size: 13.5px; color: var(--ink-faint); min-height: 0; }
 .step-note:empty { display: none; }
