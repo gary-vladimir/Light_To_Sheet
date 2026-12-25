@@ -67,6 +67,16 @@ test("a server that was started anew in the meantime gets the video again", asyn
   assert.equal(gate.took("POST /api/uploads").length, 2);
 });
 
+test("a file that was moved away since it was chosen isn't taken for a broken connection", async () => {
+  const moved = join(folder, "Moved.mp4");
+  writeFileSync(moved, "\0\0\0\x18ftypmp42");
+  await page.upload("#file-input", [moved]);
+  rmSync(moved);
+  await page.click("#go");
+  assert.match(await shown("#start-error"), /^This file can't be read any more/);
+  await gate.took.soon("DELETE /api/uploads/");
+});
+
 test("an upload that is called off leaves nothing on the server", async () => {
   await page.upload("#file-input", [video]);
   gate.sleep(Infinity, { of: (path) => path.includes(`?offset=${PIECE}`) });
@@ -90,4 +100,73 @@ test("an upload that is called off leaves nothing on the server", async () => {
     return uploadFile(new File([new Uint8Array(size)], "Long.mp4"), parts, calling.signal).catch((err) => err.name);
   }, await page.module("api.js"), 2 * PIECE), "AbortError");
   assert.ok(offsets().length <= 2);
+});
+
+test("a transcription survives a server that is busy, one that forgets, a tunnel and a reload", async () => {
+  const slow = { timeout: 60000 };
+  const scene = (name) => page.waitFor((n) => document.querySelector("#app").dataset.scene === n, { args: [name], ...slow });
+  const asked = () => gate.took("POST /api/process").length;
+  await page.upload("#file-input", [join(import.meta.dirname, "../../static/sample/ode-to-joy.mp4")]);
+  await page.click("#go");
+  await scene("align");
+  // Only the beginning of the video, and a key more on the left.
+  await page.eval(() => {
+    document.querySelector("#align-scrub").value = "8";
+    document.querySelector("#align-scrub").dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.click("#align-to");
+  await page.click("[data-align-key='low:1']");
+  const settings = () => page.eval(() => [document.querySelector("#align-part").textContent, document.querySelector("#align-low").value].join(", from "));
+  const mine = await settings();
+
+  // Whatever goes wrong, all that stays as it is.
+  const busy = { error_type: "busy", error: "The server is busy. Please try again in a minute." };
+  for (const says of [[busy], [{ error_type: "upload_gone", error: "It is gone." }, { ...busy, error: "And now it is busy." }]]) {
+    gate.fail(400, says.length, { of: (path) => path === "/api/process", says: [...says] });
+    await page.click("#align-go");
+    await page.waitFor((text) => document.querySelector("#align-status").innerText === text, { args: [says.at(-1).error], ...slow });
+    assert.equal(await settings(), mine);
+    assert.equal(await page.eval(() => document.querySelector("#align-title").textContent), "Check the keyboard");
+  }
+  assert.equal(gate.took("POST /api/uploads").length, 2, "the one that was forgotten was sent again");
+
+  // Pressed too soon after the last time: the page waits by itself. Then the connection breaks.
+  gate.forget();
+  gate.fail(429, 1, { of: (path) => path === "/api/process", says: { error_type: "rate_limited", error: "Give it 1 more second.", wait: 1 } });
+  await page.click("#align-go");
+  await gate.took.soon("POST /api/process");
+  gate.cut("/api/process", 700);                       // after the first few events
+  await page.waitFor(() => document.querySelector("#work-waiting").textContent, slow);
+  assert.equal(asked(), 2);
+  gate.awake();
+  await gate.took.soon("POST /api/process", 3);
+  // Then the phone puts the page away. It comes back to the same work.
+  await page.reload();
+  await scene("studio");
+  assert.equal(await page.eval(() => document.querySelector("#song-title").textContent), "ode-to-joy");
+  assert.deepEqual([asked(), gate.took("POST /api/uploads").length], [4, 0]);
+  const again = await page.eval(async () => {
+    await fetch(`/api/jobs/${location.hash.slice(1)}`, { method: "DELETE" });
+    return sessionStorage.getItem("video2notes.work");
+  });
+  assert.equal(again, null, "it is over, and doesn't come back a second time");
+});
+
+test("a page that was put away comes back to its work, which may be called off or gone by now", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const back = async () => {
+    await page.eval((upload_id) => sessionStorage.setItem("video2notes.work", JSON.stringify({ order: { work_id: upload_id, upload_id } })), id);
+    await page.reload();
+  };
+  gate.sleep(20000, { of: (path) => path === "/api/process" });
+  await back();
+  await shown("#work-title");
+  await page.click("#cancel");
+  await gate.took.soon(`DELETE /api/uploads/${id}`);
+  await page.reload();
+  await page.waitFor(() => window.video2notes);
+  assert.equal(await page.eval(() => document.querySelector("#app").dataset.scene), "idle", "it doesn't come back a second time");
+  gate.awake();
+  await back();
+  assert.match(await shown("#start-error"), /isn't on the server any more|is no longer/);
 });

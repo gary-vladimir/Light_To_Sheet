@@ -239,7 +239,7 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 .go:hover { background: #fff; }
-.go:disabled { background: #6d6d7c; cursor: default; }
+.go:disabled, .go[aria-busy="true"] { background: #6d6d7c; cursor: default; }
 
 .chosen {
   display: flex; align-items: baseline; gap: 10px;

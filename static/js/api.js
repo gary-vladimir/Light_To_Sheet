@@ -17,7 +17,30 @@ export class ApiError extends Error {
     this.status = status;
     this.type = (body && body.error_type) || "unknown";
     this.detail = (body && body.detail) || "";
+    this.wait = (body && body.wait) || 0;            // it was too soon: after so many seconds it works
   }
+}
+
+/** Resolves after a while; rejects as soon as the signal calls it off. */
+const pause = (ms, signal) => new Promise((resolve, reject) => {
+  signal?.throwIfAborted();
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+});
+
+/**
+ * For something that should keep moving: calls fn once it hasn't for so long. A
+ * connection can die without a word, in a tunnel for example. This goes by the
+ * clock, because timers stand still while a phone is locked.
+ */
+function watch(patience, fn) {
+  let last = Date.now();
+  const timer = setInterval(() => {
+    if (Date.now() - last < patience) return;
+    clearInterval(timer);
+    fn();
+  }, Math.min(1000, patience / 4));
+  return { moves() { last = Date.now(); }, over() { clearInterval(timer); } };
 }
 
 async function authHeaders(extra = {}) {
@@ -86,24 +109,16 @@ export async function getFile(jobId, name) {
   return response.blob();
 }
 
-/**
- * Send a piece of a file. Resolves to how much of the file the server has now.
- * A connection can die without a word, in a tunnel for example: when nothing
- * moves for as long as our patience lasts, that counts as an interruption too.
- */
+/** Send a piece of a file. Resolves to how much of the file the server has now. */
 function putChunk(url, blob, headers, onProgress, signal, patience) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();                          // it may have been called off between two pieces
     const xhr = new XMLHttpRequest();
-    let watch;
     const interrupted = () => reject(new ApiError(0, { error: "The upload was interrupted.", error_type: "network" }));
-    const moves = () => {
-      clearTimeout(watch);
-      watch = setTimeout(() => { interrupted(); xhr.abort(); }, patience);
-    };
+    const silence = watch(patience, () => { interrupted(); xhr.abort(); });
     xhr.open("PUT", url);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
-    xhr.upload.onprogress = (e) => { moves(); if (e.lengthComputable) onProgress(e.loaded); };
+    xhr.upload.onprogress = (e) => { silence.moves(); if (e.lengthComputable) onProgress(e.loaded); };
     xhr.onload = () => {
       let body = null;
       try { body = JSON.parse(xhr.responseText); } catch { /* not our server's words */ }
@@ -113,12 +128,14 @@ function putChunk(url, blob, headers, onProgress, signal, patience) {
     };
     xhr.onerror = interrupted;
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
-    xhr.onloadend = () => clearTimeout(watch);
+    xhr.onloadend = silence.over;
     if (signal) signal.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(blob);
-    moves();
   });
 }
+
+/** Whether a file is still where it was when somebody chose it, and unchanged. */
+const readable = (file) => file.slice(0, 1).arrayBuffer().then(() => true, () => false);
 
 /**
  * Upload a file in pieces. Calls onProgress(fraction). Returns the upload id.
@@ -158,10 +175,13 @@ export async function uploadFile(file, onProgress, signal, { patience = 30000 } 
       } catch (err) {
         if (err.type === "upload_gone" && ++losses < 3) {
           upload = null;
+        } else if (err.type === "network" && !await readable(file)) {
+          throw new ApiError(0, { error: "This file can't be read any more.",
+            detail: "It may have been moved or changed since you chose it. Choose it once more." });
         } else if (err.type === "network" && ++failures < 8) {
           broken = true;
           server.disconnected();
-          await new Promise((r) => setTimeout(r, 500 * (failures - 1)));      // it isn't the connection, it seems
+          await pause(500 * (failures - 1), signal); // from the second time on it isn't the connection, it seems
         } else {
           throw err;
         }
@@ -195,53 +215,92 @@ export const detectKeyboard = (uploadId, tilt) => json(`/api/uploads/${uploadId}
   body: JSON.stringify({ tilt }),
 });
 
+/**
+ * A name for long work, under which it can be asked for again. (Browsers have it
+ * on https and localhost only. Elsewhere the server finds a name, and what breaks
+ * off begins anew.)
+ */
+export const newWork = () => crypto.randomUUID?.();
+
 /** Fetch the video if it is a link, and find its keyboard. Resolves to the inspection. */
 export const inspect = (body, onEvent, signal) =>
-  follow("/api/inspect", body, onEvent, signal).then((event) => event.inspection);
-
-/** Transcribe a video. Resolves to the finished job. */
-export const transcribe = (body, onEvent, signal) =>
-  follow("/api/process", body, onEvent, signal).then((event) => event.job);
+  follow("/api/inspect", { work_id: newWork(), ...body }, onEvent, signal).then((event) => event.inspection);
 
 /**
- * Start long work and follow its progress. onEvent is called with every
- * event object; resolves with the one that says it is done.
+ * Transcribe a video. Resolves to the finished job, whose id is that of the work.
+ * again: this work was asked for before, and may be going on or done by now.
  */
-async function follow(path, body, onEvent, signal) {
-  const response = await request(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
-  if (!response.ok) {
-    let err = null;
-    try { err = await response.json(); } catch { /* ignore */ }
-    throw new ApiError(response.status, err);
-  }
+export const transcribe = (body, onEvent, signal, options) =>
+  follow("/api/process", body, onEvent, signal, options).then((event) => event.job);
 
+/**
+ * Have long work done and follow its progress. onEvent is called with every
+ * event object; resolves with the one that says it is done. The work goes on
+ * when the connection breaks. We ask for it again, as often as it takes, and
+ * hear what we have missed (app.py, "Long work, reported as it goes").
+ */
+async function follow(path, body, onEvent, signal, { again = false, patience = 30000 } = {}) {
+  let heard = again ? 0 : undefined;                 // events; undefined: it was never asked for
+  for (let begun = 0, vain = 0; ;) {
+    let trouble = new ApiError(0, { error: "The connection dropped before the video was finished. Try again.", error_type: "network" });
+    try {
+      const response = await request(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, after: heard }),
+        signal,
+      });
+      if (notOurs(response)) throw trouble;
+      if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
+      for await (const event of eventsOf(response, patience)) {
+        vain = 0;
+        if (event.event === "ping") continue;
+        if (event.event === "started") { heard = 0; begun++; }
+        heard++;
+        if (event.event === "error") throw new ApiError(200, event);
+        onEvent(event);
+        if (event.event === "done") return event;
+      }
+    } catch (err) {
+      if (err.wait) { await pause(err.wait * 1000, signal); continue; }
+      if (err.type !== "network" && err.status !== 503) throw err;
+      trouble = err;
+    }
+    // Not for ever: the server may answer everything but this, or break down over this very video.
+    if (++vain > 8 || begun > 2) throw trouble;
+    heard ??= 0;
+    server.disconnected();
+    await pause(500 * (vain - 1), signal);
+  }
+}
+
+/**
+ * The events of a stream of JSON lines. It ends with the stream, also when the
+ * connection breaks. The server says something every ten seconds at least, so
+ * one in which nothing moves for much longer is dead as well.
+ */
+async function* eventsOf(response, patience) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
-  let finished = null;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (value) buffer += decoder.decode(value, { stream: true });
-    let newline;
-    while ((newline = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, newline).trim();
-      buffer = buffer.slice(newline + 1);
-      if (!line) continue;
-      let event;
-      try { event = JSON.parse(line); } catch { continue; }
-      if (event.event === "error") throw new ApiError(200, event);
-      if (event.event === "done") finished = event;
-      onEvent(event);
+  let buffer = "", silence;
+  const dead = new Promise((r) => { silence = watch(patience, () => r({ done: true })); });
+  try {
+    for (;;) {
+      const { value, done } = await Promise.race([reader.read(), dead]);
+      if (done) return;
+      silence.moves();
+      const lines = (buffer + decoder.decode(value, { stream: true })).split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }       // not our server's words
+        yield event;
+      }
     }
-    if (done) break;
+  } catch (err) {
+    if (err.name === "AbortError") throw err;        // called off
+  } finally {
+    silence.over();
+    reader.cancel().catch(() => {});
   }
-  if (!finished) {
-    throw new ApiError(0, { error: "The connection dropped before the video was finished. Try again.", error_type: "network" });
-  }
-  return finished;
 }

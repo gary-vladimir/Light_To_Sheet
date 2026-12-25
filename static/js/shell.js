@@ -22,6 +22,11 @@ const NEWS = {
     songs: "The server is waking up",
     going: "The server is waking up. One moment.",
   },
+  broken: {
+    start: "The connection broke off. This page tries to get it back.",
+    songs: "The connection broke off",
+    going: "The connection broke off. This goes on as soon as it is back.",
+  },
   offline: {
     start: "You're offline. Everything is back as soon as you're connected again.",
     songs: "You're offline",
@@ -61,7 +66,10 @@ document.addEventListener("visibilitychange", prepare);
 for (const type of ["pointermove", "pointerdown", "keydown"]) {
   addEventListener(type, () => server.wake(), { capture: true, passive: true });
 }
+// And don't let them wait for the next try when the connection is back, or when
+// they look at the page again: a phone that was locked has lost its connection.
 addEventListener("online", () => server.nudge());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) server.nudge(); });
 
 /** A link that was shared with the installed app (share_target in the manifest). It is taken out of the address. */
 export function takeShared() {
