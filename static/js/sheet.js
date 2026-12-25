@@ -184,7 +184,7 @@ export class SheetView {
   }
 
   /** Have the engraver draw the newest notes; what is on the paper is taken off, but not destroyed. */
-  _draw(zoom, format = "Endless") {
+  _draw(zoom, pages = false) {
     if (!this.osmd) this.osmd = newEngraver(this.els.host, { title: this.title });
     if (this._read !== this.xml) {
       this._read = "";
@@ -193,7 +193,8 @@ export class SheetView {
     }
     this.els.host.replaceChildren();
     this.osmd.drawer = null;                                     // it would empty the drawing before
-    this.osmd.setPageFormat(format);
+    this.osmd.setPageFormat(pages ? "A4_P" : "Endless");
+    this.osmd.EngravingRules.TitleTopDistance = pages ? 5 : 2;   // on a screen the room is for the music
     this.osmd.zoom = zoom;
     this.osmd.render();
   }
@@ -448,7 +449,7 @@ export class SheetView {
     // all. This class shows it at the width of an A4 sheet meanwhile.
     document.documentElement.classList.add("printing");
     try {
-      this._draw(1, "A4_P");
+      this._draw(1, true);
     } catch (err) {
       console.error(err);
     }

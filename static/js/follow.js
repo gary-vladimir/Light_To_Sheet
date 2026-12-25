@@ -122,9 +122,10 @@ export class Follower {
 
   /** The playhead is on this line. Called with every frame, so it only counts and compares. */
   look(line, playing) {
+    const moved = line !== this.line;
     this.line = line;
     this.playing = playing;
-    if (this.following) this._follow();
+    if (this.following && (moved || playing)) this._follow();
     this._offer();
   }
 
@@ -163,7 +164,8 @@ export class Follower {
     this._measure();
     if (shown) this._scrollTo(top);                              // not every browser remembers it
     else this.view.top = this.wrap.scrollTop;                    // the end may have come closer
-    if (this.following && this.line >= 0) this._follow(!shown);
+    // A panel that opens may cover some of the line, but not all of it.
+    if (this.following && (shown || outOfSight(this.lines[this.line], this.view))) this._follow(!shown);
     this._offer();
   }
 
