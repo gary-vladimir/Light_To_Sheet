@@ -27,7 +27,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import MAX_DURATION_SECONDS
+from . import FORMAT_VERSION, MAX_DURATION_SECONDS
 from .corrections import FIRST_ADDED, Edits
 from .errors import TranscriptionError, VideoError
 from .hands import Track, assign_hands
@@ -44,8 +44,6 @@ from .roll import Roll, build_roll, measure_look_offset, realign_second_look
 from .score import Score, build_score
 from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoInfo, probe
-
-FORMAT_VERSION = 7
 
 #: Files written for every transcription, in the order the UI lists them.
 OUTPUT_FILES = ("transcription.json", "sheet.musicxml", "song.mid", "roll.jpg", "keyboard.jpg")
@@ -628,11 +626,3 @@ def reinterpret(document: dict, settings: Settings | None = None, title: str | N
         musicxml=score_to_musicxml(music.score),
         midi=notes_to_midi(music.notes, music.meter, music.key, title, music.keys),
     )
-
-
-def is_outdated(document: dict) -> bool:
-    """Whether a saved transcription predates this version of the music half."""
-    try:
-        return int(document.get("version", 0)) < FORMAT_VERSION and bool(document.get("detected"))
-    except (TypeError, ValueError):
-        return False

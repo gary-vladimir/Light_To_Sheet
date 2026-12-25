@@ -68,6 +68,12 @@ def _ratio(text: str | None) -> float:
         return 0.0
 
 
+def check_ffmpeg() -> None:
+    """See that both programs are there and run. The first run of each is slow: its libraries are large."""
+    for program in ("ffprobe", "ffmpeg"):
+        subprocess.run([program, "-version"], stdout=subprocess.DEVNULL, check=True)
+
+
 def probe(path: str) -> VideoInfo:
     """Read basic stream facts with ffprobe."""
     cmd = [

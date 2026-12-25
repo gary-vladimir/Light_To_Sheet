@@ -11,35 +11,43 @@ Production:   gunicorn app:app             (Firebase sign-in, see DEPLOYMENT.md)
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import os
 import queue
+import re
 import shutil
 import tempfile
 import threading
 import time
 import uuid
+from functools import lru_cache
 from urllib.parse import quote
 
-import cv2
-import firebase_admin
-from firebase_admin import auth as firebase_auth
-from flask import Flask, Response, jsonify, render_template, request, stream_with_context
+from flask import Flask, Response, abort, jsonify, request, send_from_directory, stream_with_context
+from werkzeug.security import safe_join
 
-from src import MAX_DURATION_SECONDS, storage
-from src.inspection import find_in, frame_jpeg, inspect_video
-from src.keyboard import MAX_TILT, Alignment
-from src.pipeline import (Edits, Settings, Transcription, TranscriptionError, is_outdated, reinterpret,
-                          transcribe)
-from src.render import encode_jpeg
-from src.video import VideoError, parse_timecode, probe
-from src.video_downloader import DownloadFailedError, NotPianoError, download_youtube_video
+from src import MAX_DURATION_SECONDS, is_outdated, storage
+from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
+from src.later import Later, WarmUp
+from src.page import VERSION_LENGTH, Page
+
+# The slow parts. Naming them here loads nothing: each is imported when it is
+# first used, or by the warm-up below. See ``src.later``.
+cv2 = Later("cv2")
+downloader = Later("src.video_downloader")
+inspection = Later("src.inspection")
+keyboard = Later("src.keyboard")
+pipeline = Later("src.pipeline")
+render = Later("src.render")
+signin = Later("src.signin")
+video = Later("src.video")
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("light_to_sheet")
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=None)        # "Pages" below serves the files
 
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
@@ -68,12 +76,7 @@ _uploads_lock = threading.Lock()
 # all, so the app can be run and tested without any Google credentials.
 
 AUTH_ENABLED = not DEBUG
-if AUTH_ENABLED:
-    try:
-        firebase_admin.initialize_app()
-    except Exception:
-        log.exception("Firebase could not be initialised; every request will be rejected")
-else:
+if not AUTH_ENABLED:
     log.warning("DEBUG is on: sign-in is disabled and everyone shares one local library")
 
 
@@ -93,8 +96,9 @@ def current_user() -> dict:
     if not header.startswith("Bearer "):
         raise AuthError("Please sign in first.")
     try:
-        return firebase_auth.verify_id_token(header.split("Bearer ", 1)[1])
+        return signin.check(header.split("Bearer ", 1)[1])
     except Exception as e:
+        log.warning("A sign-in was refused: %s", type(e).__name__)      # or could not be checked
         raise AuthError("Your sign-in has expired. Please sign in again.") from e
 
 
@@ -139,9 +143,63 @@ def _too_large(_):
 # Pages
 # ---------------------------------------------------------------------------
 
+# What the page knows from its first moment, without having to ask: a server that
+# is still waking up would keep it waiting.
+page = Page({
+    "auth": AUTH_ENABLED,
+    "max_upload_bytes": MAX_UPLOAD_BYTES,
+    "chunk_bytes": CHUNK_BYTES,
+    "max_minutes": MAX_DURATION_SECONDS // 60,
+}, watch=DEBUG)
+
+_VERSIONED = re.compile(rf"([0-9a-f]{{{VERSION_LENGTH}}})/(.+)")
+_TEXT = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+         ".webmanifest": "application/manifest+json", ".json": "application/json", ".txt": "text/plain"}
+
+
+@lru_cache(maxsize=128)
+def _packed(text: bytes) -> bytes:
+    return gzip.compress(text, 6, mtime=0)
+
+
+def _text(text: bytes, mimetype: str, keep: str) -> Response:
+    """One of the page's texts, compressed for browsers that take it: Cloud Run doesn't do that."""
+    response = Response(text, mimetype=mimetype, headers={"Cache-Control": keep, "Vary": "Accept-Encoding"})
+    if request.accept_encodings.quality("gzip") > 0:
+        response.set_data(_packed(text))
+        response.content_encoding = "gzip"
+    response.add_etag()
+    return response.make_conditional(request)
+
+
 @app.route("/")
-def index() -> str:
-    return render_template("index.html")
+def index():
+    return _text(page.html.encode(), "text/html", "no-cache")
+
+
+@app.route("/static/<path:name>")
+def static_file(name: str):
+    """A file of the page, under its plain address or the lasting one with a version in it."""
+    keep = "no-cache"
+    versioned = _VERSIONED.fullmatch(name)
+    if versioned:
+        version, name = versioned.groups()
+        if not page.watch:
+            if version != page.version:
+                # From before the last deploy. The file of today under that address
+                # would mix two versions of the page; without it, the page starts anew.
+                return Response("This version is gone.", 404, {"Cache-Control": "no-store"}, "text/plain")
+            keep = "public, max-age=31536000, immutable"
+    mimetype = _TEXT.get(os.path.splitext(name)[1])
+    if mimetype is None:
+        response = send_from_directory(page.static, name)
+        response.headers["Cache-Control"] = keep
+        return response
+    path = safe_join(page.static, name)
+    if path is None or not os.path.isfile(path):
+        abort(404)
+    with open(path, "rb") as f:
+        return _text(f.read(), mimetype, keep)
 
 
 @app.route("/api/config")
@@ -152,8 +210,45 @@ def api_config():
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         "chunk_bytes": CHUNK_BYTES,
         "max_minutes": MAX_DURATION_SECONDS // 60,
-        "library_persistent": storage.get_store().persistent,
+        "library_persistent": storage.configured(),
     })
+
+
+# ---------------------------------------------------------------------------
+# Waking up
+# ---------------------------------------------------------------------------
+
+# In the order in which people need them.
+warm_up = WarmUp([
+    *([("sign-in", lambda: signin.fetch_keys())] if AUTH_ENABLED else []),
+    ("library", lambda: storage.get_store().connect()),
+    ("engine", lambda: (pipeline.load(), inspection.load())),       # and with them OpenCV and NumPy
+    ("downloads", lambda: downloader.prepare()),
+    ("FFmpeg", lambda: video.check_ffmpeg()),
+])
+
+
+@app.after_request
+def _then_warm_up(response):
+    """Get the slow parts ready once somebody has the page. (Not for robots, which ask for all kinds of things.)"""
+    if request.endpoint in ("index", "api_config"):
+        response.call_on_close(warm_up.start)           # that is, after the last byte is out
+    return response
+
+
+@app.route("/api/ready")
+def api_ready():
+    """Answers when the slow parts are loaded, and says so if one of them can't be.
+
+    The page asks this right away and doesn't wait for it. What counts is that
+    a request is open: Cloud Run hardly gives the app any processor time
+    otherwise, and the warm-up would stand still until somebody needs it.
+    """
+    warm_up.start()
+    done = warm_up.wait(60)
+    if not done or warm_up.failed:
+        return jsonify({"ready": False, "failed": warm_up.failed}), 503
+    return jsonify({"ready": True})
 
 
 # ---------------------------------------------------------------------------
@@ -425,7 +520,7 @@ def api_inspect(user):
         folder = _upload_dir(upload_id)
         if fetched:
             on_progress("download", 0.0, "Fetching the video from YouTube")
-            path, title, video_id = download_youtube_video(youtube_url, folder)
+            path, title, video_id = downloader.download_youtube_video(youtube_url, folder)
             os.replace(path, os.path.join(folder, "video"))
             path = os.path.join(folder, "video")
             _write_upload_meta(upload_id, {
@@ -436,7 +531,7 @@ def api_inspect(user):
         on_progress("survey", 0.0, "Looking for the keyboard")
         _claim_decoder()
         try:
-            about, plate = inspect_video(path)
+            about, plate = inspection.inspect_video(path)
         finally:
             _decoding.release()
         if plate is not None:
@@ -462,7 +557,7 @@ def api_upload_frame(user, upload_id: str):
     data = None
     if request.args.get("plate"):
         plate = cv2.imread(os.path.join(_upload_dir(upload_id), "plate.png"))
-        data = encode_jpeg(plate, 88) if plate is not None else None
+        data = render.encode_jpeg(plate, 88) if plate is not None else None
     else:
         try:
             at = float(request.args.get("t", "0"))
@@ -472,7 +567,7 @@ def api_upload_frame(user, upload_id: str):
             raise ValueError("Invalid time")
         with _peeking:
             try:
-                data = frame_jpeg(probe(path), at)
+                data = inspection.frame_jpeg(video.probe(path), at)
             except VideoError as e:
                 raise ValueError(str(e))
     if data is None:
@@ -488,13 +583,13 @@ def api_upload_detect(user, upload_id: str):
     _uploaded_video(upload_id, user["uid"])
     tilt = (request.get_json(silent=True) or {}).get("tilt")
     if tilt is not None and (isinstance(tilt, bool) or not isinstance(tilt, (int, float))
-                             or not abs(tilt) <= MAX_TILT):
+                             or not abs(tilt) <= keyboard.MAX_TILT):
         raise ValueError("Invalid tilt")
     plate = cv2.imread(os.path.join(_upload_dir(upload_id), "plate.png"))
     if plate is None:
         return jsonify({"found": None})
     with _peeking:
-        return jsonify({"found": find_in(plate, tilt)})
+        return jsonify({"found": inspection.find_in(plate, tilt)})
 
 
 # ---------------------------------------------------------------------------
@@ -565,12 +660,12 @@ def api_process(user):
     if not (youtube_url or upload_id or (direct_file and direct_file.filename)):
         raise ValueError("Paste a YouTube link or choose a video file.")
 
-    trim_start = parse_timecode(form.get("trim_start"))
-    trim_end = parse_timecode(form.get("trim_end"))
+    trim_start = video.parse_timecode(form.get("trim_start"))
+    trim_end = video.parse_timecode(form.get("trim_end"))
     if trim_start is not None and trim_end is not None and trim_end <= trim_start:
         raise ValueError("The trim end must be after the trim start.")
 
-    alignment = Alignment.from_dict(form.get("alignment"))
+    alignment = keyboard.Alignment.from_dict(form.get("alignment"))
 
     refused = _too_soon(uid, "process")
     if refused:
@@ -611,14 +706,14 @@ def api_process(user):
         nonlocal video_path, title
         if video_path is None:
             on_progress("download", 0.0, "Fetching the video from YouTube")
-            video_path, yt_title, video_id = download_youtube_video(youtube_url, work)
+            video_path, yt_title, video_id = downloader.download_youtube_video(youtube_url, work)
             title = yt_title or title
             source["video_id"] = video_id
             on_progress("download", 1.0, "Video downloaded")
 
         _claim_decoder()
         try:
-            result = transcribe(
+            result = pipeline.transcribe(
                 video_path,
                 title=(title or "").strip()[:MAX_TITLE_LEN] or f"Untitled · {job_id[:8]}",
                 trim_start=trim_start, trim_end=trim_end, alignment=alignment,
@@ -674,7 +769,7 @@ def api_jobs(user):
     })
 
 
-def _save_notation(store, uid: str, job_id: str, result: Transcription) -> dict:
+def _save_notation(store, uid: str, job_id: str, result) -> dict:
     """Store a re-notated transcription; returns its document."""
     store.write(uid, job_id, {
         "transcription.json": json.dumps(result.document, ensure_ascii=False,
@@ -699,7 +794,7 @@ def _load_document(store, uid: str, job_id: str) -> dict | None:
         # are all it needs, so bring the score, MIDI and document up to date
         # together rather than showing a new document against an old score.
         try:
-            document = _save_notation(store, uid, job_id, reinterpret(document))
+            document = _save_notation(store, uid, job_id, pipeline.reinterpret(document))
         except Exception:
             log.exception("Job %s could not be brought up to date", job_id)
     return document
@@ -747,10 +842,10 @@ def api_job_update(user, job_id: str):
                          "Run the video again to get sheet music.")
     if document is not None and (renotate or title is not None):
         # A new title alone also goes through here: it is printed on the score.
-        settings = Settings.from_dict(body["settings"]) if "settings" in body else None
-        edits = Edits.from_dict(body["edits"], document) if "edits" in body else None
+        settings = pipeline.Settings.from_dict(body["settings"]) if "settings" in body else None
+        edits = pipeline.Edits.from_dict(body["edits"], document) if "edits" in body else None
         try:
-            result = reinterpret(document, settings, title or job.get("title"), edits)
+            result = pipeline.reinterpret(document, settings, title or job.get("title"), edits)
         except TranscriptionError as e:
             raise ValueError(str(e))
         document = _save_notation(store, uid, job_id, result)

@@ -8,6 +8,18 @@ whole journey and the README for how each step works.
 
 __version__ = "2.0.0"
 
-# Here rather than in ``pipeline``, because the web page mentions it and must not
-# have to wait for the engine to be loaded.
+# These are here rather than in ``pipeline`` because the page and the library need
+# them, and must not have to wait until the engine is loaded.
+
 MAX_DURATION_SECONDS = 30 * 60
+
+# Written into every saved transcription.
+FORMAT_VERSION = 7
+
+
+def is_outdated(document: dict) -> bool:
+    """Whether a saved transcription predates this version of the music half."""
+    try:
+        return int(document.get("version", 0)) < FORMAT_VERSION and bool(document.get("detected"))
+    except (TypeError, ValueError):
+        return False

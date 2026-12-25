@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>video2notes — piano videos to sheet music</title>
   <link rel="icon" type="image/jpeg" href="/static/favicon.jpg">
   <link rel="apple-touch-icon" href="/static/favicon.jpg">
@@ -16,8 +16,21 @@
   <link rel="stylesheet" href="/static/css/stand.css">
   <link rel="stylesheet" href="/static/css/original.css">
   <link rel="stylesheet" href="/static/css/practice.css">
+  <!-- The server writes in here what the page should know without asking (src/page.py). -->
+  <script type="application/json" id="settings">{}</script>
 </head>
 <body>
+<!-- Signs for buttons without room for words: <svg class="icon"><use href="#i-back"/></svg> -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
+  <symbol id="i-fold" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="3"/></symbol>
+  <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 8h8.5M18.5 8H20M4 16h1.5M11.5 16H20"/><circle cx="15.5" cy="8" r="2.6"/><circle cx="8.5" cy="16" r="2.6"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m5 19 .9-4L15.6 5.3a1.8 1.8 0 0 1 2.55 0l.55.55a1.8 1.8 0 0 1 0 2.55L9 18.1z"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><ellipse cx="9" cy="17.2" rx="3.9" ry="2.9" transform="rotate(-22 9 17.2)" fill="currentColor"/><path d="M12.7 16V4.5c.5 3.2 4.3 3.6 3.7 8"/></symbol>
+</svg>
+
 <div class="app" id="app" data-scene="idle">
 
   <header class="topbar">
@@ -168,45 +181,78 @@
     <button type="button" class="link-btn" id="cancel">Cancel</button>
   </main>
 
-  <!-- ===================== Studio ===================== -->
+  <!-- ===================== Studio =====================
+       One line of head, one line above each pane, one line to play with. Whatever
+       else there is folds away behind a button (see fold.js and layout.js). -->
   <main class="studio" id="scene-studio" hidden>
     <header class="studio-head">
-      <button type="button" class="quiet-btn back" id="new-video">New video</button>
-      <div class="song">
+      <button type="button" class="home" id="new-video" aria-label="Back to your songs" title="Back to your songs">
+        <svg class="icon"><use href="#i-back"/></svg>
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      </button>
+      <div class="song" id="song">
         <h1 class="song-title" id="song-title" contenteditable="plaintext-only" spellcheck="false"
             aria-label="Song title (click to rename)"></h1>
         <p class="song-facts" id="song-facts"></p>
       </div>
-      <!-- (Not id="exports": a global of that name confuses UMD scripts.) -->
-      <div class="exports" id="downloads"></div>
+
+      <div class="view-switch" id="view-switch" role="group" aria-label="What to show">
+        <button type="button" id="tab-roll" data-view="roll" aria-pressed="false">Piano roll</button>
+        <button type="button" id="tab-both" data-view="both" aria-pressed="true">Both</button>
+        <button type="button" id="tab-sheet" data-view="sheet" aria-pressed="false">Score</button>
+      </div>
+
+      <div class="head-end" id="head-end">
+        <!-- Each tool shows its own button once a song is open. On a phone they are the first thing in the menu. -->
+        <div class="studio-tools" id="studio-tools">
+          <button type="button" class="toggle" id="stand-open" hidden>Music stand</button>
+          <button type="button" class="toggle" id="original-open" aria-pressed="false" hidden>Original video</button>
+          <button type="button" class="toggle" id="practice-open" aria-pressed="false" hidden>Practice</button>
+        </div>
+        <div class="song-menu" id="song-menu">
+          <button type="button" class="menu-btn" id="song-more" aria-expanded="false" aria-controls="song-panel">
+            <span class="menu-word">Print or download</span>
+            <svg class="icon fold-sign"><use href="#i-fold"/></svg>
+            <svg class="icon menu-sign"><use href="#i-more"/></svg>
+          </button>
+          <div class="song-panel fold" id="song-panel">
+            <!-- (Not id="exports": a global of that name confuses UMD scripts.) -->
+            <div class="exports" id="downloads"></div>
+            <div class="song-about" id="song-about">
+              <ul class="song-notes" id="song-notes"></ul>
+              <button type="button" class="link-btn" id="how-read">How it was read</button>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="icon-btn keys-open" id="keys-open" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+      </div>
     </header>
 
-    <ul class="heads-up" id="heads-up" hidden></ul>
+    <!-- What the engine wants to have said: one line, the rest unfolds. -->
+    <details class="heads-up" id="heads-up" hidden>
+      <summary><span class="heads-up-line" id="heads-up-line"></span><span class="heads-up-count" id="heads-up-count"></span>
+        <svg class="icon fold-sign"><use href="#i-fold"/></svg></summary>
+      <ul id="heads-up-rest"></ul>
+      <button type="button" class="link-btn" id="heads-up-done">Got it, hide this</button>
+    </details>
 
-    <div class="studio-bar" id="studio-bar">
-      <div class="view-switch" role="tablist" aria-label="View">
-        <button type="button" role="tab" id="tab-roll" aria-selected="true" data-view="roll">Piano roll</button>
-        <button type="button" role="tab" id="tab-sheet" aria-selected="false" data-view="sheet">Sheet music</button>
-      </div>
-      <!-- Each tool shows its own button once a song is open. -->
-      <div class="studio-tools" id="studio-tools">
-        <button type="button" class="toggle" id="stand-open" hidden>Music stand</button>
-        <button type="button" class="toggle" id="original-open" aria-pressed="false" hidden>Original video</button>
-        <button type="button" class="toggle" id="practice-open" aria-pressed="false" hidden>Practice</button>
-      </div>
-    </div>
+    <!-- Instead of all that follows, for a song of the earlier version. -->
+    <section class="old-song" id="old-song" hidden>
+      <p>This song was made with the earlier version, which didn't write sheet music. Transcribe the video
+        again to get a score, MIDI and playback. Its original files are still here.</p>
+      <div class="old-files" id="old-files"></div>
+    </section>
 
-    <div class="benches" id="benches" data-view="roll">
+    <div class="benches" id="benches" data-view="both">
       <section class="pane roll-pane" id="roll-pane" aria-label="Piano roll">
         <!-- Above the notes, never on top of them. -->
-        <div class="roll-bar" id="roll-bar">
+        <div class="pane-bar roll-bar" id="roll-bar">
           <p class="roll-fixes" id="fixes">
             <span id="fixes-text">Select a note to correct it</span>
             <button type="button" class="link-btn" id="fixes-undo" hidden>Undo</button>
             <button type="button" class="link-btn" id="fixes-clear" hidden>Undo all</button>
           </p>
           <label class="check"><input type="checkbox" id="xray"> Show the video underneath</label>
-          <button type="button" class="link-btn" id="how-read">How it was read</button>
         </div>
         <canvas id="roll" tabindex="0" aria-label="Piano roll. Drag to scrub, select a note to correct it."></canvas>
         <div class="note-menu" id="note-menu" role="dialog" aria-labelledby="note-menu-title" hidden>
@@ -216,11 +262,41 @@
         </div>
       </section>
 
-      <section class="pane sheet-pane" id="sheet-pane" aria-label="Sheet music">
-        <form class="notation" id="notation" autocomplete="off">
-          <!-- On a phone the settings fold away so the score has room. -->
-          <button type="button" class="toggle notation-more" id="notation-more"
-                  aria-expanded="false" aria-controls="notation">Notation settings</button>
+      <div class="divider" id="divider" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="roll-pane"
+           aria-label="Share of the piano roll" aria-valuemin="20" aria-valuemax="80" aria-valuenow="45"></div>
+
+      <section class="pane sheet-pane" id="sheet-pane" aria-label="Score">
+        <div class="pane-bar sheet-bar" id="sheet-bar">
+          <!-- What the score is written in, and the way to change it. -->
+          <button type="button" class="in-force" id="notation-more" aria-expanded="false" aria-controls="notation"
+                  title="Change the tempo, time, key and more">
+            <span class="time-sign" id="time-sign" aria-hidden="true"></span>
+            <span class="in-force-words" id="in-force">Notation</span>
+            <svg class="icon fold-sign"><use href="#i-fold"/></svg>
+          </button>
+          <button type="button" class="link-btn" id="reset-notation" hidden>Back to detected</button>
+          <button type="button" class="toggle" id="fix-mode" aria-pressed="false"
+                  title="Move single notes to the other staff, or remove them">
+            <svg class="icon"><use href="#i-pencil"/></svg><span class="word">Correct notes</span></button>
+          <span class="note-size" role="group" aria-label="Size of the notes">
+            <button type="button" class="icon-btn" id="notes-smaller" aria-label="Smaller notes" title="Smaller notes"><svg class="icon"><use href="#i-note"/></svg></button>
+            <button type="button" class="icon-btn" id="notes-larger" aria-label="Larger notes" title="Larger notes"><svg class="icon"><use href="#i-note"/></svg></button>
+          </span>
+        </div>
+        <!-- Takes the place of that bar while notes are being corrected. -->
+        <div class="pane-bar fix-bar" id="fix-bar" hidden>
+          <span class="fix-lead">Click a note in the score to</span>
+          <span class="choice" role="group" aria-label="What clicking a note does">
+            <button type="button" id="fix-hand" aria-pressed="true">move it to the other hand</button>
+            <button type="button" id="fix-remove" aria-pressed="false">remove it</button>
+          </span>
+          <span class="fix-count" id="fix-count"></span>
+          <button type="button" class="link-btn" id="fix-undo" hidden>Undo</button>
+          <button type="button" class="link-btn" id="fix-clear" hidden>Undo all</button>
+          <button type="button" class="link-btn" id="fix-done">Done</button>
+        </div>
+
+        <form class="notation fold" id="notation" autocomplete="off" aria-label="How the score is written">
           <label class="field">
             <span>Tempo</span>
             <span class="stepper">
@@ -259,22 +335,10 @@
             <span>Hands</span>
             <select id="set-split"></select>
           </label>
-          <label class="check"><input type="checkbox" id="set-chords"> Chord names</label>
-          <label class="check" hidden><input type="checkbox" id="set-fingering"> Fingering</label>
-          <label class="check" hidden><input type="checkbox" id="set-dynamics"> Dynamics and pedal</label>
-          <button type="button" class="toggle" id="fix-mode" aria-pressed="false"
-                  title="Move single notes to the other staff, or remove them">Correct notes</button>
-          <button type="button" class="link-btn" id="reset-notation" hidden>Back to detected</button>
-          <div class="fix-bar" id="fix-bar" hidden>
-            <span>Click a note in the score to</span>
-            <span class="choice" role="group" aria-label="What clicking a note does">
-              <button type="button" id="fix-hand" aria-pressed="true">move it to the other hand</button>
-              <button type="button" id="fix-remove" aria-pressed="false">remove it</button>
-            </span>
-            <span class="fix-count" id="fix-count"></span>
-            <button type="button" class="link-btn" id="fix-undo" hidden>Undo</button>
-            <button type="button" class="link-btn" id="fix-clear" hidden>Undo all</button>
-            <button type="button" class="link-btn" id="fix-done">Done</button>
+          <div class="marks">
+            <label class="check"><input type="checkbox" id="set-chords"> Chord names</label>
+            <label class="check" hidden><input type="checkbox" id="set-fingering"> Fingering</label>
+            <label class="check" hidden><input type="checkbox" id="set-dynamics"> Dynamics and pedal</label>
           </div>
           <p class="maybe" id="maybe" hidden>
             <span>A close call. This also fits:</span>
@@ -282,46 +346,55 @@
           </p>
         </form>
 
-        <div class="paper-wrap" id="paper-wrap">
+        <div class="paper-wrap" id="paper-wrap" tabindex="0">
           <div class="paper" id="paper">
             <div id="osmd"></div>
             <div class="bar-cursor" id="bar-cursor" hidden></div>
             <div class="playhead" id="playhead" hidden></div>
             <div class="note-ring" id="note-ring" hidden></div>
           </div>
-          <p class="paper-status" id="paper-status">Engraving…</p>
         </div>
+        <p class="paper-status" id="paper-status">Engraving…</p>
+        <!-- After scrolling away by hand. -->
+        <button type="button" class="to-playhead" id="to-playhead" hidden>
+          <svg class="icon"><use href="#i-up"/></svg>Back to the playhead</button>
       </section>
     </div>
 
-    <footer class="transport">
-      <button type="button" class="play" id="play" aria-label="Play">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path id="play-icon" d="M7 4l14 8-14 8z"/></svg>
-      </button>
-      <span class="clock"><span id="t-now">0:00</span><span class="clock-total"> / <span id="t-end">0:00</span></span></span>
-      <canvas class="overview" id="overview" aria-label="Song overview. Click to jump."></canvas>
-      <div class="loop">
-        <button type="button" class="toggle" id="loop" aria-pressed="false" title="Repeat a few bars (L)">Loop</button>
-        <span class="loop-range" id="loop-range" hidden>
-          <label>bars <input id="loop-from" type="number" min="1" step="1" inputmode="numeric" aria-label="First bar of the loop"></label>
-          <label>to <input id="loop-to" type="number" min="1" step="1" inputmode="numeric" aria-label="Last bar of the loop"></label>
-        </span>
+    <footer class="transport" id="transport">
+      <div class="transport-line">
+        <button type="button" class="play" id="play" aria-label="Play">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path id="play-icon" d="M7 4l14 8-14 8z"/></svg>
+        </button>
+        <span class="clock"><span id="t-now">0:00</span><span class="clock-total"> / <span id="t-end">0:00</span></span></span>
+        <canvas class="overview" id="overview" aria-label="Song overview. Click to jump."></canvas>
+        <button type="button" class="icon-btn transport-more" id="transport-more" aria-expanded="false" aria-controls="transport-extras"
+                aria-label="Loop, metronome, speed, hands and volume" title="Loop, metronome, speed, hands and volume"><svg class="icon"><use href="#i-tune"/></svg></button>
       </div>
-      <button type="button" class="toggle" id="metronome" aria-pressed="false" title="Tick on every beat (M)">Metronome</button>
-      <label class="field inline">
-        <span>Speed</span>
-        <select id="speed">
-          <option value="0.5">Half</option><option value="0.75">¾</option><option value="1" selected>Full</option>
-        </select>
-      </label>
-      <div class="hand-toggles" role="group" aria-label="Hands to play">
-        <button type="button" class="hand left" id="hand-L" aria-pressed="true">Left</button>
-        <button type="button" class="hand right" id="hand-R" aria-pressed="true">Right</button>
+      <div class="transport-extras" id="transport-extras">
+        <div class="loop">
+          <button type="button" class="toggle" id="loop" aria-pressed="false" title="Repeat a few bars (L)">Loop</button>
+          <span class="loop-range" id="loop-range" hidden>
+            <label>bars <input id="loop-from" type="number" min="1" step="1" inputmode="numeric" aria-label="First bar of the loop"></label>
+            <label>to <input id="loop-to" type="number" min="1" step="1" inputmode="numeric" aria-label="Last bar of the loop"></label>
+          </span>
+        </div>
+        <button type="button" class="toggle" id="metronome" aria-pressed="false" title="Tick on every beat (M)">Metronome</button>
+        <label class="field inline">
+          <span>Speed</span>
+          <select id="speed">
+            <option value="0.5">Half</option><option value="0.75">¾</option><option value="1" selected>Full</option>
+          </select>
+        </label>
+        <div class="hand-toggles" role="group" aria-label="Hands to play">
+          <button type="button" class="hand left" id="hand-L" aria-pressed="true">Left</button>
+          <button type="button" class="hand right" id="hand-R" aria-pressed="true">Right</button>
+        </div>
+        <label class="field inline volume">
+          <span>Volume</span>
+          <input type="range" id="volume" min="0" max="1" step="0.01" value="0.8">
+        </label>
       </div>
-      <label class="field inline volume">
-        <span>Volume</span>
-        <input type="range" id="volume" min="0" max="1" step="0.01" value="0.8">
-      </label>
     </footer>
   </main>
 
