@@ -7,8 +7,12 @@ import { fold } from "./fold.js";
 import { shortcut, showShortcuts } from "./keys.js";
 import { on, player, sheet, state } from "./studio.js";
 import { SHARE, nextView, shareAfter, shareAt, viewFor } from "./views.js";
+import { wentRound } from "./follow.js";
+import { countOnsets, nextStep, zoomFor } from "./notesize.js";
 
-const small = window.matchMedia("(max-width: 900px)");
+// Small: a phone, on its side or not, or a tablet held upright. (app.css asks the same questions.)
+const lying = window.matchMedia("(max-width: 1000px) and (max-height: 500px)");
+const small = window.matchMedia(`(max-width: 900px), ${lying.media}`);
 // A tablet held upright: small, but with room for one pane above the other.
 const upright = window.matchMedia("(min-width: 640px) and (min-height: 860px)");
 const benches = $("benches"), divider = $("divider");
@@ -101,26 +105,91 @@ $("keys-open").addEventListener("click", showShortcuts);
 
 // ---- what the engine wants to have said ---------------------------------
 // One line under the head until it has been read; from then on it is only in the menu.
+const headsUp = $("heads-up"), firstLine = $("heads-up-line"), rest = $("heads-up-rest");
+const isRead = () => recall("read", []).includes(state.job.job_id);
+const setRead = () => { if (!isRead()) remember("read", [...recall("read", []), state.job.job_id].slice(-200)); };
+
 on("song", (doc) => {
-  const warnings = doc.warnings || [], id = state.job.job_id;
+  const warnings = doc.warnings || [];
   const items = (list) => list.map((text) => Object.assign(document.createElement("li"), { textContent: text }));
-  $("heads-up-line").textContent = warnings[0] || "";
+  firstLine.textContent = warnings[0] || "";
   $("heads-up-count").textContent = warnings.length > 1 ? `and ${warnings.length - 1} more` : "";
-  $("heads-up-rest").replaceChildren(...items(warnings.slice(1)));
+  rest.replaceChildren(...items(warnings.slice(1)));
   $("song-notes").replaceChildren(...items(warnings));
-  $("heads-up").hidden = !warnings.length || recall("read", []).includes(id);
+  headsUp.hidden = !warnings.length || (isRead() && !headsUp.open);
+  markWhole();
 });
-on("open", () => { $("heads-up").open = false; });
-$("heads-up-done").addEventListener("click", () => {
-  remember("read", [...recall("read", []), state.job.job_id].slice(-200));
-  $("heads-up").hidden = true;
+on("open", () => { headsUp.open = false; });
+
+// Folding it up again puts it away. If there is no more to it than the line, a click does so at once.
+const isWhole = () => !headsUp.open && !rest.childElementCount && firstLine.scrollWidth <= firstLine.clientWidth;
+const markWhole = () => headsUp.classList.toggle("whole", isWhole());
+new ResizeObserver(markWhole).observe(firstLine);
+function putAway() {
+  if (headsUp.contains(document.activeElement)) $("song-more").focus({ preventScroll: true });
+  setRead();
+  headsUp.hidden = true;
+}
+headsUp.querySelector("summary").addEventListener("click", (e) => {
+  if (!isWhole()) return;
+  e.preventDefault();
+  putAway();
+});
+headsUp.addEventListener("toggle", () => {
+  if (!state.job) return;
+  if (headsUp.open) setRead(); else if (isRead()) putAway();
+});
+$("heads-up-done").addEventListener("click", putAway);
+
+// ---- the score follows --------------------------------------------------
+// Whoever jumps or presses play wants to see the place in the score, too. Two
+// things look like a jump and are none: a repeated passage starting over, and
+// the notes of the song being loaded again after a change.
+let before = 0, jumped = false;
+player.addEventListener("seek", () => { jumped ||= !wentRound(before, player.time, player.loop); });
+player.addEventListener("state", () => { jumped ||= player.playing; });
+on("song", () => { jumped = false; });
+on("frame", (time) => {
+  before = time;
+  if (jumped) sheet.jump();
+  jumped = false;
 });
 
+// ---- how large the notes are ----------------------------------------------
+let onsets;                        // how much happens in the bars of this song
+on("song", (doc) => {
+  // On a phone lying on its side the time signature stands for all that is in force.
+  $("time-sign").replaceChildren(...doc.music.time_signature_name.split("/").map((n) => Object.assign(document.createElement("span"), { textContent: n })));
+  // Not after every correction: the notes would change their size a little each time.
+  const now = countOnsets(doc.music.noteheads);
+  if (!onsets || !now || Math.abs(now.mean / onsets.mean - 1) > 0.15) onsets = now;
+});
+const sizeFor = (width, step) => zoomFor(width, { height: window.innerHeight, lying: lying.matches, onsets, step });
+sheet.zoom = (width) => sizeFor(width, recall("notes", 0));
+
+const sizes = { "notes-smaller": -1, "notes-larger": 1 };
+const nextSize = (by) => nextStep(recall("notes", 0), by, (step) => sizeFor($("osmd").clientWidth || 800, step));
+function markSizes() {
+  for (const [id, by] of Object.entries(sizes)) $(id).setAttribute("aria-disabled", String(nextSize(by) === null));
+}
+for (const [id, by] of Object.entries(sizes)) {
+  $(id).addEventListener("click", () => {
+    const step = nextSize(by);
+    if (step === null) return;
+    remember("notes", step);
+    markSizes();
+    sheet.engrave();
+  });
+}
+on("drawn", markSizes);
+
 // ---- little room --------------------------------------------------------
-// On a phone the tools and the facts about the song are in the menu.
+// On a phone the tools and the facts about the song are in the menu, and the
+// way back to the detected notation is where it can be changed.
 function place() {
   (small.matches ? $("song-about") : $("song")).append($("song-facts"));
   if (small.matches) $("song-panel").prepend($("studio-tools")); else $("head-end").prepend($("studio-tools"));
+  if (small.matches) $("notation").append($("reset-notation")); else $("notation-more").after($("reset-notation"));
   arrange();
 }
 for (const query of [small, upright]) query.addEventListener("change", place);
