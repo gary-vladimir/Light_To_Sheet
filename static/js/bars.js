@@ -22,10 +22,9 @@ export function barSpan(doc, from, to, end) {
   return [starts[from - 1], to < countBars(doc) ? starts[to] : end];
 }
 
-/** The bar (counted from 0) being played at a time. */
-export function barAt(doc, time) {
-  const starts = barStarts(doc);
+/** The bar (counted from 0) being played at a time, given what barStarts says. */
+export function barAt(starts, time) {
   let bar = 0;
-  while (bar + 1 < countBars(doc) && starts[bar + 1] <= time + 0.01) bar++;
+  while (bar + 2 < starts.length && starts[bar + 1] <= time + 0.01) bar++;
   return bar;
 }
