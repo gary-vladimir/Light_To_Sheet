@@ -352,6 +352,7 @@ src/
   video.py              FFmpeg: probe, grab frames
   survey.py             Background, scroll speed, scan line
   keyboard.py           Find the keyboard, name the keys
+  pitch.py              Names of notes, and how far a piano goes
   inspection.py         A first look, for checking the keyboard by hand
   roll.py               Stitch the video into a piano roll
   lanes.py              Line the lanes up with the blocks
