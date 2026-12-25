@@ -144,6 +144,10 @@ def _too_large(_):
 # Pages
 # ---------------------------------------------------------------------------
 
+# Whether browsers keep the page (static/sw.js). SERVICE_WORKER=off is the emergency
+# exit. While developing, a kept page would only confuse: there it takes /?sw=1.
+_WORKER = "off" if os.environ.get("SERVICE_WORKER", "").lower() == "off" else "ask" if DEBUG else "on"
+
 # What the page knows from its first moment, without having to ask: a server that
 # is still waking up would keep it waiting.
 page = Page({
@@ -151,6 +155,7 @@ page = Page({
     "max_upload_bytes": MAX_UPLOAD_BYTES,
     "chunk_bytes": CHUNK_BYTES,
     "max_minutes": MAX_DURATION_SECONDS // 60,
+    "worker": _WORKER,
 }, watch=DEBUG)
 
 _VERSIONED = re.compile(rf"([0-9a-f]{{{VERSION_LENGTH}}})/(.+)")
@@ -176,6 +181,11 @@ def _text(text: bytes, mimetype: str, keep: str) -> Response:
 @app.route("/")
 def index():
     return _text(page.html.encode(), "text/html", "no-cache")
+
+
+@app.route("/sw.js")
+def service_worker():
+    return _text(page.worker.encode(), "text/javascript", "no-cache")
 
 
 @app.route("/static/<path:name>")

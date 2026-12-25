@@ -129,6 +129,46 @@ def test_what_was_worked_out_with_the_container_saves_reading_the_files(root, mo
 
 
 # ---------------------------------------------------------------------------
+# The service worker
+# ---------------------------------------------------------------------------
+
+def _told(script: str) -> dict:
+    """What the server writes at the top of the worker."""
+    return json.loads(re.match(r"self\.PAGE = (\{.*\});\n", script).group(1))
+
+
+def test_the_worker_keeps_what_the_page_needs(client):
+    answer = client.get("/sw.js")
+    assert answer.status_code == 200 and answer.mimetype == "text/javascript"
+    assert answer.headers["Cache-Control"] == "no-cache"
+    told = _told(answer.get_data(as_text=True))
+
+    html = client.get("/").get_data(as_text=True)
+    needed = [a for a in _addresses(html) if a.startswith("/static/")]
+    assert {f"/static/{told['version']}/{name}" for name in told["files"]} >= set(needed)
+    assert not any(name.startswith("sample/") for name in told["files"])
+    # All of them have to arrive, or the worker isn't installed at all.
+    for name in told["files"]:
+        assert client.get(f"/static/{told['version']}/{name}").status_code == 200, name
+
+
+def test_a_new_version_of_the_page_is_a_new_worker(root):
+    before = Page(SETTINGS, str(root)).worker
+    assert Page(SETTINGS, str(root)).worker == before
+    with open(root / "static" / "css" / "app.css", "a", encoding="utf-8") as f:
+        f.write("\n")
+    assert Page(SETTINGS, str(root)).worker != before
+
+
+def test_the_worker_can_be_called_back(client, monkeypatch):
+    import app as web
+
+    monkeypatch.setattr(web, "page", Page({**SETTINGS, "worker": "off"}))
+    script = client.get("/sw.js").get_data(as_text=True)
+    assert "unregister()" in script and "respondWith" not in script
+
+
+# ---------------------------------------------------------------------------
 # What is in the page
 # ---------------------------------------------------------------------------
 

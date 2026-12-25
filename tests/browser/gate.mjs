@@ -44,6 +44,7 @@ export async function openGate(target) {
         return;
       }
     }
+    if (request.destroyed) return;                 // nobody is waiting for this any more
     const [, asked, file] = path.match(/^\/static\/([0-9a-f]{10})\/(.*)$/) || [];
     if (asked && asked !== version) {
       answer.writeHead(404, { "Cache-Control": "no-store" }).end("This version is gone.");
@@ -68,6 +69,7 @@ export async function openGate(target) {
         let text = Buffer.concat(parts).toString().replaceAll(inner, version);
         if (asked && kind.includes("javascript")) text = `(globalThis.editions ||= []).push("${version} ${file}");\n${text}`;
         if (kind.includes("html")) {
+          text = text.replace(/<link[^>]*fonts\.g[^>]*>/g, "");      // these tests get by without the internet
           text = text.replace(/id="settings">(\{.*?\})</, (_, told) => `id="settings">${JSON.stringify({ ...JSON.parse(told), ...settings })}<`);
         }
         kept["content-length"] = Buffer.byteLength(text);

@@ -7,8 +7,8 @@ const page = (status) => new Response("<h1>Error</h1>", { status, headers: { "Co
 const json = (status, body = {}) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const settled = () => new Promise((r) => setImmediate(r));
 /** Let time go by, with everything that happens meanwhile. */
-async function pass(ms) {
-  for (let t = 0; t < ms; t += 50) { mock.timers.tick(50); await settled(); }
+async function pass(ms, step = 50) {
+  for (let t = 0; t < ms; t += step) { mock.timers.tick(step); await settled(); }
 }
 
 beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1e12 }));
@@ -97,7 +97,7 @@ test("without a connection it waits for it, however long that takes", async () =
   const { server, told } = make(async () => { asked++; return true; }, { online: () => online });
   const ready = watch(server.ready());
   const read = watch(server.patiently(async () => { if (!online) throw new TypeError("Failed to fetch"); return json(200); }));
-  await pass(120000);
+  await pass(120000, 1000);
   assert.deepEqual(told, ["offline"]);
   assert.equal(asked, 0);
   assert.ok(!ready.done && !read.done);
@@ -151,10 +151,10 @@ test("after a long silence the server is asked again before something is sent", 
   let asked = 0;
   const { server } = make(async () => { asked++; return true; });
   await server.ready();
-  await pass(5 * 60 * 1000);
+  await pass(5 * 60 * 1000, 5000);
   await server.ready();
   assert.equal(asked, 1);
-  await pass(6 * 60 * 1000);
+  await pass(6 * 60 * 1000, 5000);
   await server.ready();
   assert.equal(asked, 2);
 });
