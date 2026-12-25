@@ -41,7 +41,7 @@ export async function startAuth(onChange) {
 
   return {
     async signIn() {
-      if (navigator.standalone) throw new Error(HOME_SCREEN);          // only Apple's phones and tablets say so
+      if (navigator.standalone) throw new Error(HOME_SCREEN);          // only Safari has this; it is false in an ordinary page
       try {
         await lib.signInWithPopup(auth, provider);
         return true;
