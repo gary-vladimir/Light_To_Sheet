@@ -7,6 +7,22 @@ import { Piano, prepare } from "./piano.js";
 const LOOKAHEAD = 0.18;        // seconds of music scheduled ahead of the clock
 const JUST_NOW = 0.05;         // a chord is never struck all at once: starting here, this much before counts in
 
+let listening = false;         // through the microphone
+
+/**
+ * The page is about to use the microphone, or has just let go of it. Safari has to
+ * know that before: it opens none for a page whose sound is only for playing.
+ */
+export function setListening(on) {
+  listening = on;
+  sayWhatFor();
+}
+
+/** An iPhone set to silent keeps quiet about the piano, too, unless Safari is told that people came to hear it. */
+function sayWhatFor() {
+  if (navigator.audioSession) navigator.audioSession.type = listening ? "play-and-record" : "playback";
+}
+
 export class Player extends EventTarget {
   constructor() {
     super();
@@ -206,6 +222,7 @@ export class Player extends EventTarget {
       // app, and doesn't always give it back. The song stops then, and goes on with a press.
       this._ctx.addEventListener("statechange", () => { if (this._ctx.state === "interrupted") this.pause(); });
     }
+    sayWhatFor();
     return this._ctx;
   }
 

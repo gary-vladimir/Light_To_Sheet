@@ -9,6 +9,7 @@ let browser, page;
 before(async () => {
   browser = await launch();
   page = await browser.page({ width: 1280, height: 800 });
+  await page.before(() => Object.defineProperty(navigator, "audioSession", { value: { type: "auto" } }));      // as Safari has it
   await openSong(page, BASE_URL, SONG_ID, { score: false });
   // window.hear renders strokes [midi, when, length, strength, stopped at] in no time and measures what comes out.
   await page.eval(async (piano, strings, player, rate) => {
@@ -66,6 +67,21 @@ before(async () => {
   }, await page.module("piano.js"), await page.module("strings.js"), await page.module("player.js"), RATE);
 });
 after(() => browser.close());
+
+test("Safari is told what the sound is for once there is some, and also when the page listens", async () => {
+  const types = await page.eval(async (player) => {
+    const { setListening } = await import(player), types = [navigator.audioSession.type];
+    const strike = () => { window.video2notes.player.strike(60, 0.1, 0.1); types.push(navigator.audioSession.type); };
+    strike();
+    setListening(true);
+    types.push(navigator.audioSession.type);
+    strike();
+    setListening(false);
+    strike();
+    return types;
+  }, await page.module("player.js"));
+  assert.deepEqual(types, ["auto", "playback", "play-and-record", "play-and-record", "playback"]);
+});
 
 test("every register is in tune", async () => {
   const keys = [28, 45, 60, 74, 97, 108];
