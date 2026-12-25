@@ -240,6 +240,57 @@ test("while the song plays, the pages turn by themselves", async () => {
   await close();
 });
 
+test("bars that are repeated are marked, with the lines they are on, and only as long as they are repeated", async () => {
+  const transport = await page.module("transport.js");
+  /** Go to the middle of a bar, counted from 1: does its shading lie within a mark? */
+  const marked = async (bar) => {
+    await page.eval((bar) => {
+      const { player, sheet: { measureTimes } } = window.video2notes;
+      player.seek((measureTimes[bar - 1] + measureTimes[bar]) / 2);
+    }, bar);
+    await drawn();
+    return page.eval(() => {
+      const shading = document.querySelector("#stand .bar-cursor"), bar = shading.getBoundingClientRect();
+      return [...shading.parentNode.querySelectorAll(".loop-mark")].some((mark) => {
+        const box = mark.getBoundingClientRect(), middle = (bar.left + bar.right) / 2;
+        return !mark.hidden && box.left < middle && box.right > middle && box.top < bar.bottom && box.bottom > bar.top;
+      });
+    });
+  };
+  await page.size(PHONE);
+  await page.eval(async (url) => (await import(url)).loopBars(3, 6), transport);
+  await open();
+  for (const [bar, repeated] of [[2, false], [3, true], [6, true], [7, false]]) {
+    assert.equal(await marked(bar), repeated, `bar ${bar} while 3 to 6 are repeated`);
+  }
+
+  // All of them: then every line has a mark. One that is under the next page, half turned, takes its mark along.
+  await page.eval(async (url) => {
+    const { player, sheet } = window.video2notes;
+    (await import(url)).loopBars(1, sheet.measureTimes.length - 1);
+    player.seek(player.start);
+  }, transport);
+  await page.key("Home");
+  const last = await page.eval(() => {
+    const sheet = [...document.querySelectorAll(".stand-leaf")].find((leaf) => leaf.style.zIndex === "1"), lines = sheet.querySelectorAll(".stand-face > svg");
+    return Math.min(...[...lines[lines.length - 1].querySelectorAll(":scope > .vf-text")].map((el) => +el.textContent.trim()).filter(Boolean));
+  });
+  await page.eval((bar) => { const { player, sheet } = window.video2notes; player.seek(sheet.measureTimes[bar - 1] + 0.1); }, last);
+  await page.key("p");
+  await page.waitFor(() => [...document.querySelectorAll(".stand-leaf")].some((leaf) => leaf.style.zIndex === "2"));
+  const seen = await page.eval(() => [...document.querySelectorAll(".stand-leaf")].filter((leaf) => leaf.querySelector("svg")).map((leaf) => ({
+    lines: [...leaf.querySelectorAll(".stand-face > svg")].filter((el) => el.style.visibility !== "hidden").length,
+    marks: leaf.querySelectorAll(".loop-mark:not([hidden])").length, hidden: leaf.querySelectorAll(".loop-mark[hidden]").length })));
+  await page.key("p");
+  assert.ok(seen.some(({ hidden }) => hidden), "half a page is turned, the rest of the next one can't be seen yet");
+  for (const { lines, marks } of seen) assert.equal(marks, lines, JSON.stringify(seen));
+
+  await page.eval(async (url) => (await import(url)).endLoop(), transport);
+  assert.equal(await page.eval(() => document.querySelectorAll("#stand .loop-mark").length), 0);
+  await close();
+  await page.size({ width: 1280, height: 800 });
+});
+
 test("notes that are marked for practising are lit, marks of corrections aren't", async () => {
   const lit = () => page.eval(() => document.querySelectorAll("#stand [data-lit]").length);
   const mark = async (hand) => {

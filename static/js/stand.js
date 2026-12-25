@@ -15,6 +15,7 @@ import { keepAwake } from "./awake.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, sheet, state } from "./studio.js";
 import { SheetView } from "./sheet.js";
+import { barsIn, loopPieces } from "./bars.js";
 import { countOnsets, nextStep } from "./notesize.js";
 import { fitPages, foldOf, layoutFor, pageOf, sharpen, SIZES, spreadOf, systemsOf, viewAt } from "./pages.js";
 
@@ -24,6 +25,7 @@ const BY_HAND = 220, BY_ITSELF = 480;      // how long a turn takes, in ms
 const LINGER = 3000;                       // how long the tools stay when nothing moves
 const TELLING = 15000;                     // how long it says how to turn, if nobody does
 const SWIPE = 44;                          // how far a finger has to travel to turn a page, in pixels
+const BEYOND = 8;                          // how far the shading of bars reaches beyond their staves, above and below
 const PARKED = -24;                        // where a sheet waits: above the page, its shadow too
 
 const make = (className, tag = "div") => Object.assign(document.createElement(tag), { className });
@@ -160,6 +162,7 @@ function setPages(width, height) {
   sheets.prepend(...panes.map((pane) => pane.el));
   sheets.classList.toggle("stand-two", plan.columns > 1);
   pages.forEach((page, i) => { leaves[i] = new Leaf(page, i ? null : title); });
+  markLoop();
   surface.classList.remove("stand-waiting");
   $("stand-status").hidden = true;
   show(player.playing ? viewNow() : spreadOf(pageOf(pages, anchor), plan.columns), 0);
@@ -220,22 +223,39 @@ class Leaf {
       title.el.style.top = `${room.top}px`;
       this.face.append(title.el);
     }
-    this.systems = page ? page.systems.map(({ index, top, bottom }) => {
-      const { svg, height, y, staves } = pieces[index], scale = (bottom - top) / height;
+    this.systems = page ? page.systems.map((system) => {
+      const { svg, height, y, staves } = pieces[system.index], { left, top, scale } = placeOf(system);
       svg.setAttribute("width", plan.width * scale);
       svg.setAttribute("height", height * scale);
-      svg.style.left = `${room.side + plan.width * (1 - scale) / 2}px`;
+      svg.style.left = `${left}px`;
       // Each staff is moved by less than a dot to where its lines are sharp: the upper one with all the rest, then the lower one.
       const size = plan.zoom * scale;
-      let above = room.top + top;
+      let above = top + y * scale;
       staves.forEach((staff, i) => {
         const at = above + (staff.y - y) * scale, off = sharpen(at, size, dots()) - at;
         if (i) staff.el.setAttribute("transform", `translate(0 ${off / size})`); else above += off;
       });
       svg.style.top = `${above}px`;
       this.face.append(svg);
-      return svg;
+      return { system, svg, mark: null };
     }) : [];
+    this.seen = Infinity;                           // how many of them can be seen
+  }
+
+  /** Mark the bars that are being repeated: a piece for each of their lines, or none. */
+  mark(marks) {
+    for (const line of this.systems) {
+      if (line.mark) line.mark.remove();
+      line.mark = null;
+      const piece = marks.find((mark) => mark.line === line.system.index);
+      if (!piece) continue;
+      const place = placeOf(line.system);
+      line.mark = make(`loop-mark${piece.begins ? " begins" : ""}${piece.ends ? " ends" : ""}`);
+      layOver(line.mark, piece, place);
+      line.mark.style.width = `${piece.w * place.scale}px`;
+      this.face.prepend(line.mark);                 // under the notes
+    }
+    this.reveal(this.seen);
   }
 
   /** Pull it down as far as this. The sheet moves, what is written on it doesn't. */
@@ -254,7 +274,25 @@ class Leaf {
   }
 
   /** Only the first systems are shown while the sheet lies over half of another. */
-  reveal(count) { this.systems.forEach((svg, i) => { svg.style.visibility = i < count ? "" : "hidden"; }); }
+  reveal(count) {
+    this.seen = count;
+    this.systems.forEach(({ svg, mark }, i) => {
+      svg.style.visibility = i < count ? "" : "hidden";
+      if (mark) mark.hidden = i >= count;
+    });
+  }
+}
+
+/** Where the strip would lie for one of its systems to come where it is on its sheet, and how large. */
+function placeOf({ index, top, bottom }) {
+  const { y, height } = pieces[index], scale = (bottom - top) / height;
+  return { left: room.side + plan.width * (1 - scale) / 2, top: room.top + top - y * scale, scale };
+}
+
+/** Lay something over the staves of a system: it stands at x in the strip, and a little beyond them above and below. */
+function layOver(el, { x, y, h }, { left, top, scale }) {
+  el.style.transform = `translate(${left + x * scale}px, ${top + y * scale - BEYOND}px)`;
+  el.style.height = `${h * scale + 2 * BEYOND}px`;
 }
 
 /** A pile of sheets: the whole screen, or the left or right half of it. */
@@ -369,12 +407,20 @@ let headsOf = new Map();                            // note id -> the heads it i
 const lit = new Map();                              // the same, of the notes that sound
 
 const barAt = (time) => { const place = score.place(time); return place ? place.index : 0; };
+/** The bars that are being repeated, or null: by the lines of the score that lies here, a change may still be on its way. */
+const repeated = () => player.loop && barsIn(score.measureTimes, player.loop);
 
 function viewNow() {
-  const place = score.place(player.time) || { index: 0, part: 0 }, { loop } = player;
-  return viewAt(pages, { bar: place.index, part: place.part },
-    { columns: plan.columns, loop: loop && [barAt(loop[0] + 0.01), barAt(loop[1] - 0.01)] });
+  const place = score.place(player.time) || { index: 0, part: 0 };
+  return viewAt(pages, { bar: place.index, part: place.part }, { columns: plan.columns, loop: repeated() });
 }
+
+/** They are marked as in the studio's score. */
+function markLoop() {
+  const bars = repeated(), marks = bars ? loopPieces(score.bars, bars) : [];
+  for (const leaf of leaves) leaf.mark(marks);
+}
+player.addEventListener("loop", markLoop);
 
 // A jump, or a repeat going back: whatever was turned by hand before no longer matters.
 player.addEventListener("seek", () => { jumped = true; followed = ""; byHand = false; });
@@ -403,16 +449,12 @@ function point(place) {
   const visible = Boolean(place) && (player.playing || player.time > player.start);
   playhead.hidden = barCursor.hidden = !visible;
   if (!visible) return;
-  const bar = score.bars[place.index], page = pageOf(pages, place.index);
-  const system = pages[page].systems.find((s) => place.index <= s.last), { y, height } = pieces[system.index];
-  const scale = (system.bottom - system.top) / height;
-  const left = room.side + plan.width * (1 - scale) / 2, top = room.top + system.top + (bar.y - y) * scale - 8;
-  const { face } = leaves[page];
+  const bar = score.bars[place.index], page = pageOf(pages, place.index), { face } = leaves[page];
+  const at = placeOf(pages[page].systems.find((s) => place.index <= s.last));
   if (playhead.parentNode !== face) face.append(barCursor, playhead);
-  playhead.style.transform = `translate(${left + place.x * scale}px, ${top}px)`;
-  barCursor.style.transform = `translate(${left + bar.x * scale}px, ${top}px)`;
-  barCursor.style.width = `${bar.w * scale}px`;
-  playhead.style.height = barCursor.style.height = `${bar.h * scale + 16}px`;
+  layOver(playhead, { ...bar, x: place.x }, at);
+  layOver(barCursor, bar, at);
+  barCursor.style.width = `${bar.w * at.scale}px`;
 }
 
 /** The notes that sound take the colour of their hand, and so do those to be played next when somebody practises. */
