@@ -17,7 +17,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await page.close(); });
 
-const ONE = "1111111111", TWO = "2222222222", THREE = "3333333333", FOUR = "4444444444";
+const ONE = "1111111111", TWO = "2222222222", THREE = "3333333333", FOUR = "4444444444", FIVE = "5555555555";
 const running = () => page.waitFor(() => window.video2notes);
 const showing = (version) => page.waitFor((v) => globalThis.editions?.every((line) => line.startsWith(v)) && window.video2notes,
   { args: [version], timeout: 30000 });
@@ -35,6 +35,37 @@ test("a page that nobody has touched changes over to the new version by itself",
   await showing(ONE);                               // from the browser: the server is still waking up
   gate.awake();
   await showing(TWO);
+});
+
+test("on a full disk the version before makes room, and nobody is stuck with an old page", async () => {
+  const room = (bytes) => page.cdp("Storage.overrideQuotaForOrigin", { origin: gate.url, quotaSize: Math.round(bytes) });
+  const settled = (names) => page.waitFor(async (expected) => {
+    const { active, installing, waiting } = await navigator.serviceWorker.getRegistration();
+    return active && !installing && !waiting && String(await caches.keys()) === expected;
+  }, { args: [names] });
+  gate.deploy(ONE);
+  await page.goto(gate.url);
+  await kept(ONE);
+  await room(1.5 * (await page.eval(() => navigator.storage.estimate())).usage);
+  await page.goto("about:blank");
+  gate.deploy(TWO);
+  await page.goto(gate.url);
+  await settled(`page-${TWO}`);
+  await page.goto("about:blank");
+  gate.sleep();
+  await page.goto(gate.url);
+  await showing(TWO);                               // it is there whole
+  gate.awake();
+
+  await room(1);
+  await page.goto("about:blank");
+  gate.deploy(FIVE);
+  await page.goto(gate.url);
+  await settled("");
+  await page.goto("about:blank");
+  await page.goto(gate.url);
+  await showing(FIVE);                              // from the server, as long as there is no room for it
+  await page.cdp("Storage.overrideQuotaForOrigin", { origin: gate.url });
 });
 
 test("switched off, the service worker takes itself and all that it kept away", async () => {

@@ -38,9 +38,16 @@ async function keepPage() {
     if (err.name !== "QuotaExceededError") throw err;
     // There isn't room for two versions. Without the one before, the page comes
     // from the server for once; with it, nobody would ever get past it.
-    for (const name of await caches.keys()) await caches.delete(name);
+    for (const name of await caches.keys()) await clear(name);
     await fetchPage();
   }
+}
+
+/** Throws a cache away, file by file: as a whole it would take up its room for as long as the worker before has it open. */
+async function clear(name) {
+  const cache = await caches.open(name);
+  await Promise.all((await cache.keys()).map((request) => cache.delete(request)));
+  await caches.delete(name);
 }
 
 async function fetchPage() {
