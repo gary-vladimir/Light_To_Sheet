@@ -32,6 +32,7 @@ import numpy as np
 
 from .edges import Edges, Steps, chunks, follow, follow_back
 from .keyboard import KeyboardLayout
+from .lanes import bend_roll, fit_lanes
 from .roll import Roll
 
 # Cost of switching a key on, in "columns of unexplained activity". A block is
@@ -304,8 +305,6 @@ def detect_notes(roll: Roll, layout: KeyboardLayout) -> tuple[list[Note], list[N
     out to be (see ``lanes.py``). That is done in place: the roll of a long
     video takes hundreds of megabytes, and there is no room for a second one.
     """
-    from .lanes import bend_roll, fit_lanes
-
     seen = _agreed(roll)
     edges = follow(roll, seen)
     lo, hi = _thresholds(edges.light)
