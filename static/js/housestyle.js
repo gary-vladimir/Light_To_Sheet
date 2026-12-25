@@ -116,8 +116,11 @@ const ON_PAPER = {
 };
 /** Printed 186 mm wide, this gives staves 7 mm high. */
 const PAPER_ZOOM = 0.76;
-/** At least this much between two systems on paper, and no more than that for the sake of a full page. */
-const BETWEEN_SYSTEMS = [3, 12];
+// On paper two systems keep this distance from staff to staff, and at least as
+// much air between whatever sticks out of them. A little more is better, a lot
+// more pulls a page apart. Only that far is the last page stretched to be full.
+const BETWEEN_SYSTEMS = 8, CLEAR = 2, BETTER = 4, LOOSEST = 10;
+const PAGE_FOOT = 0.5;                       // the last line of a page is not cut in half
 
 /** Settings for a new drawing, whatever score it will show. */
 export function settle(osmd) {
@@ -150,52 +153,60 @@ export function toScreen(osmd, zoom) {
 
 /**
  * Share the systems out over the pages. The library fills page after page as
- * far as they go, cuts off what it misjudged, and leaves the rest of the page
- * and most of the last one empty.
+ * far as they go, cuts off what it misjudged, and leaves the foot of the pages
+ * empty. Here every page is full, and only the last one may end earlier.
  */
 function fillPages(sheet, rules) {
   const pages = sheet.MusicPages, systems = pages.flatMap((page) => page.MusicSystems);
-  const sizes = systems.map(({ StaffLines: staves }) => {
-    const last = staves[staves.length - 1];
-    return {
-      above: -Math.min(0, ...staves[0].SkyLine),
-      below: last.PositionAndShape.RelativePosition.y + Math.max(rules.StaffHeight, ...last.BottomLine),
-    };
+  const near = Math.round(2 * rules.SamplingUnit);
+  const widen = (line, pick) => line.map((_, i) => pick(...line.slice(Math.max(0, i - near), i + near + 1)));
+  const shapes = systems.map(({ StaffLines: staves }) => {
+    const last = staves[staves.length - 1], { y } = last.PositionAndShape.RelativePosition;
+    return { top: widen(staves[0].SkyLine, Math.min), bottom: widen(last.BottomLine, Math.max).map((low) => y + low), foot: y + rules.StaffHeight };
+  });
+  /** From the first staff of a system to that of the next, when the two are as close as they may be. */
+  const steps = shapes.slice(1).map(({ top }, i) => {
+    const { bottom, foot } = shapes[i];
+    return Math.max(foot + BETWEEN_SYSTEMS, ...bottom.map((low, x) => low - (top[x] ?? 0) + CLEAR));
   });
   const title = rules.TitleTopDistance + rules.SheetTitleHeight + rules.TitleBottomDistance;
-  const [least, most] = BETWEEN_SYSTEMS;
   /** What systems from..to leave free on a page; negative when they do not fit. */
   const free = (from, to) => {
-    let room = rules.PageHeight - (from ? 0 : title) + least;
-    for (let i = from; i < to; i++) room -= sizes[i].above + sizes[i].below + least;
-    return room;
+    const { foot, bottom } = shapes[to - 1];
+    const above = (from ? 0 : title) - Math.min(0, ...shapes[from].top), below = Math.max(foot, ...bottom);
+    return rules.PageHeight - PAGE_FOOT - above - steps.slice(from, to - 1).reduce((sum, step) => sum + step, 0) - below;
   };
 
-  // best[n]: the best way to end a page after system n, as [pages, sum of squares of what is free, where the page began].
+  /** ... and how much of it goes between any two of them. */
+  const share = (from, to) => free(from, to) / Math.max(1, to - from - 1);
+
+  // best[n]: the best way to end a page after system n, as [pages, how far they are from good ones, where the page began].
+  // The last page may stay as empty as it likes, but no system stands there alone.
   const best = [[0, 0, 0]];
   for (let to = 1; to <= systems.length; to++) {
     for (let from = to - 1; from >= 0; from--) {
-      const room = free(from, to);
+      const room = share(from, to), last = to === systems.length;
       if (room < 0 && from < to - 1) break;
-      const [count, waste] = best[from];
-      const way = [count + 1, waste + room * room, from];
+      const off = last && from === to - 1 ? rules.PageHeight : last ? Math.min(0, room - BETTER) : room - BETTER;
+      const [count, sum] = best[from];
+      const way = [count + 1, sum + off * off, from];
       if (!best[to] || way[0] < best[to][0] || (way[0] === best[to][0] && way[1] < best[to][1])) best[to] = way;
     }
   }
   const starts = [];
   for (let to = systems.length; to > 0; to = best[to][2]) starts.unshift(best[to][2]);
 
+  let more = BETTER;
   starts.forEach((from, n) => {
-    const to = starts[n + 1] ?? systems.length;
-    const gap = Math.min(least + Math.max(0, free(from, to)) / Math.max(1, to - from - 1), most);
+    const to = starts[n + 1] ?? systems.length, room = Math.max(0, share(from, to));
+    if (to < systems.length || room <= LOOSEST) more = room;
     // Afterwards the library moves the whole page down by what sticks out above its first staff.
-    let y = (n ? 0 : title) - sizes[from].above;
+    let y = n ? 0 : title;
     for (let i = from; i < to; i++) {
-      const place = systems[i].PositionAndShape;
       systems[i].Parent = pages[n];
       pages[n].MusicSystems.push(systems[i]);
-      place.RelativePosition.y = y + sizes[i].above;
-      y += sizes[i].above + sizes[i].below + gap;
+      systems[i].PositionAndShape.RelativePosition.y = y;
+      y += steps[i] + more;
     }
   });
   pages.length = starts.length;
