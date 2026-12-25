@@ -5,7 +5,7 @@ import { after, afterEach, before, beforeEach, test } from "node:test";
 import { launch } from "./chrome.mjs";
 import { openGate } from "./gate.mjs";
 
-const { BASE_URL } = process.env;
+const { BASE_URL, SONG_ID } = process.env;
 let browser, gate, page;
 before(async () => { browser = await launch(); gate = await openGate(BASE_URL); });
 after(async () => { await browser.close(); await gate.close(); });
@@ -67,14 +67,31 @@ test("when a file is missing the page starts over, and says so if that doesn't h
   assert.equal(await page.eval(() => document.querySelector("#start-error").hidden), true);
 
   await page.eval(() => sessionStorage.clear());
+  await page.goto("about:blank");
   await page.cdp("Storage.clearDataForOrigin", { origin: gate.url, storageTypes: "all" });
   gate.forget();
   gate.deploy(FOUR);                                // nothing of it is in the browser yet
   gate.fail(500, Infinity, { of: (path) => path.endsWith("/js/tip.js") });
-  await page.goto(gate.url);
-  await page.waitFor(() => !document.querySelector("#start-error").hidden);
+  await page.goto(`${gate.url}/#${SONG_ID}`);
+  await page.waitFor(() => document.querySelector("#start-error").getClientRects().length);
   assert.match(await page.eval(() => document.querySelector("#start-error").innerText), /didn't load completely/);
+  assert.equal(await page.eval(() => document.querySelector("#scene-opening").hidden), true, "no song is on its way any more");
   assert.equal(opened(), 2, "it doesn't go on for ever");
+});
+
+test("after going back to a version from before the service worker, people get to see it", async () => {
+  gate.deploy(ONE);
+  await page.goto(gate.url);
+  await kept(ONE);
+  await page.goto("about:blank");
+  gate.settings.worker = "";                        // that server knows nothing of a worker
+  gate.sleep();
+  await page.goto(gate.url);
+  await showing(ONE);                               // once more: nobody could tell it yet
+  gate.awake();
+  // Nobody has touched this page, so it changes over at once.
+  await page.waitFor(() => document.title === "The page of yesterday");
+  assert.deepEqual(await page.eval(async () => [Boolean(await navigator.serviceWorker.getRegistration()), await caches.keys()]), [false, []]);
 });
 
 test("a link shared with the installed app is in the form, and no longer in the address", async () => {

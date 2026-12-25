@@ -14,6 +14,8 @@
 //   gate.took("/api/");                // the requests that got here, "GET /api/config"
 //   await gate.took.soon("/api/", 2);  // the same, once there are two
 //
+// With gate.settings.worker = "" it is a server from before there was a service worker.
+//
 // Every module says which version it came with: in the page, `editions` lists
 // "aaaaaaaaaa js/main.js" and so on.
 
@@ -50,6 +52,11 @@ export async function openGate(target) {
       }
     }
     if (request.destroyed) return;                 // nobody is waiting for this any more
+    if (settings.worker === "" && (path === "/" || path === "/sw.js")) {
+      if (path === "/") answer.writeHead(200, { "Content-Type": "text/html" }).end("<title>The page of yesterday</title>");
+      else answer.writeHead(404, { "Content-Type": "text/html" }).end("<title>404 Not Found</title>");
+      return;
+    }
     const [, asked, file] = path.match(/^\/static\/([0-9a-f]{10})\/(.*)$/) || [];
     if (asked && asked !== version) {
       answer.writeHead(404, { "Cache-Control": "no-store" }).end("This version is gone.");
