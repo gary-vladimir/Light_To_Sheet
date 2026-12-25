@@ -43,6 +43,7 @@ test("the songs of the last visit are there before the server", async () => {
   await page.waitFor(() => document.querySelector("#library-list li"));
   await until("songs-waiting", "waking up");
   assert.equal(await said("start-waiting"), "", "it is said once");
+  await page.eval(() => { document.querySelector("#library-list li").same = true; });
   // One is pressed: it opens as soon as the server can send it.
   const title = await page.eval(() => document.querySelector(".song-name").textContent);
   await page.click(".song-open");
@@ -52,7 +53,20 @@ test("the songs of the last visit are there before the server", async () => {
   assert.equal(await page.eval(() => document.querySelector("#song-title").textContent), title);
   await page.click("#new-video");
   assert.notEqual(await page.eval(() => document.querySelector(".song-when").textContent), "Opening…");
+  assert.ok(await page.eval(() => document.querySelector("#library-list li").same), "the list is only built anew when it is another one");
   assert.deepEqual(page.problems, []);
+});
+
+test("songs that can't be fetched don't look like no songs", async () => {
+  await firstVisit();
+  gate.fail(500, Infinity, { of: (path) => path === "/api/jobs", says: { error: "Something went wrong on the server." } });
+  await page.goto(gate.url);
+  await until("library-note", "Something went wrong on the server.");
+  assert.match(await page.eval(() => document.querySelector("#library").innerText), /^Your songs/);
+  gate.awake();
+  await page.eval(async (address) => (await import(address)).refresh(), await page.module("library.js"));
+  await page.waitFor(() => document.querySelector("#library-list li"));
+  assert.doesNotMatch(await said("library-note"), /wrong/);
 });
 
 test("a link to a song says that the song is being opened, and never shows the start screen", async () => {
