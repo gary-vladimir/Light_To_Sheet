@@ -183,9 +183,10 @@ button { cursor: pointer; }
   margin: 0 auto;
   padding: clamp(20px, 6vh, 64px) clamp(18px, 4vw, 28px) calc(46vh + 24px);
 }
-/* Notes fall behind these screens. Words without a box have a ground of their own, out of which the notes come softly. */
+/* Notes fall behind these screens. Words without a box have a ground of their own, out of which the notes come softly.
+   It is just dark enough for the faintest of them to be read on the white keys (4.5:1). */
 .lede, .fineprint, .library, .steps, .working > .link-btn, :is(.start, .working) > .waiting:not(:empty) {
-  --ground: color-mix(in oklab, var(--night) 82%, transparent);
+  --ground: color-mix(in oklab, var(--night) 88%, transparent);
   background-color: var(--ground);
   box-shadow: 0 8px 10px -2px var(--ground);
   backdrop-filter: blur(8px);
