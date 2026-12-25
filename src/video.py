@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import subprocess
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -179,17 +180,22 @@ def grab_burst(
         "-vf", f"fps={fps:.6f},{straighten}scale={width}:{height}:flags=area",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
+    # Straight into the array: pictures are big, and collecting them first would take twice the memory.
+    frames = np.empty((count, height, width, 3), dtype=np.uint8)
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=180)
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     except FileNotFoundError as e:
         raise VideoError("FFmpeg is not installed.") from e
-    except subprocess.TimeoutExpired:
-        return np.empty((0, height, width, 3), dtype=np.uint8)
-    frame_bytes = width * height * 3
-    n = len(out.stdout) // frame_bytes
-    if n == 0:
-        return np.empty((0, height, width, 3), dtype=np.uint8)
-    return np.frombuffer(out.stdout[: n * frame_bytes], dtype=np.uint8).reshape(n, height, width, 3)
+    stuck = threading.Timer(180, process.kill)
+    stuck.start()
+    try:
+        got = process.stdout.readinto(memoryview(frames).cast("B"))
+    finally:
+        stuck.cancel()
+        process.kill()
+        process.stdout.close()
+        process.wait()
+    return frames[:got // (width * height * 3)]
 
 
 def parse_timecode(text: str | None) -> float | None:

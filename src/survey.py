@@ -17,8 +17,12 @@ them we derive everything the main decoding pass needs up front:
 
 from __future__ import annotations
 
+import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import wraps
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -32,6 +36,12 @@ BURST_SECONDS = 0.5
 BURST_COUNT = 16
 SEEK_RUN_UP = 6.0          # seconds of decode run-up for files that seek badly
 _NOISE_FLOOR = 36.0        # summed |BGR| difference below this is treated as background
+
+_WORKERS = min(4, os.cpu_count() or 4)
+
+# The pictures from all over a video take 700 MB while it is looked at, so
+# videos that come at the same time are looked at one after the other.
+_turn = threading.RLock()
 
 
 class NoFallingNotes(RuntimeError):
@@ -57,11 +67,22 @@ class Survey:
         return (self.layout.y_top - self.scan_y) / self.speed
 
 
-def _activity(frames: np.ndarray, plate: np.ndarray) -> np.ndarray:
-    """Summed absolute BGR difference from the plate, noise-gated. float32 (n, h, w)."""
-    diff = np.abs(frames.astype(np.int16) - plate.astype(np.int16)).sum(axis=-1).astype(np.float32)
-    diff[diff < _NOISE_FLOOR] = 0.0
-    return diff
+def _activity(frames: np.ndarray, plate: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Summed absolute BGR difference from the plate, noise-gated.
+
+    Returns it with every 4 columns made one, float32 ``(n, h, w / 4)``, which
+    is cheaper and immune to sub-pixel jitter; and how much there is in each
+    row of the picture on average.
+    """
+    plate, w4 = np.ascontiguousarray(plate), plate.shape[1] // 4 * 4
+    out = np.empty((len(frames), len(plate), w4 // 4), dtype=np.float32)
+    per_row = np.zeros(len(plate))
+    for i, frame in enumerate(frames):
+        diff = cv2.absdiff(np.ascontiguousarray(frame), plate).sum(axis=-1, dtype=np.float32)
+        diff[diff < _NOISE_FLOOR] = 0.0
+        per_row += diff.sum(axis=1)
+        out[i] = diff[:, :w4].reshape(len(plate), -1, 4).mean(axis=2)
+    return out, per_row / (len(frames) * plate.shape[1])
 
 
 def _is_frozen(burst: np.ndarray) -> bool:
@@ -126,6 +147,15 @@ class Samples:
     seek_run_up: float
 
 
+def _in_turn(look: Callable) -> Callable:
+    @wraps(look)
+    def wait_and_look(*args, **kwargs):
+        with _turn:
+            return look(*args, **kwargs)
+    return wait_and_look
+
+
+@_in_turn
 def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = None) -> Samples:
     """Pull bursts of frames from across the video and derive the background."""
     size = info.analysis_size()
@@ -142,15 +172,16 @@ def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = N
     times = [start + usable * (i + 0.5) / count for i in range(count)]
 
     def grab_all(run_up: float) -> list[np.ndarray]:
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
             found = list(pool.map(
                 lambda t: grab_burst(info.path, t, burst_frames, size, survey_fps, run_up, info.straighten), times))
         return [b for b in found if len(b) >= 2]
 
     def build_plate(found: list[np.ndarray]) -> np.ndarray:
-        # First and last frame of every burst (decorrelated in time).
-        samples = np.concatenate([b[[0, -1]] for b in found], axis=0)
-        return np.median(samples, axis=0).astype(np.uint8)
+        # First and last frame of every burst (decorrelated in time), some rows at a time.
+        samples = [b[i] for b in found for i in (0, -1)]
+        rows = [np.median([frame[y:y + 32] for frame in samples], axis=0) for y in range(0, size[1], 32)]
+        return np.concatenate(rows).astype(np.uint8)
 
     bursts = grab_all(0.0)
     if not bursts:
@@ -165,11 +196,10 @@ def sample_video(info: VideoInfo, start: float = 0.0, duration: float | None = N
     stuck = sum(f and _has_content(b[0], plate) for f, b in zip(frozen, bursts))
     if stuck > max(1, len(bursts) // 6):
         seek_run_up = SEEK_RUN_UP
-        retry = grab_all(seek_run_up)
-        if retry:
-            bursts = retry
-            plate = build_plate(bursts)
-            frozen = [_is_frozen(b) for b in bursts]
+        del bursts                      # there is no room for both
+        bursts = grab_all(seek_run_up) or grab_all(0.0)
+        plate = build_plate(bursts)
+        frozen = [_is_frozen(b) for b in bursts]
     return Samples(bursts=bursts, frozen=frozen, plate=plate, fps=survey_fps, seek_run_up=seek_run_up)
 
 
@@ -205,7 +235,7 @@ def find_keyboard(plate: np.ndarray) -> tuple[KeyboardLayout, float]:
     # The black keys of a tilted keyboard are spread over more rows than they
     # are tall, so the turn that makes the band of keys *lowest* is the one
     # that levels it.
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         tried = {tilt: found for tilt, found in zip(_TILTS, pool.map(look, _TILTS)) if found}
     level = tried.get(0.0)
     if level is None:
@@ -232,6 +262,7 @@ def find_keyboard(plate: np.ndarray) -> tuple[KeyboardLayout, float]:
     return tried[best], best
 
 
+@_in_turn
 def survey_video(
     info: VideoInfo,
     start: float = 0.0,
@@ -254,6 +285,7 @@ def survey_video(
         if tilt:
             # Everything from here on reads the straightened picture.
             info = replace(info, tilt=tilt)
+            del samples, bursts
             samples = sample_video(info, start, duration)
             bursts, frozen, plate = samples.bursts, samples.frozen, samples.plate
             layout = detect_keyboard(plate)
@@ -284,11 +316,8 @@ def survey_video(
     energies: list[float] = []
     curves: list[np.ndarray] = []
     for burst, is_frozen in zip(bursts, frozen):
-        act = _activity(burst[:, :zone_bottom, x0:x1], plate[:zone_bottom, x0:x1])
-        row_energy += act.mean(axis=(0, 2))
-        # Collapse 4 px horizontally: cheaper, and immune to sub-pixel jitter.
-        w4 = (act.shape[2] // 4) * 4
-        act = act[:, :, :w4].reshape(act.shape[0], act.shape[1], -1, 4).mean(axis=3)
+        act, per_row = _activity(burst[:, :zone_bottom, x0:x1], plate[:zone_bottom, x0:x1])
+        row_energy += per_row
         if len(burst) < 4 or is_frozen:
             continue
         curve, energy = _burst_speed_curve(act, max_shift=0.8 * zone_bottom, grid=grid)
