@@ -117,6 +117,24 @@
     <!-- What keeps people waiting (shell.js): in the library's place, while there is none. -->
     <p class="waiting" id="start-waiting" data-news="start" role="status"></p>
   </main>
+  <script>
+    // Somebody may be quicker than the page's files. A press shows at once that it counts,
+    // and main.js carries it out as soon as it is there.
+    function early(event) {
+      const button = event.target.closest("button");
+      if (!button) return;
+      event.preventDefault();
+      if (button.id === "pick-file") {
+        document.getElementById("file-input").click();
+      } else if (!early.pressed) {
+        early.pressed = button;
+        early.label = button.textContent;
+        button.textContent = "One moment";
+        button.setAttribute("aria-busy", "true");
+      }
+    }
+    document.getElementById("scene-idle").addEventListener("click", early);
+  </script>
 
   <!-- ===================== A song on its way ===================== -->
   <main class="working" id="scene-opening" hidden>

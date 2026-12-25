@@ -232,7 +232,7 @@ test("what the server refuses goes back, and it says why", async () => {
   });
   await page.key("Delete");
   assert.equal(await noteOf(id), undefined);
-  await page.waitFor(() => document.querySelector("#said").textContent);
+  await page.waitFor(() => /^That/.test(document.querySelector("#said").textContent));
   assert.equal(await text("#said"), "That couldn't be saved, so it is back as it was. That note is too long.");
   assert.ok(await noteOf(id));
   await page.eval(() => { window.refusal = ""; });
