@@ -20,11 +20,11 @@ const versions = () => page.eval(() => [...new Set([
   ...[...document.querySelectorAll("[src^='/static/'], [href^='/static/']")].map((el) => (el.src || el.href).split("/")[4]),
   ...globalThis.editions.map((line) => line.split(" ")[0]),
   ...performance.getEntriesByType("resource").map((r) => r.name.match(/\/static\/([0-9a-f]{10})\//)?.[1]).filter(Boolean)])]);
-/** Wait until a version has been installed completely, so that the next visit gets it. (Chrome may let the
-    worker before it finish first, and only then put the new one in charge.) */
+/** Wait until a version has been installed completely and is in charge, so that the next visit gets it.
+    (Chrome lets the worker before it finish first.) */
 const kept = (version) => page.waitFor(async (name) => {
   const { active, waiting, installing } = (await navigator.serviceWorker.getRegistration()) || {};
-  return !installing && (waiting || active) && (await caches.keys()).includes(name);
+  return !installing && !waiting && active?.state === "activated" && (await caches.keys()).includes(name);
 }, { args: [`page-${version}`] });
 /** The versions that are in the browser. */
 const inStore = () => page.eval(async () => (await caches.keys()).filter((name) => name.startsWith("page-")).map((name) => name.slice(5)));
