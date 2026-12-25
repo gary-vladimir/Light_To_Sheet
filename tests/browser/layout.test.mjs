@@ -325,7 +325,7 @@ describe("on a phone", () => {
   });
 
   test("whoever scrolls is left alone, until they want back", async () => {
-    await jump(0.7);
+    await jump(0.8);                                                   // none of it can be seen from the top, in a short song either
     await page.eval(() => window.video2notes.player.play());
     await arrived();
     await page.wheel("#paper-wrap", 0, -3000);
