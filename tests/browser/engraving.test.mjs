@@ -1,0 +1,159 @@
+// The house style: what the engraver makes of a score, on the screen and on
+// paper. The piece is made up, so that it holds what the sample doesn't: chord
+// names that need room, loudness, pedal, and rests that have their own place.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { launch, openSong } from "./chrome.mjs";
+
+const { BASE_URL, SONG_ID } = process.env;
+const BARS = 72;
+let browser, page;
+before(async () => {
+  browser = await launch();
+  page = await browser.page({ width: 1280, height: 800 });
+  await openSong(page, BASE_URL, SONG_ID);
+});
+after(() => browser.close());
+
+/**
+ * A piece in 4/4 whose bars take turns: two long chord names, a short one in
+ * the middle, the same notes without a name, and a name over a bar's rest.
+ */
+function piece() {
+  const long = ["B", -1, "major-seventh", "maj7", "F"], longToo = ["F", 1, "minor-seventh", "m7", "C"], short = ["G", 0, "diminished", "dim"];
+  const name = ([root, alter, kind, text, bass]) => `<harmony><root><root-step>${root}</root-step><root-alter>${alter}</root-alter></root>
+    <kind text="${text}">${kind}</kind>${bass ? `<bass><bass-step>${bass}</bass-step></bass>` : ""}<staff>1</staff></harmony>`;
+  const mark = (staff, what) => `<direction placement="below"><direction-type>${what}</direction-type><staff>${staff}</staff></direction>`;
+  const pedal = (type) => mark(2, `<pedal type="${type}" line="yes" sign="no"/>`);
+  const sound = (staff, what, ticks) => `<note>${what}<duration>${ticks}</duration><voice>${staff === 1 ? 1 : 5}</voice>
+    <type>${{ 1: "quarter", 2: "half", 4: "whole" }[ticks]}</type><staff>${staff}</staff></note>`;
+  const note = (staff, [step, octave], ticks) => sound(staff, `<pitch><step>${step}</step><octave>${octave}</octave></pitch>`, ticks);
+  const quarters = (between) => note(1, "A4", 1) + note(1, "C5", 1) + between + note(1, "E5", 1) + note(1, "G5", 1);
+  const above = [
+    name(long) + note(1, "D5", 2) + name(longToo) + note(1, "C5", 2),
+    quarters(name(short)),
+    quarters(""),
+    name(long) + mark(1, "<dynamics><mf/></dynamics>") + sound(1, '<rest measure="yes"/>', 4),
+  ];
+  const middle = "<rest><display-step>D</display-step><display-octave>3</display-octave></rest>";
+  const below = (bass) => note(2, bass, 2) + sound(2, middle, 1) + note(2, "A2", 1);
+  const start = `<attributes><divisions>1</divisions><key><fifths>-1</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>
+    <clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>`;
+  const bars = Array.from({ length: BARS }, (_, i) => `<measure number="${i + 1}">${i ? "" : start}${above[i % 4]}<backup><duration>4</duration></backup>
+    ${pedal(i ? "change" : "start")}${below(i % 8 ? "C3" : "F1")}${i === BARS - 1 ? pedal("stop") : ""}</measure>`);
+  return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>Made up</work-title></work>
+    <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${bars.join("")}</part></score-partwise>`;
+}
+
+const show = () => page.eval((xml, bars) => {
+  const times = Array.from({ length: bars + 1 }, (_, i) => 2 * i);
+  return window.video2notes.sheet.show(xml, { measure_times: times });
+}, piece(), BARS);
+/** Wait for a drawing as wide as the paper is now. */
+const engraved = () => page.waitFor(() => {
+  const { drawing } = window.video2notes.sheet, spare = drawing && document.querySelector("#osmd").clientWidth - drawing.width;
+  return drawing && spare >= 0 && spare < 12 && document.querySelector("#paper-status").hidden;
+}, { timeout: 40000 });
+
+test("loudness and pedal are offered only where there was sound", async () => {
+  const [offered, heard] = await page.eval(() => [
+    !document.querySelector("#set-dynamics").parentElement.hidden,
+    window.video2notes.state.job.transcription.notes.some((note) => note.velocity || note.ring),
+  ]);
+  assert.equal(offered, heard);
+});
+
+/**
+ * All bars, in pixels: { line, from, to } and their chord names, as drawn. A bar's
+ * from is behind clef and key; a name also says for how wide it was taken.
+ */
+const bars = () => page.eval(() => {
+  const { osmd } = window.video2notes.sheet, scale = 10 * osmd.zoom, { left } = document.querySelector("#osmd svg").getBoundingClientRect();
+  const drawn = [...document.querySelectorAll("#osmd .staffline > .vf-text text")].filter((text) => /^[A-G]./.test(text.textContent));
+  return osmd.GraphicSheet.MeasureList.map(([bar]) => {
+    const { AbsolutePosition: { x }, Size: { width } } = bar.PositionAndShape;
+    const names = bar.staffEntries.flatMap((entry) => entry.graphicalChordContainers).map((name) => {
+      const text = drawn.shift(), box = text.getBoundingClientRect();
+      return { text: text.textContent, from: box.left, to: box.right, taken: name.PositionAndShape.Size.width * scale };
+    });
+    return { line: bar.ParentStaffLine.ParentMusicSystem.Id, from: left + (x + bar.beginInstructionsWidth) * scale, to: left + (x + width) * scale, names };
+  });
+});
+
+for (const [width, when] of [[1280, "as first drawn"], [820, "drawn again on narrower paper"], [1440, "and on wider paper"]]) {
+  test(`chord names have the room they need, and no more: ${when}`, async () => {
+    await page.size({ width, height: 800 });
+    if (width === 1280) await show();
+    await engraved();
+    const all = await bars(), names = all.flatMap((bar) => bar.names.map((name) => ({ ...name, bar })));
+    assert.equal(names.length, BARS);
+    names.forEach((name, i) => {
+      const next = names[i + 1], wide = name.to - name.from;
+      assert.ok(Math.abs(wide - name.taken) < 0.12 * wide, `${name.text} is ${wide} wide, but was taken for ${name.taken}`);
+      if (next?.bar.line === name.bar.line) assert.ok(next.from - name.to > 3, `${name.text} runs into ${next.text}`);
+    });
+    all.forEach((bar, i) => {
+      const next = all[i + 1], wide = ({ from, to }) => to - from;
+      if (i % 4 === 1 && next.line === bar.line) assert.ok(wide(bar) < 1.35 * wide(next), `bar ${i + 1} is ${wide(bar)} wide, and ${wide(next)} without a name`);
+      if (i % 4 === 3) assert.ok(bar.names[0].from - bar.from < 30, `the name of bar ${i + 1} doesn't stand at its beginning`);
+    });
+  });
+}
+
+test("rests stand where the score says, also in the bass clef", async () => {
+  const off = await page.eval(() => {
+    const { osmd } = window.video2notes.sheet, { top } = document.querySelector("#osmd svg").getBoundingClientRect();
+    return osmd.GraphicSheet.MeasureList.map(([, bar]) => {
+      const rest = bar.staffEntries.flatMap((entry) => entry.graphicalVoiceEntries).map((voice) => voice.vfStaveNote).find((note) => note.isRest());
+      const box = rest.getAttribute("el").getBoundingClientRect(), middle = top + bar.getVFStave().getYForLine(2) * osmd.zoom;
+      return Math.abs((box.top + box.bottom) / 2 - middle) / (10 * osmd.zoom);
+    });
+  });
+  assert.equal(off.length, BARS);
+  assert.ok(Math.max(...off) < 0.5, `${Math.max(...off)} spaces beside the middle line`);
+});
+
+test("a pedal line runs below the notes, to the end of the line", async () => {
+  const lines = await page.eval(() => [...document.querySelectorAll("#osmd .staffline")].filter((_, i) => i % 2).map((staff) => {
+    const boxes = (selector) => [...staff.querySelectorAll(selector)].map((el) => el.getBoundingClientRect()).filter((box) => box.width);
+    const pedal = boxes(":scope > path");
+    return {
+      below: Math.min(...pedal.map((box) => box.top)) - Math.max(...boxes(".vf-stavenote").map((box) => box.bottom)),
+      short: Math.max(...boxes(".vf-measure > path").map((box) => box.right)) - Math.max(...pedal.map((box) => box.right)),
+    };
+  }));
+  lines.forEach(({ below, short }, i) => {
+    assert.ok(below > 0, `line ${i + 1}: the pedal line crosses notes (${below})`);
+    assert.ok(Math.abs(short) < 12, `line ${i + 1}: the pedal line ends ${short} too early`);
+  });
+});
+
+test("a printed score fills its pages, and nothing is cut off", async () => {
+  await page.eval(() => addEventListener("beforeprint", () => {
+    window.pages = [...document.querySelectorAll("#osmd svg")].map((svg) => {
+      const paper = svg.getBoundingClientRect(), staves = [...svg.querySelectorAll(":scope > .staffline")];
+      const ink = staves.map((staff) => staff.getBoundingClientRect()), air = 4;             // a text is higher than its letters
+      const lines = staves.map((staff) => [...staff.querySelectorAll(":scope > .vf-measure > path")].slice(0, 5).map((line) => line.getBoundingClientRect().top));
+      const high = (five) => five[4] - five[0];
+      return {
+        staff: 186 * high(lines[0]) / paper.width,
+        inside: ink.every((box) => box.top >= paper.top - air && box.bottom <= paper.bottom && box.left >= paper.left && box.right <= paper.right),
+        foot: (Math.max(...ink.map((box) => box.bottom)) - paper.top) / paper.height,
+        apart: lines.flatMap((upper, i) => (i && i % 2 === 0 ? [(upper[0] - lines[i - 1][4]) / high(upper)] : [])),
+      };
+    });
+  }, { once: true }));
+  await page.cdp("Page.printToPDF", { preferCSSPageSize: true });
+  await page.waitFor(() => !document.documentElement.classList.contains("printing"));
+  const pages = await page.eval(() => window.pages);
+  assert.ok(pages.length > 1);
+  pages.forEach(({ staff, inside, foot, apart }, i) => {
+    assert.ok(Math.abs(staff - 7) < 0.2, `a staff is ${staff} mm high`);
+    assert.ok(inside, `page ${i + 1} is cut off`);
+    assert.ok(apart.length, `a system stands alone on page ${i + 1}`);
+    assert.ok(Math.min(...apart) >= 2, `systems are too close on page ${i + 1}: ${apart} staves`);
+    if (i < pages.length - 1) assert.ok(foot > 0.95, `page ${i + 1} ends at ${foot}`);
+  });
+});
+
+test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
