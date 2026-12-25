@@ -187,6 +187,15 @@ button { cursor: pointer; }
   margin: 0 auto;
   padding: clamp(20px, 6vh, 64px) clamp(18px, 4vw, 28px) calc(46vh + 24px);
 }
+.working { padding-bottom: 28px; }                          /* all of it at once, rather than room to scroll it clear of the keys */
+/* Notes fall behind these screens. Words without a box have a ground of their own, out of which the notes come softly.
+   It is just dark enough for the faintest of them to be read on the white keys (4.5:1). */
+.lede, .fineprint, .library, .steps, .working > .link-btn, :is(.start, .working) > .waiting:not(:empty) {
+  --ground: color-mix(in oklab, var(--night) 88%, transparent);
+  background-color: var(--ground);
+  box-shadow: 0 8px 10px -2px var(--ground);
+  backdrop-filter: blur(8px);
+}
 .headline {
   font-family: var(--display);
   font-weight: 480;
@@ -196,6 +205,7 @@ button { cursor: pointer; }
   margin: 0 0 18px;
   text-wrap: balance;
 }
+main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: a screen reader begins there (scenes.js) */
 .lede {
   margin: 0 0 30px;
   max-width: 56ch;
@@ -257,39 +267,42 @@ button { cursor: pointer; }
 .message p { margin: 0; }
 .message-title { font-weight: 600; }
 .message-body { color: var(--ink-soft); }
-.fineprint { margin: 14px 4px 0; color: var(--ink-faint); font-size: 14px; }
+.fineprint { width: fit-content; margin: 0; padding: 14px 6px 10px; color: var(--ink-faint); font-size: 14px; }
 
 /* ---------- library ---------- */
-.library { margin-top: 44px; }
-.library-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; margin-bottom: 8px; }
+.library { padding-top: 20px; }
+.library-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; padding: 6px 6px 8px; }
 .library h2 { font-family: var(--display); font-weight: 480; font-size: 1.35rem; letter-spacing: -0.01em; margin: 0; }
 .library-note { margin: 0; color: var(--ink-faint); font-size: 13px; }
 .library-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .library-list li {
   display: flex; align-items: center; gap: 12px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in oklab, var(--night) 82%, transparent);
-  backdrop-filter: blur(8px);
 }
 .song-open {
   flex: 1; min-width: 0;
-  display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; align-items: baseline;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; align-items: baseline;
   background: none; border: 0; text-align: left; padding: 12px 6px;
 }
 .song-open:hover .song-name { text-decoration: underline; text-underline-offset: 3px; }
-.song-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Titles from YouTube are long: two lines at most. */
+.song-name {
+  grid-column: 1 / -1; font-weight: 600;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.song-meta { color: var(--ink-soft); font-size: 13.5px; }
 .song-when { color: var(--ink-faint); font-size: 13px; white-space: nowrap; }
-.song-meta { grid-column: 1 / -1; color: var(--ink-soft); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .song-delete { margin-right: 6px; font-size: 13px; }
 .library-list li[inert] { opacity: 0.45; }
 
 /* ---------- waiting for the server, or a connection (shell.js) ---------- */
 .waiting { margin: 0; color: var(--ink-soft); }
+.waiting:not(:empty) { padding-left: 22px; text-indent: -22px; }       /* a second line keeps clear of the dot */
 .waiting:not(:empty)::before {
   content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 11px 0 4px; border-radius: 50%;
   background: currentColor; animation: pulse 1.6s ease-in-out infinite;
 }
-.start > .waiting:not(:empty) { margin-top: 44px; }
+.start > .waiting:not(:empty) { width: fit-content; padding: 26px 6px 6px 28px; }
 /* Once the songs are there, it is said beside their title. */
 .library:not([hidden]) ~ .waiting { display: none; }
 .library-note.waiting:not(:empty) + .library-note { display: none; }
@@ -308,7 +321,7 @@ button { cursor: pointer; }
 }
 .align-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 20px; }
 .align-title { font-family: var(--display); font-weight: 480; font-size: 1.7rem; line-height: 1.15; letter-spacing: -0.015em; margin: 0; }
-.align-status { margin: 3px 0 0; color: var(--ink-soft); min-height: 1.5em; }
+.align-status { margin: 3px 0 0; padding-left: 16px; color: var(--ink-soft); min-height: 1.5em; text-indent: -16px; }
 .align-status::before {
   content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
   background: var(--ink-faint); transform: translateY(-1px);
@@ -371,7 +384,7 @@ button { cursor: pointer; }
 .align-tools input[type="range"] { width: 190px; accent-color: var(--ink); }
 .align-tools .check { flex-basis: 100%; font-size: 14px; color: var(--ink-soft); }
 .align-tools .stepper button { min-width: 36px; }
-.align-tools .field b, .align-tools output { color: var(--ink); font-weight: 600; }
+.align-tools .field b { color: var(--ink); font-weight: 600; }
 .align-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 
 /* ============================================================
@@ -395,6 +408,7 @@ button { cursor: pointer; }
 .steps li[data-state="done"] { color: var(--ink-soft); }
 .steps li[data-state="done"]::before { background: currentColor; }
 .steps li[data-state="skipped"] { display: none; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }      /* only told */
 .step-name { grid-column: 2; }
 .step-note { grid-column: 2; font-size: 13.5px; color: var(--ink-faint); min-height: 0; }
 .step-note:empty { display: none; }
@@ -832,14 +846,19 @@ kbd {
 @media (pointer: coarse) {
   /* A finger needs 40 pixels. Pills and links keep their looks and catch it around them. */
   .studio .icon-btn { min-width: 40px; min-height: 40px; }
-  .heads-up summary, .studio-tools button, .studio .check { min-height: 40px; }
-  .view-switch button, .choice button, .menu-btn, .in-force,
-  .studio .field select, .studio .field input[type="number"], .studio .stepper button, .studio .stepper output { height: 40px; }
-  .studio .toggle, .studio .link-btn, .hand { position: relative; }
-  .studio .toggle::after, .studio .link-btn::after, .hand::after { content: ""; position: absolute; inset: -8px -3px; }
+  .heads-up summary, .studio-tools button, .check { min-height: 40px; }
+  .view-switch button, .choice button, .menu-btn, .in-force, .align-tools input[type="range"],
+  :is(.studio, .align) :is(.field select, .field input[type="number"], .stepper button, .stepper output) { height: 40px; }
+  .brand, .link-btn, .hand, :is(.quiet-btn, .studio .toggle):not(.song-panel *) { position: relative; }      /* a menu's rows touch */
+  :is(.brand, .link-btn, .hand, :is(.quiet-btn, .studio .toggle):not(.song-panel *))::after { content: ""; position: absolute; inset: -8px -3px; }
   @container (max-width: 520px) { #fix-mode::after { inset: -3px; } }
   .loop-range input, .volume input { height: 40px; }
-  .studio .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
+  :is(.studio, .align) .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
+  .align-track input { inset: -7px 0; height: 40px; }
+  .align-edge { width: 40px; margin-left: -20px; }
+  .align-edge::before { left: 14px; }
+  .align-line { height: 40px; margin-top: -20px; }
+  .align-line::before { top: 14px; }
   .home { min-width: 40px; justify-content: center; }
   .sheet-dialog .quiet-btn { min-height: 40px; }
 }
@@ -918,7 +937,19 @@ kbd {
    share one row, and the score's own bar stands at its left edge. */
 @media (max-width: 1000px) and (max-height: 500px) {
   .stage { display: none; }                                /* it would play behind the words */
-  .start, .working { padding-bottom: 28px; }
+  .start { padding-bottom: 28px; }
+  /* Whoever has songs finds them beside the rest, and so do the steps stand while one waits: there is no room below. */
+  .start.returning, #scene-working {
+    display: grid; grid-template: repeat(4, auto) 1fr / repeat(2, minmax(0, 1fr)); column-gap: 28px;
+    max-width: 1000px; padding-top: 8px;
+  }
+  .returning > .library, .returning > .waiting, .steps { grid-area: 1 / 2 / span 5; margin: 0; padding: 0; }
+  .returning > .headline, #scene-working > .headline { font-size: 2.1rem; }
+  #cancel { justify-self: start; }
+  .returning .source { flex-wrap: wrap; }
+  .returning .url { flex-basis: 100%; }
+  .returning .or { display: none; }
+  .returning .source button { flex: 1; align-self: stretch; }
 
   .studio {
     display: grid; align-items: center; column-gap: 8px;
@@ -961,6 +992,9 @@ kbd {
   .paper-wrap { grid-area: 3 / 2; }
   .paper { padding-left: 2px; }
 }
+@media (max-width: 560px), (max-width: 1000px) and (max-height: 500px) {
+  .returning > .lede { display: none; }
+}
 @media (max-width: 760px) {
   .align-head { grid-template-columns: auto 1fr; }
   .align-head > div { grid-column: 1 / -1; grid-row: 2; }
@@ -973,7 +1007,7 @@ kbd {
   .source { flex-wrap: wrap; }
   .url { flex-basis: 100%; }
   .or { display: none; }
-  .source .quiet-btn, .go { flex: 1; }
+  .source .quiet-btn, .go { flex: 1; align-self: stretch; }
   .clock-total { display: none; }
   .clock { min-width: 34px; }
   .home .brand-mark { display: none; }
@@ -983,7 +1017,7 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * { animation: none !important; transition: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
 /* While pages are being laid out for the printer (see sheet.js). */

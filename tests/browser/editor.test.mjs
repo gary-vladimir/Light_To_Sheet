@@ -410,6 +410,8 @@ test("notes awaited while practising keep their colour in the score, whatever is
   assert.deepEqual(await tinted(), []);
   await page.key("z", { meta: true });
   await saved((doc) => doc.edits.deleted.length === 0);
+  // Some songs begin with silence: on to where there are notes in sight.
+  await page.eval(() => { const { player, roll } = window.video2notes; player.seek(roll.notes[3].start - 0.5); });
 });
 
 test("the menu stays under the pointer while its note is changed", async () => {

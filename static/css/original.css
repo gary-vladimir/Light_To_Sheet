@@ -93,10 +93,12 @@
 @media (hover: none), (pointer: coarse) {
   .original-hear button, .original-outline { height: 40px; }
   .original-close { width: 40px; height: 40px; }
-  /* It reaches up, over the picture: below it there are buttons. */
-  .original-edge { bottom: -2px; height: 21px; }
-  .original-edge::before { inset: 18px 0 2px; }
-  .original-edge::after { top: 18.5px; }
+  /* It reaches up, over the picture: below it there are buttons. YouTube's player gets a strip below it instead. */
+  .original-edge { bottom: -2px; height: 40px; }
+  .original-edge::before { inset: 37px 0 2px; }
+  .original-edge::after { top: 37.5px; }
+  .on-a-strip { padding-bottom: 20px; }
+  .on-a-strip > .original-edge::after { top: 28px; }
 }
 
 @media print { .original { display: none !important; } }

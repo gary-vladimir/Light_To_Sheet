@@ -27,7 +27,8 @@ Before transcribing, the web app shows the video with the keys it found drawn
 over it. Usually that's a glance and a click. When a video is cropped, tilted,
 or shows only a few octaves, drag the edges onto the keyboard (**Snap to keys**
 does the last millimetre), straighten the picture, name the first key, and pick
-the part of the video to use.
+the part of the video to use. While the video is being read, the page says how far
+it has got (0:12 of 0:36).
 
 In the web app the result opens in a studio: the piano roll and the score, side
 by side or one of them alone (<kbd>V</kbd>), with one playhead through both and a
@@ -36,8 +37,8 @@ built-in piano. On a phone, one of them fills the screen.
 - **Practise.** Connect a digital piano or tap the keys on the screen, choose a
   hand, and the song waits at every chord until you have found it. Afterwards it
   says which bars held you up and repeats them more slowly. Or play along: slow
-  it down, mute a hand, loop a few bars, switch on a metronome that ticks on the
-  detected beats.
+  it down, mute a hand, loop a few bars (the score marks them), switch on a
+  metronome that ticks on the detected beats.
 - **Read.** The *music stand* shows the score alone on the whole screen, in pages
   that turn by themselves while the song plays, and otherwise with a tap or a
   page-turning pedal. Notes can be larger or smaller, the paper light or dark, and
@@ -65,7 +66,8 @@ built-in piano. On a phone, one of them fills the screen.
   fill them. What you changed a second ago is in it.
 
 When you come back, the page and your list of songs open at once, even while the
-server is still waking up or you are offline. It can be installed as an app.
+server is still waking up or you are offline. It can be installed as an app. The
+**?** in the studio says in four sentences what can be done there, and lists the keys.
 
 No video to hand? **Try it with a sample** on the start page runs a short
 bundled video through the whole pipeline.
@@ -123,7 +125,6 @@ there: the calculations in `tests/js/` (Node 22 or later), and the page itself,
 used in a real browser by mouse, finger and keyboard, in `tests/browser/`. They
 need no packages. GitHub Actions runs everything on every push
 (`.github/workflows/tests.yml`).
-
 
 ### Checking the engine on real songs
 

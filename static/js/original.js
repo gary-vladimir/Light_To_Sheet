@@ -348,12 +348,13 @@ let fitted = "";
 /** Give the picture its size: as wide as its pane, and as high as leaves enough for what stands below. */
 function fit() {
   if (!isOpen()) return;
-  const { bar, edge, note, stage } = panel;
+  const { bar, edge, note, section, stage } = panel;
   const width = stage.clientWidth, room = benches.clientHeight;
   if (!width || !room) return;
   // Beside the score alone, or on a phone on its side, nothing stands below it.
   const alone = lying.matches || (!small.matches && currentView() === "sheet");
   edge.hidden = !video || alone;
+  section.classList.toggle("on-a-strip", !edge.hidden && !video.exact);        // nothing may lie over YouTube's player
   if (!video) { stage.style.height = fitted = ""; return; }
 
   const keyboard = currentDoc().keyboard, file = video.exact && video.el.videoWidth > 0;
@@ -365,11 +366,11 @@ function fit() {
     keys = [first[0], last[0] + last[1]];
   }
   const picture = file ? pictureOver(keys, keyboard, ratio) : { height: width / ratio };
-  const left = room - bar.offsetHeight - note.offsetHeight;
+  const left = panel.room = room - bar.offsetHeight - note.offsetHeight - parseFloat(getComputedStyle(section).paddingBottom);
   const height = alone ? left : heightOf({ whole: picture.height, room: left, below: 200, share: share(),
     usual: small.matches && currentView() === "both" ? 30 : 42, least: file ? 120 : 200 });
   const now = [width, height, picture.width, picture.left].join();
-  edge.setAttribute("aria-valuenow", String(Math.round((height / room) * 100)));
+  edge.setAttribute("aria-valuenow", String(Math.round((height / left) * 100)));
   if (now === fitted) return;
   fitted = now;
   stage.style.height = `${height}px`;
@@ -382,27 +383,31 @@ function fit() {
 
 /** The lower edge can be moved, with the pointer or the arrow keys. */
 function bindEdge() {
-  const { edge } = panel;
+  const { edge, stage } = panel;
   const set = (value) => { remember(shareName(), value); fit(); };
-  edge.addEventListener("pointerdown", (e) => {
-    if (e.button) return;
-    e.preventDefault();
+  edge.addEventListener("pointerdown", (down) => {
+    if (down.button || edge.classList.contains("dragging")) return;
+    down.preventDefault();
     edge.focus({ preventScroll: true });
-    edge.setPointerCapture(e.pointerId);
+    edge.setPointerCapture(down.pointerId);
     edge.classList.add("dragging");
-    const from = panel.stage.getBoundingClientRect().top;
-    const move = (e) => set(shareAt(e.clientY - from, benches.clientHeight));
-    edge.addEventListener("pointermove", move);
-    edge.addEventListener("lostpointercapture", () => {
-      edge.removeEventListener("pointermove", move);
-      edge.classList.remove("dragging");
-    }, { once: true });
+    const { top, bottom } = stage.getBoundingClientRect(), gesture = new AbortController();
+    let pulled = false;
+    const listen = (type, fn) => edge.addEventListener(type, (e) => { if (e.pointerId === down.pointerId) fn(e); }, { signal: gesture.signal });
+    listen("pointermove", (e) => {
+      const way = e.clientY - down.clientY;
+      if (!pulled && Math.abs(way) < 5) return;
+      pulled = true;
+      set(shareAt(bottom + way - top, panel.room));
+    });
+    // For a finger the edge reaches over the picture: without a pull it is the picture that was meant.
+    listen("pointerup", () => { if (!pulled && down.pointerType !== "mouse" && down.clientY < bottom) player.toggle(); });
+    listen("lostpointercapture", () => { gesture.abort(); edge.classList.remove("dragging"); });
   });
   edge.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { set(null); return; }
-    const next = shareAfter(e.key, Number(edge.getAttribute("aria-valuenow")));
-    if (next === null) return;
-    e.preventDefault();                              // the arrows would jump in the song
+    const next = e.key === "Enter" ? null : shareAfter(e.key, Number(edge.getAttribute("aria-valuenow")));
+    if (next === null && e.key !== "Enter") return;
+    e.preventDefault();                              // the page has other things to do with these keys
     set(next);
   });
   edge.addEventListener("dblclick", () => set(null));

@@ -18,12 +18,16 @@ export const scene = () => app.dataset.scene;
 export function onScene(fn) { followers.push(fn); }
 
 export function setScene(name) {
+  const another = name !== scene();
   app.dataset.scene = name;
   for (const [key, el] of Object.entries(scenes)) el.hidden = key !== name;
   if (name === "studio" || name === "align") stage.stop(); else stage.start();
   for (const fn of followers) fn(name);
   if (name !== "idle") hideMessage();
   window.scrollTo(0, 0);
+  // A screen reader goes on from where the focus is: at the scene's title. (Not at the
+  // song's, which would be edited then: the studio as a whole takes the focus.)
+  if (another) (scenes[name].querySelector("h1[tabindex]") || scenes[name]).focus({ preventScroll: true });
 }
 
 export function showMessage(title, body = "") {

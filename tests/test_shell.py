@@ -234,7 +234,7 @@ def test_the_page_names_the_limits_there_are(client):
     """It says so in plain text, so that nothing has to be filled in, and nothing moves, once the page is showing."""
     limits = page_settings()
     html = client.get("/").get_data(as_text=True)
-    assert f"up to {limits['max_minutes']} minutes and {limits['max_upload_bytes'] // 1024 // 1024} MB" in html
+    assert f"Up to {limits['max_minutes']} minutes and {limits['max_upload_bytes'] // 1024 // 1024} MB" in html
 
 
 def test_modules_are_announced_so_that_they_load_side_by_side(client):

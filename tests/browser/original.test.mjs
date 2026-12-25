@@ -144,6 +144,49 @@ test("a click on the picture stops both, dragging it moves the notes along", asy
   await page.waitFor(() => { const video = document.querySelector(".original-stage video"); return !video.seeking && Math.abs(video.currentTime - window.video2notes.player.time) < 0.03; });
 });
 
+const high = () => page.eval(() => document.querySelector(".original-stage").getBoundingClientRect().height);
+const notes = () => page.eval(() => window.video2notes.roll.notes.length);
+
+test("its edge keeps the arrows and Enter to itself", async () => {
+  await page.click("#add-notes");                      // now Enter elsewhere puts in a note
+  const before = [await high(), await notes()], time = await page.eval(() => window.video2notes.player.time);
+  await page.eval(() => document.querySelector(".original-edge").focus());
+  await page.key("ArrowUp");
+  assert.ok(await high() < before[0], "an arrow makes the picture lower");
+  assert.equal(await page.eval(() => window.video2notes.player.time), time);
+  await page.key("Enter");
+  assert.deepEqual([await high(), await notes()], before, "Enter gives it its usual height, and does nothing else");
+  await page.click("#add-notes");
+});
+
+test("a finger finds the edge, and a tap there is one on the picture", async () => {
+  await page.size({ width: 375, height: 812, mobile: true });
+  await page.waitFor(() => document.querySelector(".original-stage").clientWidth === 375 && document.querySelector(".original-edge:not([hidden])"));
+  const [first, last] = await page.eval(() => {
+    const line = document.querySelector("#original").getBoundingClientRect().bottom, mine = [];
+    for (let y = Math.round(line) - 60; y < line + 20; y++) if (document.elementFromPoint(100, y)?.className === "original-edge") mine.push(y);
+    return [mine[0], mine.at(-1)];
+  });
+  assert.ok(last - first >= 39, `it is ${last - first + 1} pixels high`);
+  const playing = () => page.eval(() => window.video2notes.player.playing);
+  const was = await playing(), before = await high();
+  await page.tap({ x: 100, y: first + 4 });
+  await page.waitFor((was) => window.video2notes.player.playing !== was, { args: [was] });
+  await page.tap({ x: 100, y: first + 4 });
+  await page.waitFor((was) => window.video2notes.player.playing === was, { args: [was] });
+  assert.equal(await high(), before);
+  // Pulled, it goes along with the finger from where it is, and the song stays as it is.
+  await page.swipe({ x: 100, y: first + 4 }, { x: 100, y: first - 26 });
+  const way = before - await high();
+  assert.ok(Math.abs(way - 30) < 3, `it went ${way} pixels with the finger's 30`);
+  assert.equal(await playing(), was);
+  await page.eval(() => document.querySelector(".original-edge").focus());
+  await page.key("Enter");
+  await page.eval(() => document.activeElement.blur());
+  await page.size({ width: 1280, height: 800 });
+  await page.waitFor(() => document.querySelector(".original-stage").clientWidth > 375);
+});
+
 test("closed, it leaves nothing behind", async () => {
   await page.key("o");
   await page.key(" ");
@@ -332,6 +375,18 @@ test("when YouTube can't be reached it can be tried again", async () => {
   });
   assert.ok(high >= 200, `YouTube's player is ${high} pixels high`);
   assert.ok(corner < 24, `the close button is ${corner} pixels from the corner`);
+});
+
+test("nothing lies over YouTube's player, for a finger either", async () => {
+  await page.size({ width: 375, height: 812, mobile: true });
+  await page.waitFor(() => document.querySelector("#original iframe").clientWidth === 375);
+  const [grip, free] = await page.eval(() => {
+    const { bottom } = document.querySelector("#original iframe").getBoundingClientRect(), edge = document.querySelector(".original-edge");
+    return [edge.getBoundingClientRect().top + parseFloat(getComputedStyle(edge, "::after").top) - 3 - bottom, edge.getBoundingClientRect().height];
+  });
+  assert.ok(grip > 0, `the grip begins ${grip} pixels below the player`);
+  assert.ok(free >= 40, `the edge is ${free} pixels high`);
+  await page.size({ width: 1280, height: 800 });
 });
 
 test("a video that may not be shown here gets a link", async () => {
