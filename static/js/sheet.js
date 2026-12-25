@@ -28,7 +28,9 @@ const MARK_COLOR = { L: "#1466b8", R: "#c4560d", removed: "#b9b3a4" };
 export class SheetView {
   /**
    * @param els { host, paper, wrap, status, playhead, barCursor, ring }
-   * @param on  { seek(time), pick(head) -> handled?, hover(head | null) }
+   * @param on  { seek(time), pick(head) -> handled?, hover(head | null), drawn() }
+   *            drawn is called whenever things have moved on the page: a new
+   *            score, another width, another size.
    *            A head is { id, staff, midi, tied, el, x, y, w, h }: one notehead
    *            on the page and the id of the note it was written from.
    */
@@ -138,6 +140,7 @@ export class SheetView {
     this._status("");
     this._measure();
     this.current = -1;
+    if (this.on.drawn) this.on.drawn();
   }
 
   /** Read back where every bar and every note column ended up. */

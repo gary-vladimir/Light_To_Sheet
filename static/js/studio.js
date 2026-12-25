@@ -8,6 +8,7 @@
 //   on("open", (job) => …)     a song was opened (made by an early version, it has no transcription)
 //   on("song", (doc) => …)     its notes are loaded: just opened, or changed
 //   on("engraved", () => …)    its score has been drawn (again)
+//   on("drawn", () => …)       the score is laid out differently: engraved, or another width or size
 //   on("frame", (time) => …)   the picture is redrawn: it plays, or something moved
 //   on("renamed", () => …)     it has a new title
 //   on("leave", () => …)       the studio is not showing any more
@@ -31,7 +32,7 @@ export const overview = new Overview($("overview"), player);
 export const sheet = new SheetView({
   host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
   playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"),
-}, { seek: (time) => player.seek(time) });
+}, { seek: (time) => player.seek(time), drawn: () => { state.dirty = true; emit("drawn"); } });
 
 const listeners = new Map();
 export function on(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }
