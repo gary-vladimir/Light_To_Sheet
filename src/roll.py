@@ -410,47 +410,6 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
         raise VideoError(f"The video could not be decoded ({detail}).")
 
 
-def measure_look_offset(roll: Roll, threshold: float = 90.0) -> tuple[float, float]:
-    """How many rows the second scan line is out of step with the first.
-
-    Returns ``(offset, strength)``: ``activity[r]`` matches
-    ``confirm[r + offset]`` (sub-row precision); ``strength`` is the normalised
-    correlation there (0 when there is nothing to compare). A non-zero offset
-    means the scroll speed used to build the roll was slightly off.
-    """
-    if roll.confirm is None or roll.confirm_shift <= 0:
-        return 0.0, 0.0
-    s = roll.cols_per_white
-    n_white = roll.activity.shape[1] // s
-
-    def lanes(a: np.ndarray) -> np.ndarray:
-        on = (a >= threshold).astype(np.float32)
-        return on.reshape(a.shape[0], n_white, s).sum(axis=2)
-
-    first = lanes(roll.activity)
-    second = lanes(roll.confirm)
-    norm = float(np.sqrt((first * first).sum() * (second * second).sum()))
-    if norm <= 0:
-        return 0.0, 0.0
-    rows = first.shape[0]
-    reach = roll.confirm_shift
-    offsets = np.arange(-reach, reach - 1)
-    values = np.empty(len(offsets), dtype=np.float64)
-    for i, d in enumerate(offsets):
-        if d >= 0:
-            values[i] = float((first[:rows - d] * second[d:]).sum())
-        else:
-            values[i] = float((first[-d:] * second[:rows + d]).sum())
-    i = int(np.argmax(values))
-    offset = float(offsets[i])
-    if 0 < i < len(values) - 1:
-        a, b, c = values[i - 1], values[i], values[i + 1]
-        curvature = a - 2 * b + c
-        if curvature < 0:
-            offset += 0.5 * (a - c) / curvature
-    return offset, float(values[i] / norm)
-
-
 def realign_second_look(roll: Roll, offset: float) -> None:
     """Shift the second look in place so that it lines up with the first."""
     offset = int(round(offset))

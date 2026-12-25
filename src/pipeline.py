@@ -28,6 +28,7 @@ from typing import Callable
 import numpy as np
 
 from .corrections import FIRST_ADDED, Edits
+from .edges import measure_look_offset
 from .hands import Track, assign_hands
 from .harmony import Key, detect_key, key_from_fifths, key_regions
 from .keyboard import Alignment, KeyboardNotFound, alignment_of
@@ -38,7 +39,7 @@ from .notes import Note, detect_notes
 from .pitch import midi_name
 from .render import encode_jpeg, keyboard_image, roll_image
 from .rhythm import Meter, analyse_meter
-from .roll import Roll, build_roll, measure_look_offset, realign_second_look
+from .roll import Roll, build_roll, realign_second_look
 from .score import Score, build_score
 from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoError, VideoInfo, probe
@@ -137,6 +138,7 @@ class Decoded:
     survey: Survey
     roll: Roll
     notes: list[Note]
+    maybe: list[Note] = field(default_factory=list)     # left out, but they may well be notes
     stats: dict = field(default_factory=dict)
     start: float = 0.0
     duration: float = 0.0
@@ -222,12 +224,11 @@ def decode_video(
         raise TranscriptionError(str(e), "bad_video") from e
 
     progress("notes", 0.0, "Separating notes")
-    notes, stats, roll = detect_notes(roll, survey.layout)
+    notes, maybe, stats, roll = detect_notes(roll, survey.layout)
     stats["speed_corrected"] = speed_corrected
-    if start > 0:
-        notes = [n for n in notes if n.start >= start - 0.05]
-    if end < info.duration:
-        notes = [n for n in notes if n.start < end - 0.05]
+    first = start - 0.05 if start > 0 else -np.inf
+    last = end - 0.05 if end < info.duration else np.inf
+    notes, maybe = ([n for n in found if first <= n.start < last] for found in (notes, maybe))
     if notes:
         progress("notes", 0.5, "Listening to the piano")
         samples = load_audio(info, read_from, read_for)
@@ -242,7 +243,7 @@ def decode_video(
                 if hearing is not None:
                     stats["octave"] = {"shift": hearing.shift, "confidence": hearing.confidence,
                                        "notes": hearing.notes}
-                    for n in notes:
+                    for n in notes + maybe:
                         n.midi += hearing.shift
                     survey = replace(survey, layout=survey.layout.moved_by_octaves(hearing.shift // 12, "heard"))
             stats["sound"] = follow_notes(samples, notes, read_from)
@@ -254,7 +255,7 @@ def decode_video(
             "The keyboard was found, but no notes were detected falling onto it.",
             "no_notes",
         )
-    return Decoded(info=info, survey=survey, roll=roll, notes=notes, stats=stats,
+    return Decoded(info=info, survey=survey, roll=roll, notes=notes, maybe=maybe, stats=stats,
                    start=start, duration=duration)
 
 
@@ -493,11 +494,29 @@ def _warnings(decoded: Decoded, music: Interpretation) -> list[str]:
             "The tempo is not steady (it sounds like a live performance), so bar lines "
             "and note values are approximate. The MIDI file keeps the exact timing."
         )
-    if decoded.stats.get("not_scrolling", 0) > 0.25 * max(len(decoded.notes), 1):
+    if decoded.maybe or any(n.unsure for n in decoded.notes):
         out.append(
-            "A lot of on-screen graphics were ignored. If notes are missing, trim the "
-            "intro or outro and try again."
+            "Smoke or other effects cover some of the notes, so a few places are uncertain. "
+            "They are marked in the piano roll: look at each one and decide whether it is a note."
         )
+    return out
+
+
+def _doubts(decoded: Decoded, music: Interpretation, transpose: int = 0) -> list[dict]:
+    """The blocks that were left out but may be notes, each with the hand that would play it."""
+    out = []
+    for n in decoded.maybe:
+        if music.hands_method == "colour":
+            # Smoke dims a colour more than it changes it.
+            def shade(color: tuple[int, int, int]) -> np.ndarray:
+                return np.array(color, dtype=float) / max(max(color), 1)
+
+            hand = min(music.tracks, key=lambda t: float(np.abs(shade(t.color) - shade(n.color)).sum())).hand
+        else:
+            around = sorted(music.notes, key=lambda m: abs(m.start - n.start))[:12]
+            hand = min(around, key=lambda m: abs(m.midi - transpose - n.midi)).hand
+        seen = n.to_dict()
+        out.append({"midi": n.midi, "start": seen["start"], "end": seen["end"], "hand": hand, "why": n.why})
     return out
 
 
@@ -572,6 +591,9 @@ def transcribe(
         "edits": Edits().to_dict(),
         "tracks": [t.to_dict() for t in music.tracks],
         "notes": music.notes_list(),
+        # Blocks that were left out but may well be notes. Corrections refer to
+        # them by their place in this list, so it never changes afterwards.
+        "maybe": _doubts(decoded, music, settings.transpose),
         "music": music.music_dict(),
         "summary": _summary(music.notes),
         "warnings": _warnings(decoded, music),
@@ -598,7 +620,8 @@ def notes_from_document(document: dict) -> list[Note]:
 
     return [
         Note(midi=int(d["midi"]), start=float(d["start"]), end=float(d["end"]), color=rgb(d.get("color")),
-             velocity=int(d.get("velocity", 80)), ring=float(d.get("ring", 0.0)), unsure=bool(d.get("unsure")))
+             velocity=int(d.get("velocity", 80)), ring=float(d.get("ring", 0.0)),
+             unsure=bool(d.get("unsure")), why=str(d.get("why") or ""))
         for d in document.get("detected", [])
     ]
 
