@@ -396,11 +396,11 @@ tools/make_icons.py     Draws the app's icons
   bottom are not supported.
 - Notation is an interpretation. On a live, rubato performance the bar lines
   and note values are approximate (the app says so) — the MIDI stays exact.
-- Bars are found reliably when there is an accompaniment to go by: on
-  generated test pieces, all of the stride, waltz, ballad and 6/8 textures and
-  about five in six Alberti-bass ones come out right. Block chords in both
-  hands and unaccompanied melodies give much less to hold on to, and the bar
-  lines can land half a bar off — the **Bar lines** buttons move them.
+- Bars are found reliably when there is an accompaniment to go by: of generated
+  test pieces with a stride, waltz, Alberti or 6/8 accompaniment, nearly all
+  come out right. Block chords in both hands and unaccompanied melodies give
+  much less to hold on to, and the bar lines can land half a bar off — the
+  **Bar lines** buttons move them.
 - Tempo can come out at half or double (60 vs 120 BPM is a matter of taste):
   that is what the ½× and 2× buttons are for.
 - If a video shows only part of a keyboard, its sound tells the octave. Without
