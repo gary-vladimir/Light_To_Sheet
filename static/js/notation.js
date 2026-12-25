@@ -4,7 +4,7 @@
 
 import { $, inForce, midiName } from "./util.js";
 import { explain } from "./scenes.js";
-import { currentDoc, on, showSong, update } from "./studio.js";
+import { currentDoc, on, savesFirst, showSong, update } from "./studio.js";
 
 const KEY_NAMES = [
   [-7, "C♭ major / A♭ minor"], [-6, "G♭ major / E♭ minor"], [-5, "D♭ major / B♭ minor"],
@@ -71,16 +71,22 @@ function showAlternatives(doc) {
 
 // What has been asked of the server, but not answered yet. The next change
 // builds on it, however quickly it follows: a set of settings is sent as a whole.
-let pending = { settings: null, answers: 0 };
+let pending = { settings: null, answers: 0, last: null };
 for (const event of ["open", "leave"]) {
   on(event, () => {
-    pending = { settings: null, answers: 0 };
+    pending = { settings: null, answers: 0, last: null };
     $("notation").classList.remove("busy");
   });
 }
 
 /** Change some of the settings, or (reset) go back to what was detected. */
-export async function applySettings(patch, reset = false) {
+export function applySettings(patch, reset = false) {
+  const mine = pending.last = change(patch, reset).finally(() => { if (pending.last === mine) pending.last = null; });
+  return mine;
+}
+savesFirst(() => pending.last);
+
+async function change(patch, reset) {
   const doc = currentDoc(), mine = pending;
   if (!doc) return;
   mine.settings = reset ? {} : { ...(mine.settings || doc.settings), ...patch };
