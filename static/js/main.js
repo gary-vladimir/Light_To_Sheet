@@ -398,10 +398,23 @@ function clearAway(user) {
   library.belongsTo(user ? user.uid : null);
   closeJob();
   leaveVideo();
+  clearFile();
   location.replace("/");
 }
 
+/** The button that somebody has pressed before all of this was there (index.html), if any. */
+function pressedEarly() {
+  const { early } = window;
+  $("scene-idle").removeEventListener("click", early);
+  if (!early.pressed) return null;
+  early.pressed.textContent = early.label;
+  early.pressed.removeAttribute("aria-busy");
+  return early.pressed;
+}
+
 function boot() {
+  const press = pressedEarly();
+  chooseFile(fileInput.files[0]);
   stage.start();
   const returning = library.showRemembered();
   const shared = takeShared();
@@ -422,5 +435,6 @@ function boot() {
   }
   route();
   if (work && scene() === "idle") resume(work);
+  if (scene() === "idle") press?.click();
 }
 boot();

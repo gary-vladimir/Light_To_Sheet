@@ -2,6 +2,7 @@
 // connection: nothing is lost, and people are told what they are waiting for.
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
+import { join } from "node:path";
 import { launch } from "./chrome.mjs";
 import { openGate } from "./gate.mjs";
 
@@ -19,7 +20,10 @@ const said = (id) => page.eval((i) => { const el = document.getElementById(i); r
 const until = (id, text) => page.waitFor((i, t) => document.getElementById(i).textContent.includes(t), { args: [id, text] });
 const quiet = () => page.waitFor(() => [...document.querySelectorAll("[data-news]")].every((el) => !el.textContent));
 const place = (selector) => page.eval((s) => document.querySelector(s).getBoundingClientRect().top, selector);
-const firstVisit = () => page.cdp("Storage.clearDataForOrigin", { origin: gate.url, storageTypes: "all" });
+const firstVisit = async () => {
+  await page.cdp("Storage.clearDataForOrigin", { origin: gate.url, storageTypes: "all" });
+  await page.cdp("Network.setCacheDisabled", { cacheDisabled: true });
+};
 
 test("the page works at once, and says what the server is doing without moving", async () => {
   await firstVisit();
@@ -34,6 +38,28 @@ test("the page works at once, and says what the server is doing without moving",
   assert.equal(await said("start-waiting"), "");
   assert.equal(await place("#try-sample"), before);
   assert.equal((await gate.took.soon("/api/ready")).length, 1, "it is asked to get everything else ready");
+  assert.deepEqual(page.problems, []);
+});
+
+test("a press before the page's files are there shows at once that it counts, and is carried out once", async () => {
+  await firstVisit();
+  gate.sleep(Infinity, { of: (path) => path.endsWith("/js/main.js") });
+  const loaded = page.goto(gate.url);
+  await gate.took.soon("/js/main.js");
+  await page.waitFor(() => window.early);
+  await page.eval(() => { window.same = true; });
+  const button = () => page.eval(() => [document.querySelector("#go").textContent, document.querySelector("#go").getAttribute("aria-busy")]);
+  await page.upload("#file-input", [join(import.meta.dirname, "../../static/sample/ode-to-joy.mp4")]);
+  await page.click("#go");
+  await page.click("#go");
+  assert.deepEqual(await button(), ["One moment", "true"]);
+  gate.awake();
+  await loaded;
+  await gate.took.soon("POST /api/inspect");
+  assert.deepEqual(await button(), ["Transcribe", null]);
+  assert.equal(gate.took("POST /api/uploads").length, 1);
+  assert.ok(await page.eval(() => window.same), "the browser hasn't sent the form by itself");
+  await page.click("#cancel");
   assert.deepEqual(page.problems, []);
 });
 

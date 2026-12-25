@@ -118,7 +118,7 @@ if (workers) (wanted ? keepPage() : dropPage()).catch((err) => console.info("The
 // window for signing in or choosing a video hides the page as well, but not for long.)
 const LONG = 30 * 60 * 1000;
 const ASIDE = 5 * 60 * 1000;
-let newer = false, touched = false, left = 0;
+let newer = false, touched = Boolean(window.early.pressed), left = 0;
 for (const type of ["pointerdown", "keydown", "dragenter"]) {
   addEventListener(type, () => { touched = true; }, { once: true, capture: true, passive: true });
 }
