@@ -26,15 +26,27 @@ const ADVICE = {
 };
 
 /**
+ * Firebase's modules. A module that couldn't be had once is never asked for again
+ * by Safari, however good the connection is by then. So nothing is imported before
+ * all of it has come; the browser keeps it, and has it at hand then.
+ */
+async function firebase(...names) {
+  const places = names.map((name) => `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-${name}.js`);
+  await Promise.all(places.map(async (place) => {
+    const answer = await fetch(place);
+    await answer.arrayBuffer();
+    if (!answer.ok) throw new Error(`${place} answered ${answer.status}`);
+  }));
+  return Promise.all(places.map((place) => import(place)));
+}
+
+/**
  * Resolves to { signIn, signOut, getToken } once it is known whether somebody
  * is signed in. onChange(user | null) is called then, and whenever that changes.
+ * When Firebase can't be had this fails, and may be tried again.
  */
 export async function startAuth(onChange) {
-  const base = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}`;
-  const [{ initializeApp }, lib] = await Promise.all([
-    import(`${base}/firebase-app.js`),
-    import(`${base}/firebase-auth.js`),
-  ]);
+  const [{ initializeApp }, lib] = await firebase("app", "auth");
   const auth = lib.getAuth(initializeApp(firebaseConfig));
   const provider = new lib.GoogleAuthProvider();
   await new Promise((known) => lib.onAuthStateChanged(auth, (user) => { onChange(user); known(); }));

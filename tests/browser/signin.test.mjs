@@ -37,11 +37,12 @@ const AUTH = `
   export const signOut = async () => google.change(null);`;
 
 /** Answer for Google's servers, or don't. */
-let unreachable = false, refused = 0;
+let unreachable = false;
+const refused = [];
 async function firebase() {
   page._hooks.push((method, params) => {
     if (method !== "Fetch.requestPaused") return;
-    if (unreachable) { refused++; page.cdp("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionFailed" }); return; }
+    if (unreachable) { refused.push(params.resourceType); page.cdp("Fetch.failRequest", { requestId: params.requestId, errorReason: "ConnectionFailed" }); return; }
     const body = params.request.url.endsWith("firebase-app.js") ? APP : AUTH;
     page.cdp("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 200, body: Buffer.from(body).toString("base64"),
       responseHeaders: [{ name: "Content-Type", value: "text/javascript" }, { name: "Access-Control-Allow-Origin", value: "*" }] });
@@ -301,10 +302,11 @@ test("the page is there without Google, and signing in comes later", async () =>
   await page.goto(gate.url);
   await page.waitFor(() => window.video2notes);
   assert.equal(await messages(), "");
-  const before = refused;
+  const before = refused.length;
   gate.awake();
-  for (let i = 0; i < 100 && refused === before; i++) await page.sleep(20);
-  assert.ok(refused > before, "it is tried again as soon as the server answers");
+  for (let i = 0; i < 100 && refused.length === before; i++) await page.sleep(20);
+  assert.ok(refused.length > before, "it is tried again as soon as the server answers");
+  assert.ok(!refused.includes("Script"), "Safari never asks again for a module that it couldn't get once");
   unreachable = false;                                  // it was only a bad moment
   await known();
   assert.equal(await visible("#sign-in"), true);
