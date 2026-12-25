@@ -41,12 +41,13 @@ before(async () => {
       };
     };
     window.pitchOf = pitch;
-    window.hear = async (strokes, seconds) => {
+    window.hear = async (strokes, seconds, stopAll = false) => {
       const ctx = new OfflineAudioContext(2, seconds * rate, rate), piano = new Piano(ctx, ctx.destination);
       for (const [midi, when, length, strength, stopped] of strokes) {
         const voice = piano.play(midi, when, length, strength);
         if (stopped !== undefined) voice.stop(stopped);
       }
+      if (stopAll) for (const voice of [...piano.voices]) voice.stop();
       const sound = measure(await ctx.startRendering());
       await new Promise((rest) => setTimeout(rest, 100));          // the last strings report that they have ended
       return Object.assign(sound, { left: piano.voices.size });
@@ -121,6 +122,13 @@ test("the greatest chord stays within what a loudspeaker gets, and many voices a
   });
   assert.equal(left, 0);
   assert.ok(peak <= 1);
+});
+
+test("stopping everything stops everything, also what was to begin much later and what had to make room", async () => {
+  assert.deepEqual(await page.eval(async () => {
+    const sound = await window.hear(Array.from({ length: 90 }, (_, i) => [24 + i % 80, 0.05 + i * 0.03, 5, 1]), 4, true);
+    return [sound.peak(0, 4), sound.left];
+  }), [0, 0]);
 });
 
 test("the first note sounds at once, even when no string has been worked out yet", async () => {

@@ -21,6 +21,7 @@ import "./notation.js";
 import "./corrections.js";
 import "./layout.js";
 import "./editor.js";
+import "./doubts.js";
 import "./fingering.js";
 import "./stand.js";
 import { keepVideo } from "./original.js";

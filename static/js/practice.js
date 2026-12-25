@@ -10,6 +10,7 @@
 import { $, clamp, midiName, recall, reducedMotion, remember } from "./util.js";
 import { keepAwake } from "./awake.js";
 import { barAt, barStarts } from "./bars.js";
+import { doneCorrecting } from "./doubts.js";
 import { shortcut } from "./keys.js";
 import { keysToShow, slideTo } from "./key-window.js";
 import { currentView, showView, small } from "./layout.js";
@@ -62,6 +63,7 @@ function open() {
   // One thing at a time: the video would play the part as well, and a small screen has no room for corrections.
   if (videoOpen()) $("original-open").click();
   if (small.matches && isCorrecting()) $("fix-done").click();
+  doneCorrecting();
   roll.showKeys(null);                 // however close somebody has been looking
   const { window: seconds } = roll, view = currentView();
   if (!small.matches && view === "sheet") showView("both");
