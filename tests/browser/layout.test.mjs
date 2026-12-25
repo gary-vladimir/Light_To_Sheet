@@ -62,6 +62,9 @@ async function print() {
   const printed = readFileSync(join(folder, "score.pdf"), "latin1").match(/\/Type\s*\/Page\b/g).length;
   assert.ok(printed > 0);
   assert.equal(printed, await page.eval(() => window.pages), "each page of the score is one of paper");
+  await page.media({ print: true });
+  assert.equal(await page.eval(() => getComputedStyle(document.documentElement).colorScheme), "light", "white margins");
+  await page.media();
 }
 const fine = () => { assert.deepEqual(page.problems, []); return page.close(); };
 
