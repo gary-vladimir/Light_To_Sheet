@@ -128,7 +128,8 @@ def follow(roll: Roll, evidence: np.ndarray) -> Edges:
     rest = np.minimum.reduce(looks)
     rest[(rest < HAZE) | (np.maximum.reduce(looks) > 1.1 * rest + 3)] = 0
     enough = 0.25 * np.maximum(evidence[np.maximum(rows[:, None] - np.arange(5, 10), 0), at].max(axis=1), level)
-    until = np.append(np.where(cols[1:] == cols[:-1], rows[1:] - 8 * goes[1:], end), end)
+    until = np.full(len(rows), end)
+    until[:-1] = np.where(cols[1:] == cols[:-1], np.maximum(rows[1:] - 8 * goes[1:], rows[:-1]), end)
 
     # A block is taken to be there from the first row that feels it come until
     # the last one that feels it go.
