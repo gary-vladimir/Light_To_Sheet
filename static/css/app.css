@@ -407,7 +407,6 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
 .steps li[data-state="active"]::before { background: var(--ink); border-color: var(--ink); animation: pulse 1.1s ease-in-out infinite; }
 .steps li[data-state="done"] { color: var(--ink-soft); }
 .steps li[data-state="done"]::before { background: currentColor; }
-.steps li[data-state="skipped"] { display: none; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }      /* only told */
 .step-name { grid-column: 2; }
 .step-note { grid-column: 2; font-size: 13.5px; color: var(--ink-faint); min-height: 0; }
@@ -417,7 +416,6 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
 .meter { height: 3px; max-width: 520px; background: var(--line); border-radius: 2px; overflow: hidden; margin-bottom: 22px; }
 .meter-fill { height: 100%; width: 0; background: var(--ink); transition: width 0.25s linear; }
 .working .waiting { min-height: 1.5em; margin-bottom: 14px; font-size: 14px; }
-.meter + .waiting { margin-top: -6px; }
 
 /* ============================================================
    Studio
