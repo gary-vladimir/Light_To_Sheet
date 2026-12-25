@@ -611,7 +611,7 @@ def test_the_pedal_is_heard_and_written_out():
 @pytest.mark.parametrize("late", [-0.06, 0.0, 0.08, 0.17, 0.3])
 @pytest.mark.parametrize("shown_off_by", [0, 12])
 def test_sound_that_comes_late_is_heard_all_the_same(late, shown_off_by):
-    """In many videos picture and sound are apart. The octave used to be missed for it, and loudness was guesswork."""
+    """In many videos picture and sound are apart. Unless that is seen to, the octave is missed and loudness is guesswork."""
     import numpy as np
 
     from src.listen import RATE, find_octave, follow_notes, sound_lag

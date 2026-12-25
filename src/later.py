@@ -2,8 +2,8 @@
 Loading the slow parts later.
 
 On Cloud Run the app sleeps while nobody uses it, and whoever comes next waits
-until it has started. Most of that wait was Python reading files: OpenCV,
-NumPy, Google's libraries and yt-dlp are over a thousand of them, and in a
+until it has started. Most of that wait would be Python reading files: OpenCV,
+NumPy, Google's libraries and yt-dlp are about a thousand of them, and in a
 fresh container every single one is fetched over the network. The page needs
 none of them. So they are not imported at the top of ``app.py``, but named:
 

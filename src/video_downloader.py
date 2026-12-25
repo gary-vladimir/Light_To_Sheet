@@ -40,7 +40,7 @@ YTDLP_FORMAT = ("bv*[height<=720][vcodec^=avc1]+wa[ext=m4a]/bv*[height<=720]+wa/
 _PROXY_URL = os.environ.get("DOWNLOAD_PROXY_URL", "").rstrip("/")
 _PROXY_KEY = os.environ.get("PROXY_API_KEY", "")
 _PROXY_CONNECT_TIMEOUT = 30   # 30s to establish connection
-_PROXY_READ_TIMEOUT = 600     # 10 min for the full download stream
+_PROXY_READ_TIMEOUT = 600     # 10 min of silence: it fetches the whole video before it sends any of it
 
 
 def prepare() -> None:

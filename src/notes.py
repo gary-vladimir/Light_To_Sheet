@@ -5,10 +5,9 @@ Each row of the roll is a horizontal slice through the falling blocks at one
 instant. The question per row is: *which keys are sounding?* The catch is
 geometry — a white-key block spans its whole key, while a black-key block
 straddles the boundary between two white keys and may be as wide as a white
-one. Looking at one key's lane in isolation therefore sees its neighbours
-(the "spillover" the previous engine patched over with a brightness ratio).
+one. Looking at one key's lane in isolation therefore sees its neighbours.
 
-Here every row is explained jointly: we look for the smallest set of blocks
+So every row is explained jointly: we look for the smallest set of blocks
 whose known footprints best reproduce the observed activity. Because a block
 only overlaps its immediate neighbours, the optimum is found exactly with a
 short dynamic program along the keyboard.

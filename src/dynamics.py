@@ -10,7 +10,7 @@ again only where the level really changes and stays; a hairpin only under a
 rise or a fall that takes its time. The pedal is written once for every
 harmony, as pianists change it, and only where the notes show that it is held.
 
-Loudness was measured against the piece itself (its middle is 80), so the
+Loudness was measured against the piece itself (its middle is 78), so the
 marks say how its parts compare, not how loud the room was.
 """
 
