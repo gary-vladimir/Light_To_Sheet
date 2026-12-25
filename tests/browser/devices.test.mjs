@@ -22,13 +22,20 @@ async function onServer(ids, why) {
   assert.deepEqual(await deleted(), ids, why);
 }
 
-/** The song in a tab of its own, where it first has three notes that are easy to hit. With window.offline set, no change gets out. */
+/**
+ * The song in a tab of its own, where it first has three notes that are easy to hit. With window.offline
+ * set, no change gets out; with window.strange, somebody else answers: a list of [status, text].
+ */
 async function open() {
   const page = await browser.page({ width: 1280, height: 800 });
   await page.before(() => {
     const { fetch } = window;
-    window.fetch = (address, options = {}) => (window.offline && options.method === "PATCH"
-      ? Promise.reject(new TypeError("Failed to fetch")) : fetch(address, options));
+    window.fetch = async (address, options = {}) => {
+      const change = options.method === "PATCH";
+      if (change && window.offline) throw new TypeError("Failed to fetch");
+      const [status, text] = (change && window.strange?.shift()) || [];
+      return status ? new Response(text, { status }) : fetch(address, options);
+    };
   });
   await openSong(page, BASE_URL, SONG_ID, { score: false });
   await page.waitFor(() => window.video2notes.roll.notes.length);
@@ -89,6 +96,19 @@ test("two tabs with the same song: nothing that was corrected in one is lost in 
   assert.deepEqual([...problems(one), ...problems(other)], []);
   await one.close();
   await other.close();
+});
+
+test("a correction outlives whatever comes back in place of the server's answer", async () => {
+  await clear();
+  const page = await open(), [a, b] = await inSight(page);
+  await page.eval(() => { window.strange = [[404, "<h1>Not Found</h1>"], [200, '{"job_id": "1']]; });
+  await remove(page, a);
+  await page.waitFor(() => /They are kept here/.test(document.querySelector("#said").textContent));
+  await remove(page, b);
+  await onServer([a.id, b.id].sort((x, y) => x - y));
+  assert.deepEqual([await has(page, a.id), await has(page, b.id), await page.eval(() => window.strange.length)], [false, false, 0]);
+  assert.deepEqual(problems(page), []);
+  await page.close();
 });
 
 test("what couldn't be sent is kept, and laid over what has been corrected since", async () => {
