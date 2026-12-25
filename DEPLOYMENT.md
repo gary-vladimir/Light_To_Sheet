@@ -185,8 +185,9 @@ Each command takes about 10-30 seconds. You'll see "Operation finished successfu
 ## Step 6b: Create the Firestore database + GCS bucket
 
 These are one-time resources used by the per-user library ("Your songs").
-Without them the app still works, but songs are kept on the instance's
-temporary disk and disappear whenever Cloud Run restarts it.
+To try the app without them, leave `GCS_BUCKET` out in Step 7: songs are then
+kept on the instance's temporary disk and disappear whenever Cloud Run restarts
+it. With `GCS_BUCKET` both have to be there.
 
 ```bash
 # Firestore database (Native mode, same region as Cloud Run)
@@ -536,8 +537,14 @@ cloudflared tunnel run piano-proxy
 
 ### "Your songs" is empty after a redeploy
 
-- `GCS_BUCKET` is not set (or the service account lacks access), so songs were kept on the instance's temporary disk. See Step 6b and Step 7
+- `GCS_BUCKET` is not set, so songs were kept on the instance's temporary disk. See Step 6b and Step 7
 - Songs saved by the first version of the app (before sheet music) are still listed; they offer their original files and a note to transcribe the video again
+
+### "Your library can't be reached at the moment"
+
+- `GCS_BUCKET` is set, but Firestore or the bucket doesn't answer, or doesn't let the app in. The songs in it are safe, and corrections wait in the browser. The app tries to save a song that was just finished for some minutes; then it has to be transcribed again
+- If it doesn't go away by itself, the log says why, below "The library can't be reached" or "The library could not be opened": `gcloud run services logs read light-to-sheet --region us-central1`
+- Check that the database and the bucket exist (Step 6b) and that the service account has its roles (Step 7)
 
 ### Deployment fails with "build error"
 

@@ -33,7 +33,8 @@ def check(token: str) -> dict:
     error says nothing about that: then it could not be checked.
     """
     try:
-        return auth.verify_id_token(token)
+        # Google's clock may be a little ahead of ours. Whoever has just signed in would come from the future.
+        return auth.verify_id_token(token, clock_skew_seconds=10)
     except auth.InvalidIdTokenError as e:           # which includes expired and revoked ones
         log.warning("A sign-in was refused: %s", type(e).__name__)
         raise AuthError("Your sign-in has expired. Please sign in again.") from e

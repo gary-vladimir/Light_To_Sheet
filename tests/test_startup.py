@@ -351,6 +351,8 @@ def test_only_who_is_not_signed_in_is_told_to_sign_in(fresh, tmp_path):
         answers["cannot be loaded"] = songs(key)
         importlib.import_module = load
         answers["signed in"] = songs(key)
+        answers["just now, by a clock ahead of ours"] = songs(key, age=-5)
+        answers["from the future"] = songs(key, age=-120)
         answers["expired"] = songs(key, age=7200)
         answers["forged"] = songs(forged)
         keys = internet.pop("keys")
@@ -361,6 +363,7 @@ def test_only_who_is_not_signed_in_is_told_to_sign_in(fresh, tmp_path):
     """))
     assert answers == {
         "cannot be loaded": [503, "unavailable"], "signed in": [200, None],
+        "just now, by a clock ahead of ours": [200, None], "from the future": [401, "auth"],
         "expired": [401, "auth"], "forged": [401, "auth"],
         "cannot be reached": [503, "unavailable"], "signed in as before": [200, None]}
 

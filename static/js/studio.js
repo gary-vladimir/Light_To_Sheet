@@ -72,7 +72,7 @@ export async function openJobById(id) {
     openJob(job);
   } catch (err) {
     if (signal.aborted) return;
-    if (err.type !== "network") history.replaceState(null, "", location.pathname);
+    if (err.type === "not_found") history.replaceState(null, "", location.pathname);      // otherwise it's worth reloading
     setScene("idle");
     showMessage(...explain(err));
   }
