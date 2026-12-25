@@ -31,18 +31,76 @@
 .roll-line { flex: 1 1 0; min-width: 0; margin: 0; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .roll-line.message { color: var(--ink); }
 
+@container (max-width: 640px) {
+  .roll-bar .check .word { display: none; }
+  .roll-bar .check .short { display: inline; }
+}
+@container (max-width: 480px) {
+  .roll-bar { column-gap: 5px; }
+  .roll-bar .toggle { padding: 0 10px; }
+  .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
+  .fixes-steps { margin: 0; }
+  .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; }
+}
+
 /* ---- the menu of the note that is picked ---- */
-.note-menu { width: 236px; gap: 0; padding: 6px; transition: opacity 0.12s; }
+.note-menu {
+  position: fixed; z-index: 7; width: 258px; padding: 6px;
+  background: var(--night-3);
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
+  transition: opacity 0.12s;
+}
 .note-menu.veiled { opacity: 0; pointer-events: none; }
 .note-menu-head { display: flex; align-items: center; padding: 0 0 4px 8px; }
-.note-menu-title { flex: 1; padding: 0; font-size: 14px; color: var(--ink); }
-.note-menu .icon-btn { width: 32px; height: 32px; padding: 0; display: inline-grid; }
+.note-menu-title { flex: 1; margin: 0; font-size: 14px; }
+.note-menu .icon-btn { width: 32px; height: 32px; }
 .note-menu .icon-btn .icon { width: 18px; height: 18px; }
+
 .note-steps { display: grid; gap: 4px; padding: 0 2px 6px 8px; }
 .note-steps .field { grid-template-columns: 50px 1fr; align-items: center; }
 .note-steps .stepper { display: grid; grid-template-columns: 34px 1fr 34px; }
-.note-steps .stepper button { padding: 0; text-align: center; background: var(--night-2); border: 1px solid var(--line-strong); font-size: 16px; line-height: 1; }
-.note-steps .stepper button:hover { background: #22222f; }
-.note-steps .stepper output { padding: 0 4px; font-size: 13px; white-space: nowrap; }
+.note-steps .stepper button { padding: 0; font-size: 16px; line-height: 1; }
+.note-steps .stepper output { padding: 0 4px; font-size: 13.5px; white-space: nowrap; }
+
 .note-actions { display: grid; border-top: 1px solid var(--line); padding-top: 4px; }
+.note-actions button {
+  min-height: 36px; padding: 0 8px; text-align: left; font-size: 14px;
+  background: none; border: 0; border-radius: 6px;
+}
+.note-actions button:hover, .note-actions button:focus-visible { background: rgba(255, 255, 255, 0.09); }
 [hidden] + .note-actions { border-top: 0; padding-top: 0; }
+
+@media (pointer: coarse) {
+  .fixes-steps .icon-btn { width: 40px; height: 40px; }
+  .note-menu { width: 276px; }
+  .note-actions button { min-height: 44px; }
+  .note-steps .stepper { grid-template-columns: 42px 1fr 42px; }
+  .note-steps .stepper > * { height: 40px; }
+}
+
+/* With little room it lies at the bottom of the window, over the keys and the
+   line to play with, and leaves the falling notes free. */
+@media (max-width: 640px), (max-height: 520px) {
+  .note-menu {
+    inset: auto 0 0; width: auto; border-width: 1px 0 0; border-radius: 14px 14px 0 0;
+    padding: 4px max(8px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.55);
+  }
+  .note-menu.veiled { opacity: 1; }
+  .note-menu-head { padding-bottom: 0; }
+  .note-menu-title { font-size: 15px; }
+  .note-menu .icon-btn { width: 44px; height: 40px; }
+  .note-steps { grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 0 8px; }
+  .note-steps .field { display: block; }
+  .note-steps .field > span:first-child { display: none; }
+  .note-steps .stepper { grid-template: auto 44px / 1fr 1fr; }
+  .note-steps .stepper output {
+    grid-column: 1 / -1; grid-row: 1; height: 24px; border: 0; margin: 0; background: none; color: var(--ink-soft);
+  }
+  .note-steps .stepper button { grid-row: 2; height: 44px; font-size: 19px; }
+  .note-steps .stepper button:first-child { border-radius: 8px 0 0 8px !important; }
+  .note-steps .stepper button:last-child { border-radius: 0 8px 8px 0 !important; }
+  .note-actions { display: flex; gap: 8px; border: 0; padding: 0; }
+  .note-actions button { flex: 1 1 auto; min-height: 44px; text-align: center; border: 1px solid var(--line-strong); border-radius: 8px; }
+}

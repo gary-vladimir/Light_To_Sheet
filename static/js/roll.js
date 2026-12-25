@@ -123,9 +123,7 @@ export class RollView {
   /** Show only the keys from low to high (two white keys, as MIDI numbers), which makes them larger; null shows them all. */
   showKeys(range) {
     this.shown = range;
-    this.view = null;
-    this.window = USUAL_WINDOW;
-    this._lay();
+    this.zoomOut();
   }
 
   /**
@@ -139,9 +137,15 @@ export class RollView {
     // Time is stretched as well, but less: the music around a note is worth seeing.
     this.window = clamp(this.window * (span / this.whites) ** 0.6, 0.8, USUAL_WINDOW);
     this.view = { from: key - ((point.x + dx) / g.w) * span, span };
-    if (span >= all) { this.view = null; this.window = USUAL_WINDOW; }
-    this._lay();
+    if (span >= all) this.zoomOut(); else this._lay();
     this.player.seek(time - (g.laneH - Math.min(point.y, g.laneH) - dy) / (g.laneH / this.window));
+  }
+
+  /** Look at all of it again. */
+  zoomOut() {
+    this.view = null;
+    this.window = USUAL_WINDOW;
+    this._lay();
   }
 
   /** Move the picture sideways, when not all of the keyboard is in it. */

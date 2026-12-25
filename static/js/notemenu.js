@@ -14,6 +14,8 @@ const menu = $("note-menu");
 // Where there is little room the menu is a sheet at the bottom, clear of the notes.
 export const asSheet = window.matchMedia("(max-width: 640px), (max-height: 520px)");
 
+const visible = () => roll.canvas.clientWidth > 0;
+
 /** The note that is picked, or null. */
 export const picked = () => (roll.selected == null ? null : noteOf(roll.selected));
 
@@ -90,29 +92,30 @@ function fill() {
   const note = picked();
   if (!note) { closeMenu(); return; }
   const { doc, edits } = now, grid = gridOf(doc.music), place = placeName(grid, doc.music.measure_times, note.start);
-  const other = note.hand === "L" ? "right" : "left";
+  const other = note.hand === "L" ? "right" : "left", brief = asSheet.matches;
   $("note-menu-title").textContent = `${note.name || nameOf(doc, note.midi)}, ${note.removed ? "removed" : note.hand === "L" ? "left hand" : "right hand"}`;
   $("note-steps").hidden = Boolean(note.removed);
   $("note-pitch").textContent = note.name || nameOf(doc, note.midi);
-  $("note-start").textContent = place ? `bar ${place.bar}, beat ${place.beat}` : `${note.start.toFixed(2)} s`;
+  $("note-start").textContent = place ? `bar ${place.bar}, ${brief ? "" : "beat "}${place.beat}` : `${note.start.toFixed(2)} s`;
   $("note-length").textContent = lengthName(grid, note.start, note.end);
   $("note-hand").hidden = Boolean(note.removed);
-  $("note-hand").textContent = `Move to the ${other} hand`;
+  $("note-hand").textContent = brief ? `To the ${other} hand` : `Move to the ${other} hand`;
   $("note-as-read").hidden = Boolean(note.removed) || note.id >= FIRST_ADDED || isAsRead(edits, note.id);
-  $("note-remove").textContent = note.removed ? "Put this note back" : "Remove this note";
+  $("note-as-read").textContent = brief ? "Put it back" : "Put it back as it was read";
+  $("note-remove").textContent = note.removed ? "Put this note back" : brief ? "Remove" : "Remove this note";
   putBeside(note);
 }
 
 /** Beside the note, on the side with more room, so that the note itself stays free to be dragged. */
 function putBeside(note) {
   if (asSheet.matches) { menu.style.left = menu.style.top = ""; return; }
-  const g = roll.geometry(), [left, width] = g.blockX(note.midi), top = roll.canvas.offsetTop;
+  const g = roll.geometry(), box = roll.canvas.getBoundingClientRect(), [left, width] = g.blockX(note.midi);
   const w = menu.offsetWidth, h = menu.offsetHeight, gap = 26;
   const right = left + width + gap, room = g.w - 8 - w;
   const x = right <= room || g.w - left - width >= left ? right : left - gap - w;
   const middle = (clamp(g.yOf(note.end), 0, g.laneH) + clamp(g.yOf(note.start), 0, g.laneH)) / 2;
-  menu.style.left = `${clamp(x, 8, Math.max(8, room))}px`;
-  menu.style.top = `${top + clamp(middle - h / 2, 8, Math.max(8, g.h - h - 8))}px`;
+  menu.style.left = `${box.left + clamp(x, 8, Math.max(8, room))}px`;
+  menu.style.top = `${box.top + clamp(middle - h / 2, 8, Math.max(8, g.h - h - 8))}px`;
 }
 
 menu.addEventListener("click", (e) => {
@@ -141,13 +144,23 @@ onCorrected((stepped) => {
   // Gone, or taken out and not to be seen.
   if (!note || (note.removed && !roll.xray)) letGo(); else if (menuOpen()) fill();
 });
-on("frame", () => { if (menuOpen()) { const note = picked(); if (note) putBeside(note); } });
+// The menu goes along with its note, until that is out of sight.
+on("frame", () => {
+  if (!menuOpen()) return;
+  const note = picked(), g = roll.geometry();
+  if (!note || !visible()) letGo();
+  else if (!asSheet.matches && (g.yOf(note.start) < 0 || g.yOf(note.end) > g.laneH)) closeMenu();
+  else putBeside(note);
+});
+asSheet.addEventListener("change", () => { if (menuOpen()) fill(); });
+document.addEventListener("pointerdown", (e) => {
+  if (roll.selected != null && !menu.contains(e.target) && !$("roll-pane").contains(e.target)) letGo();
+});
 on("open", letGo);
 on("leave", letGo);
 player.addEventListener("state", () => { if (player.playing) closeMenu(); });
 
 // ---- the keys ------------------------------------------------------------------
-const visible = () => roll.canvas.clientWidth > 0;
 const editing = () => visible() && Boolean(picked());
 
 /** Do something to the picked note; if it has scrolled away, the first press only brings it back. */
