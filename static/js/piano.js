@@ -104,8 +104,7 @@ export class Piano {
 
   /** The same partials as one steady wave, faded by fade: plainer, but there at once. */
   _tone(midi, when, fade) {
-    const parts = modes({ midi, rate: 22050 }), sines = new Float32Array(parts.length / 3 + 1);
-    parts.forEach(({ size }, i) => { sines[Math.floor(i / 3) + 1] += size; });
+    const parts = modes({ midi, rate: 22050 }).filter((_, i) => i % 4 === 0), sines = Float32Array.of(0, ...parts.map((m) => m.size));
     const source = this.ctx.createOscillator();
     source.setPeriodicWave(this.ctx.createPeriodicWave(new Float32Array(sines.length), sines, { disableNormalization: true }));
     source.frequency.value = pitch(midi);

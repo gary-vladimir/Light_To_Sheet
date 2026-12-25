@@ -65,14 +65,14 @@ export function partial(midi, n) {
 // of grand pianos. The lowest strings hardly sound at their own pitch (the
 // soundboard is too small for it); high up there is little but the fundamental.
 const SPECTRUM = [
-  [-30, -10, -3, -5, -12, -26, -42],
-  [-4, 0, -3, -9, -18, -30, -48],
-  [0, -1, -11, -21, -32, -48, -62],
-  [0, -5, -19, -38, -52, -60, -75],
-  [0, -17, -35, -50, -65, -80, -90],
-  [0, -25, -42, -60, -80, -90, -99],
-  [0, -26, -50, -70, -90, -99, -99],
-  [0, -28, -55, -80, -99, -99, -99],
+  [-30, -8, -7, -12, -19, -28, -44],
+  [-8, 0, -13, -18, -25, -33, -54],
+  [0, -4, -20, -21, -38, -56, -70],
+  [0, -11, -28, -39, -59, -73, -84],
+  [0, -19, -36, -50, -74, -89, -97],
+  [0, -27, -51, -61, -86, -98, -106],
+  [0, -28, -50, -71, -93, -103, -103],
+  [0, -29, -54, -81, -100, -101, -101],
 ];
 const STRUCK_AT = 1 / 8.5;      // where the hammer hits, as a part of the string's length
 
@@ -88,13 +88,13 @@ export function level(midi, n) {
   // soft and wide, some of it comes through all the same.
   const reach = Math.sin(Math.PI * n * STRUCK_AT) ** 2;
   const uneven = n > 1 ? 2.5 * chance(midi, n) : 0;          // no soundboard answers evenly
-  return voiced(SPECTRUM, midi, Math.log2(n)) + 10 * Math.log10((reach + 0.1) / 0.6) + uneven;
+  return voiced(SPECTRUM, midi, Math.log2(n)) + 10 * Math.log10((reach + 0.35) / 0.85) + uneven;
 }
 
 /** How a partial dies away: { fast, slow } in dB per second and the share (0 to 1) that is slow. */
 export function decay(midi, n) {
-  const fast = Math.min(4 + 7 * 2 ** ((midi - 57) / 14) + 2.6 * (partial(midi, n) / 1000) ** 1.7, 160);
-  return { fast, slow: fast * 0.25, share: fromDb(Math.min(-20 + 3 * (n - 1), -11)) };
+  const fast = 6 + 0.55 * Math.max(0, midi - 39) + 25 * (partial(midi, n) / 5000) ** 1.8;
+  return { fast, slow: fast * 0.22, share: fromDb(Math.min(-19 + 2 * n, -12)) };
 }
 
 // ---- loudness -----------------------------------------------------------
@@ -124,7 +124,10 @@ export function sampleFor(midi) {
   return { index, ratio: pitch(midi) / pitch(SAMPLES[index].midi) };
 }
 
-/** The sines a key is made of: { hz, size, fall (dB per second) }, all starting from zero together. */
+/**
+ * The sines a key is made of: { hz, size, fall (dB per second) }. All of them
+ * start together, from zero. The first four belong to the first partial, and so on.
+ */
 export function modes({ midi, rate }) {
   const list = [];
   const apart = Math.min(1.5, 900 / pitch(midi)) / 1731;       // the strings of a key are a cent or so out with each other
@@ -132,15 +135,29 @@ export function modes({ midi, rate }) {
   for (let n = 1; ; n++) {
     const hz = partial(midi, n);
     if (hz > rate * 0.44) break;
-    const size = fromDb(level(midi, n)), { fast, slow, share } = decay(midi, n);
-    const sign = Math.sin(Math.PI * n * STRUCK_AT) < 0 !== (n % 2 === 0) ? -1 : 1;
+    const { fast, slow, share } = decay(midi, n);
+    const size = (Math.sin(Math.PI * n * STRUCK_AT) < 0 !== (n % 2 === 0) ? -1 : 1) * fromDb(level(midi, n));
+    const drift = (k) => chance(n, midi + k), either = (k) => (chance(midi + k, n) < 0 ? -1 : 1);
     power += (size * heard(hz)) ** 2 / 2 * (1 - 10 ** (-fast * 0.03)) / (fast * 0.03 * Math.LN10);
-    list.push({ hz, size: sign * size * (1 - share), fall: fast },
-      { hz: hz * (1 + apart * (0.7 + 0.4 * chance(n, midi))), size: sign * size * share * 0.6, fall: slow },
-      { hz: hz * (1 - apart * (0.7 + 0.4 * chance(n, midi + 0.5))), size: sign * size * share * 0.4, fall: slow });
+    list.push({ hz, size, fall: fast },
+      { hz, size: -size, fall: 8.7 / rise(hz) },               // taken away at first, as the soundboard needs a moment to get going
+      { hz: hz * (1 + apart * (0.7 + 0.4 * drift(0.2))), size: size * share * 0.6 * either(0.2), fall: slow },
+      { hz: hz * (1 - apart * (0.7 + 0.4 * drift(0.7))), size: size * share * 0.4 * either(0.7), fall: slow });
   }
   const gain = fromDb(loudness(midi)) / Math.sqrt(power);
   for (const mode of list) mode.size *= gain;
+  return list;
+}
+
+/** How long the soundboard takes to answer, as a time constant in seconds: longer for low sounds. */
+const rise = (hz) => 0.002 + 0.006 / (1 + hz / 400);
+
+/** The knock of hammer and key: what the soundboard answers to the blow itself, whatever the string does. */
+function knock({ midi }, loudest) {
+  const list = [], high = clamp((midi - 72) / 36, 0, 1), edge = 350 * 3 ** high, size = loudest * fromDb(-21 + 14 * high);
+  for (let hz = 60, i = 0; hz < 4 * edge; hz += 30 * (1 + 0.6 * chance(i, midi)), i++) {
+    list.push({ hz, size: size * Math.sign(chance(midi, i)) / Math.sqrt((1 + (hz / edge) ** 4) * (1 + (90 / hz) ** 4)), fall: 45 + 55 * Math.log10(hz / 30) });
+  }
   return list;
 }
 
@@ -151,6 +168,7 @@ export function modes({ midi, rate }) {
 export function* strike(sample) {
   const { rate, seconds } = sample, out = new Float32Array(Math.round(rate * seconds));
   const all = modes(sample), loudest = Math.max(...all.map((m) => Math.abs(m.size)));
+  all.push(...knock(sample, loudest));
   // Each mode only for as long as it can be heard.
   for (const m of all) m.length = Math.min(Math.round((20 * Math.log10(Math.abs(m.size) / loudest) - FLOOR) / m.fall * rate), out.length);
   const audible = all.filter((m) => m.length > 0).sort((a, b) => b.length - a.length);
@@ -203,28 +221,32 @@ export const place = (midi) => clamp(Math.round((midi - 62) / 6) * 6 / 75, -0.45
 /**
  * What the soundboard and a small room make of a click, for the left and the
  * right ear. The board is a chain of all-pass filters: every partial keeps its
- * level, but reaches the two ears out of step, which is what makes a piano
- * sound wide instead of coming out of a point.
+ * level but reaches the two ears out of step, which is what makes a piano
+ * sound wide and not like a point. The ears get opposite signs; that keeps
+ * them less than half a wave apart, so that nothing cancels out when a small
+ * loudspeaker plays both.
  */
 export function room(rate) {
-  const delays = [[0.9, 2.3, 4.1, 6.7], [1.3, 1.9, 4.9, 5.9]];         // ms
-  return delays.map((ear, side) => {
+  const board = [[0.45, -0.18], [0.42, 0.58]];               // delay in ms, strength
+  let random = 1;
+  return [1, -1].map((ear) => {
     const out = new Float32Array(Math.round(rate * 0.9));
     out[0] = 1;
-    for (const ms of ear) {
-      const d = Math.round(ms * rate / 1000), g = 0.6, line = new Float32Array(d);
-      for (let i = 0; i < out.length; i++) {
-        const x = out[i], y = line[i % d] - g * x;
-        line[i % d] = x + g * y;
+    for (const [ms, strength] of board) {
+      const g = ear * strength, line = new Float32Array(Math.round(ms * rate / 1000));
+      out.forEach((x, i) => {
+        const kept = line[i % line.length], y = kept - g * x;
+        line[i % line.length] = x + g * y;
         out[i] = y;
-      }
+      });
     }
-    let low = 0, state = 7 + side * 1000;
-    for (let i = Math.round(rate * 0.012); i < out.length; i++) {
+    // The room: noise that dies away, first quickly and then slowly, and gets duller as it does.
+    let dull = 0;
+    for (let i = Math.round(rate * 0.004); i < out.length; i++) {
       const t = i / rate;
-      state = (state * 16807) % 2147483647;
-      low += (0.12 + 0.5 * Math.exp(-t * 9)) * ((state / 2147483647 - 0.5) - low);
-      out[i] += 0.03 * low * 10 ** (-3 * t / 0.7) * Math.sqrt(48000 / rate);
+      random = random * 16807 % 2147483647;
+      dull += (0.1 + 0.5 * Math.exp(-t * 12)) * (random / 1073741823.5 - 1 - dull);
+      out[i] += dull * (0.017 * Math.exp(-t / 0.02) + 0.008 * 10 ** (-3 * t / 0.8)) * Math.sqrt(48000 / rate);
     }
     return out;
   });
