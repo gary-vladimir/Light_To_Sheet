@@ -847,6 +847,7 @@ kbd {
   .loop-range input, .volume input { height: 40px; }
   .studio .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
   .home { min-width: 40px; justify-content: center; }
+  .sheet-dialog .quiet-btn { min-height: 40px; }
 }
 /* The bar at the bottom: what isn't needed all the time folds away behind a button. */
 @media (max-width: 1160px) {
