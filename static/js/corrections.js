@@ -242,7 +242,7 @@ export function hint(text) {
 function showBar() {
   const count = countEdits(now.edits), counted = `${count} correction${count === 1 ? "" : "s"}`;
   $("roll-line-text").textContent = message || (advice ?? usual());
-  $("roll-line").classList.toggle("message", Boolean(message));
+  $("roll-line").classList.toggle("said", Boolean(message));
   $("fixes").hidden = !count;
   $("fixes-text").textContent = count ? counted : "";
   $("fixes-what").textContent = describeEdits(now.edits);

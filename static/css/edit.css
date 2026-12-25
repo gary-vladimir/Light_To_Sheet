@@ -27,13 +27,17 @@
 .fix-steps { display: inline-flex; gap: 12px; }
 .fix-steps button:disabled { opacity: 0.4; cursor: default; }
 
-/* One line that says what can be done, or what went wrong. Advice that doesn't
-   fit is left out, not cut: its text wraps into a second line nobody sees. */
+/* One line that says what can be done. When it doesn't fit it is left out, not
+   cut: its text wraps into a second line nobody sees. What has to be said (that
+   something went wrong, that all is checked) is said below the bar, for a moment. */
 .roll-line { flex: 1 1 0; min-width: 0; height: 22px; margin: 0; display: flex; flex-wrap: wrap; overflow: hidden; line-height: 22px; color: var(--ink-faint); }
 .roll-line::before { content: ""; width: 0; height: 22px; }
 .roll-line span { flex: none; white-space: nowrap; }
-.roll-line.message { color: var(--ink); }
-.roll-line.message span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.roll-line.said {
+  position: absolute; z-index: 5; left: 0; right: 0; top: 100%; height: auto; padding: 8px 12px;
+  background: var(--night-3); border-bottom: 1px solid var(--line-strong); color: var(--ink);
+}
+.roll-line.said span { flex: 1; white-space: normal; }
 
 @container (max-width: 640px) {
   .roll-bar .word { display: none; }
@@ -45,12 +49,6 @@
   .roll-bar .toggle .icon, .fixes .fold-sign { display: none; }
   .fixes-steps { margin: 0; }
   .roll-bar:has(#doubts-open:not([hidden])) .fixes { display: none; }
-  /* No room in the bar: what has to be said is said below it, for a moment. */
-  .roll-line.message {
-    position: absolute; z-index: 5; left: 0; right: 0; top: 100%; height: auto; padding: 8px 12px;
-    background: var(--night-3); border-bottom: 1px solid var(--line-strong);
-  }
-  .roll-line.message span { white-space: normal; }
 }
 
 /* ---- the menu of the note that is picked ---- */

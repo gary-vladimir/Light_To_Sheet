@@ -87,8 +87,8 @@ $("check-yes").addEventListener("click", () => reply(true));
 $("check-no").addEventListener("click", () => reply(false));
 $("check-later").addEventListener("click", next);
 $("check-done").addEventListener("click", stop);
-shortcut("y", null, () => reply(true), { when: () => Boolean(current()) });
-shortcut("n", null, () => reply(false), { when: () => Boolean(current()) });
+shortcut("y", "It's a note, while checking places", () => reply(true), { when: () => Boolean(current()) });
+shortcut("n", "Not a note, while checking places", () => reply(false), { when: () => Boolean(current()) });
 shortcut("Escape", null, stop, { when: () => Boolean(checking) && roll.selected == null, anywhere: true });
 
 function showButton() {
