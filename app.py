@@ -456,6 +456,7 @@ def _make_room(size: int, upload_id: str) -> None:
             shutil.rmtree(_upload_dir(name), ignore_errors=True)
             room += taken
     if room < size:
+        shutil.rmtree(_upload_dir(upload_id), ignore_errors=True)       # at once: another one may need just that
         raise TranscriptionError("Several large videos are being read at the moment. Please try again in a few minutes.",
                                  "busy")
 

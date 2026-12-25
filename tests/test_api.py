@@ -822,14 +822,18 @@ def test_a_link_needs_room_too(client, link):
 
 def test_links_that_do_not_say_how_large_they_are_are_counted_as_they_come(client, link, monkeypatch):
     """Two of them, 400 MB each. Whoever needs more when there is no room left has to go, and the other one goes on."""
-    far, go_on = threading.Event(), threading.Event()
+    far, go_on, left = threading.Event(), threading.Event(), []
 
     def download(url, folder, arriving):
         for got in range(0, 401, 10):
             if got == 250 and url.endswith("first"):
                 far.set()
                 go_on.wait(10)
-            arriving(got * MEGABYTE, 0)
+            try:
+                arriving(got * MEGABYTE, 0)
+            except link.web.TranscriptionError:
+                left.append(os.path.exists(folder))
+                raise
         path = os.path.join(folder, "download.mp4")
         with open(path, "wb") as f:
             f.write(VIDEO)
@@ -840,7 +844,7 @@ def test_links_that_do_not_say_how_large_they_are_are_counted_as_they_come(clien
     assert far.wait(10)
     last = _events(client.post("/api/inspect", json={"youtube_url": "https://youtu.be/second"}))[-1]
     assert (last["event"], last["error_type"]) == ("error", "busy")
-    _until(lambda: len(os.listdir(link.web.WORK_DIR)) == 1)                     # with what had come of it
+    assert left == [False], "what had come of it goes at that moment: the other one may need just that"
     go_on.set()
     assert _events(first)[-1]["event"] == "done"
 
