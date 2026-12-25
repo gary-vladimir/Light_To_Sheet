@@ -188,6 +188,12 @@ def service_worker():
     return _text(page.worker.encode(), "text/javascript", "no-cache")
 
 
+@app.route("/manifest.webmanifest")
+def manifest():
+    """What an installed app is called and looks like. Its address belongs to the installation, so it never changes."""
+    return static_file("manifest.webmanifest")
+
+
 @app.route("/static/<path:name>")
 def static_file(name: str):
     """A file of the page, under its plain address or the lasting one with a version in it."""

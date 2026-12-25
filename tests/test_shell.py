@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import struct
 
 import pytest
 
@@ -166,6 +167,34 @@ def test_the_worker_can_be_called_back(client, monkeypatch):
     monkeypatch.setattr(web, "page", Page({**SETTINGS, "worker": "off"}))
     script = client.get("/sw.js").get_data(as_text=True)
     assert "unregister()" in script and "respondWith" not in script
+
+
+# ---------------------------------------------------------------------------
+# Installing it
+# ---------------------------------------------------------------------------
+
+def _png_size(data: bytes) -> str:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", data[16:24])
+    return f"{width}x{height}"
+
+
+def test_it_can_be_installed(client):
+    html = client.get("/").get_data(as_text=True)
+    assert '<link rel="manifest" href="/manifest.webmanifest">' in html
+    answer = client.get("/manifest.webmanifest")
+    assert answer.status_code == 200 and answer.mimetype == "application/manifest+json"
+    told = answer.get_json()
+    assert (told["name"], told["display"], told["start_url"], told["scope"]) == ("video2notes", "standalone", "/", "/")
+    assert f'<meta name="theme-color" content="{told["theme_color"]}">' in html
+    shapes = set()
+    for icon in told["icons"]:
+        picture = client.get(icon["src"])
+        assert picture.mimetype == icon["type"] and _png_size(picture.data) == icon["sizes"]
+        shapes.add((icon["sizes"], icon.get("purpose", "any")))
+    assert shapes == {("192x192", "any"), ("512x512", "any"), ("512x512", "maskable")}
+    touch = re.search(r'<link rel="apple-touch-icon" href="([^"]+)">', html).group(1)
+    assert _png_size(client.get(touch).data) == "180x180"
 
 
 # ---------------------------------------------------------------------------
