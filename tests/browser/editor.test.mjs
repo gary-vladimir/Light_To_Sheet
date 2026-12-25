@@ -344,6 +344,35 @@ test("what the server refuses goes back, and it says why", async () => {
   await page.eval(() => { window.refusal = ""; });
 });
 
+test("notes awaited while practising keep their colour in the score, whatever is corrected", async () => {
+  const tinted = () => page.eval(() => {
+    const { player, sheet } = window.video2notes, next = Math.min(...player.notes.filter((n) => n.hand === "R" && n.start > player.time - 0.05).map((n) => n.start));
+    return sheet.bars.flatMap((bar) => (bar ? bar.heads : [])).filter((h) => h.el.dataset.tint && Math.abs(window.video2notes.roll.notes.find((n) => n.id === h.id)?.start - next) < 0.05).map((h) => [h.id, h.el.dataset.tint]);
+  });
+  await page.key("Home");
+  await page.click("#practice-open");
+  await page.waitFor(() => window.video2notes.sheet.marks.awaited.size > 0);
+  const awaited = await tinted();
+  assert.ok(awaited.length > 0);
+  const later = await page.eval(() => window.video2notes.roll.notes.findLast((n) => n.hand === "R").id);
+  await page.eval(async (corrections, edits, id) => {
+    const { correct, now } = await import(corrections), { remove } = await import(edits);
+    correct(remove(now.edits, id));
+  }, await page.module("corrections.js"), await page.module("edits.js"), later);
+  assert.deepEqual(await tinted(), awaited, "right after it");
+  await saved((doc) => doc.edits.deleted.length === 1);
+  await page.waitFor((id) => document.querySelector("#paper-status").hidden && !window.video2notes.sheet.headsOf(id).length, { args: [later], timeout: 60000 });
+  assert.deepEqual(await tinted(), awaited, "in the new score");
+  await page.click("#fix-mode");
+  assert.deepEqual(await tinted(), awaited, "while notes are corrected");
+  await page.click("#fix-done");
+  assert.deepEqual(await tinted(), awaited, "and after that");
+  await page.click("#practice-done");
+  assert.deepEqual(await tinted(), []);
+  await page.key("z", { meta: true });
+  await saved((doc) => doc.edits.deleted.length === 0);
+});
+
 test("the menu stays under the pointer while its note is changed", async () => {
   const places = () => page.eval(() => [...document.querySelectorAll("#note-menu button")].map((button) => {
     const { x, y } = button.getBoundingClientRect();
