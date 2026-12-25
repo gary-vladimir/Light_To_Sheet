@@ -1,6 +1,8 @@
 // The engraver: OpenSheetMusicDisplay, which makes a drawing out of MusicXML.
 // It is large, so it is fetched when there is a score to show, and not before.
 
+import { mend, settle } from "./housestyle.js";
+
 const OSMD_URL = "https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@1.9.0/build/opensheetmusicdisplay.min.js";
 let loading = null;
 
@@ -10,7 +12,7 @@ export function loadEngraver() {
     loading = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = OSMD_URL;
-      script.onload = () => { hasten(window.opensheetmusicdisplay); resolve(); };
+      script.onload = () => { mend(window.opensheetmusicdisplay); hasten(window.opensheetmusicdisplay); resolve(); };
       script.onerror = () => { loading = null; reject(new Error("notation renderer unavailable")); };
       document.head.appendChild(script);
     });
@@ -23,7 +25,7 @@ export const engraverThere = () => Boolean(window.opensheetmusicdisplay);
 
 /** An engraver that draws into host. title says whether the title goes above the first bar. */
 export function newEngraver(host, { title }) {
-  return new window.opensheetmusicdisplay.OpenSheetMusicDisplay(host, {
+  const osmd = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(host, {
     backend: "svg",
     autoResize: false,
     autoBeam: false,
@@ -36,6 +38,8 @@ export function newEngraver(host, { title }) {
     drawingParameters: "compacttight",
     pageFormat: "Endless",
   });
+  settle(osmd);
+  return osmd;
 }
 
 // Whenever it has drawn a bar, it puts the places of the notes right: not only
