@@ -248,8 +248,10 @@ export class AlignView {
     const preset = Object.entries(PRESETS).find(([, [low, high]]) => low === a.low && high === a.high);
     $("align-size").value = preset ? preset[0] : "";
     $("align-size-own").textContent = `${a.high - a.low + 1} keys`;
+    const tilt = `${a.tilt > 0 ? "+" : ""}${a.tilt.toFixed(2).replace(/\.?0+$/, "") || "0"}°`;
     $("align-tilt").value = String(a.tilt);
-    $("align-tilt-out").textContent = `${a.tilt > 0 ? "+" : ""}${a.tilt.toFixed(2).replace(/\.?0+$/, "") || "0"}°`;
+    $("align-tilt").setAttribute("aria-valuetext", tilt);
+    $("align-tilt-out").textContent = tilt;
     $("align-listen").checked = !a.octave_known;
     $("align-reset").hidden = !(this.found && this.touched);
 
@@ -287,6 +289,7 @@ export class AlignView {
 
     const whole = this.from <= 0.05 && this.to >= video.duration - 0.05;
     $("align-now").textContent = clock(this.at);
+    $("align-scrub").setAttribute("aria-valuetext", clock(this.at));
     $("align-part").textContent = whole ? `Using the whole video (${clock(video.duration)})`
       : `Using ${clock(this.from)} to ${clock(this.to)}`;
     $("align-whole").hidden = whole;

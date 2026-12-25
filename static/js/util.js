@@ -13,10 +13,11 @@ export function clock(seconds) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+/** "2 min 21 s". Like a clock, it leaves out what there is of one more second. */
 export function duration(seconds) {
   if (!isFinite(seconds) || seconds <= 0) return "";
   const m = Math.floor(seconds / 60);
-  const s = Math.round(seconds % 60);
+  const s = Math.floor(seconds % 60);
   if (!m) return `${s} s`;
   return s ? `${m} min ${s} s` : `${m} min`;
 }
@@ -83,7 +84,7 @@ export function inForce(music) {
 export function factsOf({ summary, music, keyboard }, seconds) {
   const keys = music.keys || [], size = (keyboard && keyboard.n_keys) || 88;
   return [
-    duration(Math.floor(seconds)),                       // the clock of the player leaves the rest of a second out, too
+    duration(seconds),
     `${summary.notes} notes`,
     keys.length > 1 && keys.map((k, i) => (i ? `${k.name} from bar ${k.bar + 1}` : k.name)).join(", then "),
     size < 88 && `read from a keyboard of ${size} keys`,
