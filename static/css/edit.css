@@ -102,7 +102,7 @@
   background: none; border: 0; border-radius: 6px;
 }
 .note-actions button:hover, .note-actions button:focus-visible { background: rgba(255, 255, 255, 0.09); }
-[hidden] + .note-actions { border-top: 0; padding-top: 0; }
+.note-menu button:disabled { background: none; color: var(--ink-faint); opacity: 0.55; cursor: default; }
 
 @media (pointer: coarse) {
   .fixes-steps .icon-btn { width: 40px; height: 40px; }
@@ -143,6 +143,11 @@
   .note-steps .stepper button:last-child { border-radius: 0 8px 8px 0 !important; }
   .note-actions { display: flex; gap: 8px; border: 0; padding: 0; }
   .note-actions button { flex: 1 1 auto; min-height: 44px; text-align: center; border: 1px solid var(--line-strong); border-radius: 8px; }
+  /* As wide as their longest words need, whatever they say just now: none of them moves. */
+  #note-hand { flex: 126 1 0; }
+  #note-as-read { flex: 110 1 0; }
+  #note-remove { flex: 92 1 0; }
+  .note-menu:not(.check-card) .note-actions button { padding: 0 4px; }
 }
 
 /* A phone on its side has no height for that: everything in one row. */
