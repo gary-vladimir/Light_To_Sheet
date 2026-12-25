@@ -1,14 +1,16 @@
 // Places to check: blocks the engine left out but that may well be notes, and
 // notes it kept without being sure. The bar above the roll says how many there
-// are; checking goes from one to the next, shows the video underneath and asks.
-// Every answer is a correction like any other, so it can be undone.
+// are, and a line under the head where only the score shows; checking goes from
+// one to the next, shows the video underneath and asks. Every answer can be undone
+// like a correction.
 
-import { $ } from "./util.js";
+import { $, recall, remember } from "./util.js";
 import { correct, freeId, now, onCorrected, say } from "./corrections.js";
 import { nameOf, settle } from "./edits.js";
 import { isAdding, setAdding } from "./editor.js";
 import { hint } from "./fixbar.js";
 import { escapeFrom, shortcut } from "./keys.js";
+import { currentView } from "./layout.js";
 import { asSheet, letGo, menuOpen, newCard, rollPane, sound } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { gridOf, placeName } from "./snap.js";
@@ -51,7 +53,7 @@ function stopChecking() {
   hint(null);
   putBack();
   state.dirty = true;
-  if (inside) [$("doubts-open"), roll.canvas, $("paper-wrap")].find((el) => el.clientWidth)?.focus({ preventScroll: true });
+  if (inside) [$("doubts-open"), $("places-check"), roll.canvas, $("paper-wrap")].find((el) => el.clientWidth)?.focus({ preventScroll: true });
 }
 
 const checkEscape = escapeFrom(stopChecking);
@@ -104,6 +106,15 @@ function reply(isNote) {
 }
 
 $("doubts-open").addEventListener("click", (e) => (checking ? stopChecking() : start(null, { byKey: !e.detail })));
+$("places-check").addEventListener("click", (e) => {
+  start(null, { byKey: !e.detail });
+  if (e.detail) roll.canvas.focus({ preventScroll: true });              // this button is gone
+});
+$("places-later").addEventListener("click", () => {
+  remember("later", [...recall("later", []), state.job.job_id].slice(-200));
+  showButton();
+  $("paper-wrap").focus({ preventScroll: true });
+});
 $("check-yes").addEventListener("click", () => reply(true));
 $("check-no").addEventListener("click", () => reply(false));
 $("check-later").addEventListener("click", next);
@@ -117,7 +128,11 @@ function showButton() {
   $("doubts-open").hidden = !count;
   $("doubts-count").textContent = `${count} ${count === 1 ? "place" : "places"} to check`;
   $("doubts-short").textContent = `${count} to check`;
+  $("places").hidden = !count || Boolean(checking) || currentView() !== "sheet" || recall("later", []).includes(state.job?.job_id);
+  $("places-text").textContent = `The video wasn't clear in ${count === 1 ? "one place" : `${count} places`}.`;
+  $("places-check").textContent = count === 1 ? "Check it" : "Check them";
 }
+new MutationObserver(showButton).observe($("benches"), { attributeFilter: ["data-view"] });
 
 onCorrected((stepped) => {
   showButton();

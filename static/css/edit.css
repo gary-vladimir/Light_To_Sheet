@@ -135,6 +135,12 @@
 @media print { .paper-wrap::after { display: none; } }
 
 /* ---- asking about a place the engine wasn't sure of ---- */
+/* The line under the head. One line at a time: the other one waits. */
+.places { display: flex; align-items: center; min-height: 34px; padding: 0 calc(var(--edge-r) - 9px) 0 var(--edge-l); }
+.places p { margin: 0; padding: 4px 0; }
+.places .link-btn { margin-left: 4px; font-size: inherit; }
+.places .icon-btn { margin-left: auto; }
+.places:not([hidden]) + .heads-up { display: none; }
 .check-count { color: var(--ink-faint); font-size: 13px; }
 .check-what { margin: 0; padding: 0 8px 8px; color: var(--ink-soft); font-size: 13.5px; line-height: 1.4; }
 .check-card kbd { float: right; margin: 0; font-size: 12px; color: var(--ink-soft); }

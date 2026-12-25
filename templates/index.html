@@ -267,6 +267,12 @@
       </div>
     </header>
 
+    <!-- Where notes may be missing or wrong. The bar above the piano roll has a button for it: this is for whoever has only the score in front of them. -->
+    <div class="heads-up places" id="places" hidden>
+      <p><span id="places-text"></span> <button type="button" class="link-btn" id="places-check"></button></p>
+      <button type="button" class="icon-btn" id="places-later" aria-label="Not now" title="Not now"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+
     <!-- What the engine wants to have said: one line, the rest unfolds. -->
     <details class="heads-up" id="heads-up" hidden>
       <summary><span class="heads-up-line" id="heads-up-line"></span><span class="heads-up-count" id="heads-up-count"></span>
@@ -294,7 +300,7 @@
             <button type="button" class="icon-btn" id="fixes-redo" aria-label="Redo" title="Redo"><svg class="icon"><use href="#i-redo"/></svg></button>
           </span>
           <button type="button" class="toggle" id="doubts-open" aria-pressed="false" hidden
-                  title="Blocks that may be notes, and notes that may be none"><span class="word" id="doubts-count"></span><span class="short" id="doubts-short"></span></button>
+                  title="The video wasn't clear there. Look, and say whether it is a note."><span class="word" id="doubts-count"></span><span class="short" id="doubts-short"></span></button>
           <div class="fixes" id="fixes" hidden>
             <button type="button" class="in-force" id="fixes-more" aria-expanded="false" aria-controls="fixes-panel">
               <span id="fixes-text"></span><span id="fixes-number"></span><svg class="icon fold-sign"><use href="#i-fold"/></svg></button>
