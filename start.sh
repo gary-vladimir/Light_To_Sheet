@@ -12,8 +12,8 @@
 #   limiter all live in the same place
 # - threads 40: every open request keeps one, and hearing how a video is read takes
 #   minutes. Some belong to phones that are long gone (src/patience.py, src/work.py).
-#   When none is left, nobody gets the page. They mostly wait, which costs little:
-#   40 of them take about 25 MB more than 8
+#   When none is left, nobody gets the page. They mostly wait, and that takes less
+#   than a megabyte each
 # - keep-alive 0: each connection carries one request. So what is left of a request
 #   that was refused can't be mistaken for the next one, and Google never sends one
 #   into a connection that is being closed here at that moment
