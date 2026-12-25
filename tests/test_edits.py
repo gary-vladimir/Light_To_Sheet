@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import random
 import re
@@ -9,6 +10,7 @@ import threading
 import time
 import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -431,6 +433,23 @@ def test_nonsense_is_refused_in_plain_words(edits, says):
         Edits.from_dict(edits, _document(_song()))
 
 
+def test_corrections_cannot_make_a_song_endless():
+    """Every bar a note lasts for is written out: 2,500 notes of a minute each made a score of 130 MB."""
+    song = _song()
+    document = _document(song)
+    minutes = [_note(A + k, 21 + k % 88, 5.0, 65.0) for k in range(12)]     # the video has one minute, and ten fingers play
+    assert len(Edits.from_dict({"added": minutes[:11]}, document).added) == 11
+    with pytest.raises(ValueError, match="too long altogether"):
+        Edits.from_dict({"added": minutes}, document)
+    # The same for notes that are there already, but only for what they gain.
+    held = {str(i): {"end": round(n.start + 50, 3)} for i, n in enumerate(song[:20])}
+    with pytest.raises(ValueError, match="too long altogether"):
+        Edits.from_dict({"changed": held}, document)
+    assert not Edits.from_dict({"changed": held, "deleted": list(range(20))}, document).changed
+    long_ones = _document([replace(n, end=n.start + 50) for n in song])
+    assert len(Edits.from_dict({"changed": {str(i): {"midi": 60 + i % 9} for i in range(len(song))}}, long_ones).changed) > 20
+
+
 def test_corrections_are_kept_in_their_shortest_form():
     song = _song()
     document = _document(song)
@@ -576,8 +595,25 @@ def test_refused_corrections_leave_the_song_as_it_was(client):              # no
     not_a_number = client.patch(f"/api/jobs/{job_id}", data='{"edits": {"changed": {"3": {"start": NaN}}}}',
                                 content_type="application/json")
     assert not_a_number.status_code == 400
-    assert client.patch(f"/api/jobs/{job_id}", json=["deleted", 1]).status_code == 200      # says nothing we know
+    for nothing_we_know in ('["deleted", 1]', '{"title": ', "[" * 100_000, b"\xff"):
+        assert client.patch(f"/api/jobs/{job_id}", data=nothing_we_know, content_type="application/json").status_code == 200
     assert _open(client, job_id) == before
+
+
+@pytest.mark.parametrize("announced", [True, False])
+def test_a_change_may_not_be_as_large_as_a_video(client, announced):        # noqa: F811
+    job_id = _saved_song()
+
+    def send(megabytes: float):
+        text = b'{"title": "New", "nothing": "' + b"x" * int(megabytes * 1e6) + b'"}'
+        # A sender need not say how much is coming (the server behind us then says where it ends).
+        how = {"data": text} if announced else {
+            "input_stream": io.BytesIO(text), "environ_overrides": {"wsgi.input_terminated": True}}
+        return client.patch(f"/api/jobs/{job_id}", content_type="application/json", **how)
+
+    assert send(1.9).status_code == 200 and client.get(f"/api/jobs/{job_id}").get_json()["title"] == "New"
+    refused = send(2.2)
+    assert refused.status_code == 413 and refused.get_json()["error"] == "That request is too large."
 
 
 def test_a_second_device_does_not_wipe_out_the_corrections_of_the_first(client):       # noqa: F811

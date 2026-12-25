@@ -28,6 +28,7 @@ from urllib.parse import quote
 
 from flask import Flask, Response, abort, jsonify, request, send_from_directory, stream_with_context
 from werkzeug.security import safe_join
+from werkzeug.wsgi import get_input_stream
 
 from src import CHUNK_BYTES, MAX_UPLOAD_BYTES, is_outdated, storage
 from src.errors import DownloadFailedError, NotPianoError, TranscriptionError, VideoError
@@ -58,6 +59,7 @@ WORK_DIR = os.path.join(tempfile.gettempdir(), "light_to_sheet", "work")
 WORK_MAX_AGE_SECONDS = 3600
 RATE_LIMIT_SECONDS = 15
 MAX_TITLE_LEN = 200
+MAX_CHANGE_BYTES = 2 * 1024 * 1024      # a change to a song; as many corrections as there may be are 1.5 MB
 
 # Two videos at a time is what a 2-CPU instance decodes comfortably.
 _decoding = threading.BoundedSemaphore(2)
@@ -875,6 +877,16 @@ def api_job(user, job_id: str):
     return jsonify(_job_payload(job, _load_document(store, user["uid"], job_id)))
 
 
+def _change() -> dict:
+    """What a PATCH says. It has to be far smaller than a piece of a video: 32 MB of JSON can take 800 to read."""
+    text = get_input_stream(request.environ, max_content_length=MAX_CHANGE_BYTES).read()
+    try:
+        body = json.loads(text)
+    except (ValueError, RecursionError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 @app.route("/api/jobs/<job_id>", methods=["PATCH"])
 @api
 @in_turn
@@ -894,9 +906,7 @@ def api_job_update(user, job_id: str):
     if not job:
         return jsonify({"error_type": "not_found", "error": "That song is no longer in your library."}), 404
 
-    body = request.get_json(silent=True)
-    if not isinstance(body, dict):
-        body = {}
+    body = _change()
     title = body.get("title")
     if title is not None:
         title = str(title).strip()
