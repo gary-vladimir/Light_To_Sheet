@@ -58,17 +58,19 @@ export const getConfig = () => json("/api/config");
 export const listJobs = () => json("/api/jobs");
 export const getJob = (id) => inTurn(id, () => json(`/api/jobs/${id}`));
 export const deleteJob = (id) => json(`/api/jobs/${id}`, { method: "DELETE" });
-const change = (id, body, options) => json(`/api/jobs/${id}`, {
-  method: "PATCH",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
-  ...options,
-});
-export const updateJob = (id, body) => inTurn(id, () => change(id, body));
 
-/** A change to get out while the page is being closed: at once, and it may outlive the page if it is small enough. */
-export const updateJobLast = (id, body) =>
-  change(id, body, { keepalive: JSON.stringify(body).length < 60000 }).catch(() => {});
+/**
+ * Change a song: its title, settings or corrections. Unless it is too large for
+ * that, a change gets through even if the page is closed meanwhile; atOnce, for
+ * that very moment, doesn't wait for its turn.
+ */
+export function updateJob(id, body, { atOnce = false } = {}) {
+  const text = JSON.stringify(body);
+  const ask = () => json(`/api/jobs/${id}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: text, keepalive: text.length < 60000,
+  });
+  return atOnce ? ask() : inTurn(id, ask);
+}
 
 /** A job file as a Blob (the server needs the auth header, so no plain links). */
 export async function getFile(jobId, name) {

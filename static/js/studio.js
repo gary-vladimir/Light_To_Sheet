@@ -37,6 +37,9 @@ const listeners = new Map();
 export function on(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }
 function emit(type, detail) { for (const fn of listeners.get(type) || []) fn(detail); }
 
+/** Whether this is still the open song (perhaps as a newer version of itself). */
+const isOpen = (job) => Boolean(state.job) && state.job.job_id === job.job_id;
+
 /** The transcription of the open song, or null. */
 export const currentDoc = () => (state.job && state.job.transcription) || null;
 
@@ -172,7 +175,7 @@ export function holdScore(hold) { holds.push(hold); }
 export async function update(patch, accepted = () => {}) {
   const job = state.job;
   const updated = await api.updateJob(job.job_id, patch);
-  if (state.job !== job) return false;
+  if (!isOpen(job)) return false;
   accepted();
   state.job = updated;
   await showSong(updated.transcription, { keepPosition: true });
@@ -236,7 +239,7 @@ titleEl.addEventListener("blur", async () => {
   const job = state.job;
   try {
     const updated = await api.updateJob(job.job_id, { title: next });
-    if (state.job !== job) return;
+    if (!isOpen(job)) return;
     state.job = updated;
     document.title = `${next} — video2notes`;
     titleEl.classList.add("saved");

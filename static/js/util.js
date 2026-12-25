@@ -66,6 +66,10 @@ export function remember(name, value) {
   kept.set(name, value);
   try { localStorage.setItem(`video2notes.${name}`, JSON.stringify(value)); } catch { /* see above */ }
 }
+export function forget(name) {
+  kept.delete(name);
+  try { localStorage.removeItem(`video2notes.${name}`); } catch { /* see above */ }
+}
 
 /** What a score is written in, in a few words: "3/4, 100 BPM, A major". What was a close call gets a question mark. */
 export function inForce(music, settings = {}) {

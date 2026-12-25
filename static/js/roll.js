@@ -1,7 +1,8 @@
 // The piano roll: notes falling onto a keyboard, drawn on a canvas.
 // With "show the video underneath" on, the strip stitched from the video is
 // drawn behind the notes, so every detection can be checked against its source.
-// A note can be picked (click or tap) to correct it; dragging scrubs.
+// Dragging and the wheel scrub, two fingers (or the wheel with Ctrl held) also
+// look closer, a key that is touched sounds, and a note can be picked.
 //
 // Other features draw on the roll through layers and take over the pointer
 // through tools (see addLayer and addTool), so they need not live in here.
@@ -11,44 +12,52 @@ import { clamp, isBlack, midiName } from "./util.js";
 export const HAND_COLOR = { L: "#3da7ff", R: "#ff8a3d" };
 export const HAND_DARK = { L: "#2a78bd", R: "#c9682a" };       // on black keys
 const STANDARD_OFFSET = { 1: -0.08, 3: 0.08, 6: -0.14, 8: 0, 10: 0.14 };
+const USUAL_WINDOW = 3.4;              // seconds visible above the keys
+const CLOSEST = 9;                     // white keys that are left when looking as close as it goes
+const FINGER = 14;                     // pixels a finger may miss a note by
 
+/** Number of white keys below this pitch. */
 function whiteIndex(midi) {
-  // number of white keys below this pitch
   const octave = Math.floor(midi / 12), pc = ((midi % 12) + 12) % 12;
-  return octave * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][pc] + (isBlack(midi) ? 0 : 0);
+  return octave * 7 + [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6][pc];
 }
+/** The white key with this many white keys below it. */
+const whiteKey = (index) => Math.floor(index / 7) * 12 + [0, 2, 4, 5, 7, 9, 11][((index % 7) + 7) % 7];
 
 export class RollView {
-  /**
-   * onPick(note | null, {x, y}) is called when a note, or nothing, is clicked;
-   * onHover(note | null, event) as the mouse moves over the notes.
-   */
-  constructor(canvas, player, onPick = () => {}, onHover = () => {}) {
+  constructor(canvas, player) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.player = player;
-    this.onPick = onPick;
-    this.onHover = onHover;
+    this.onPick = () => {};            // (note | null, {x, y}): a note, or nothing, was clicked
+    this.onHover = () => {};           // (note | null, event): the mouse moves over the notes
+    this.onKey = () => () => {};       // (midi): a key was touched; returns what to do when it is let go
     this.notes = [];
     this.removed = [];                 // notes taken out by hand; drawn only over the video
     this.selected = null;              // id of the note being corrected
     this.bars = [];
-    this.window = 3.4;                 // seconds visible above the keys
+    this.window = USUAL_WINDOW;
     this.xray = false;
     this.image = null;
     this.imageMeta = null;
     this.transpose = 0;
     this.whole = [21, 108];            // first and last key of the keyboard
     this.shown = null;                 // the part of it that is shown (see showKeys)
-    this.low = 21;
+    this.view = null;                  // looking closer: { from, span } in white keys
+    this.low = 21;                     // first and last key that are drawn
     this.high = 108;
+    this.whites = 52;                  // width of the picture in white keys
     this.keysHeight = 0;               // height of the keys in CSS pixels; 0 leaves it to the roll
     this.measured = new Map();         // black key midi -> position in white units (as in the video)
     this.videoLow = 21;
+    this.videoHigh = 108;
     this.blackWidth = 0.58;
     this.layers = [];
     this.tools = [];
     this.keyColors = new Map();        // midi -> colour: keys to light up besides the sounding ones
+    this.touched = new Map();          // the same, for keys that are being touched or written to
+    this.held = false;                 // a finger or the mouse button is down on the roll
+    this.busyAt = -Infinity;           // when it was last touched or moved over (performance.now)
     this._bind();
     new ResizeObserver(() => this.resize()).observe(canvas);
   }
@@ -56,17 +65,10 @@ export class RollView {
   setSong(doc) {
     const kb = doc.keyboard || {};
     this.transpose = (doc.settings && doc.settings.transpose) || 0;
-    this.notes = doc.notes || [];
-    const detected = doc.detected || [];
-    this.removed = ((doc.edits && doc.edits.deleted) || []).filter((id) => detected[id]).map((id) => ({
-      id, midi: detected[id].midi + this.transpose, start: detected[id].start, end: detected[id].end,
-      hand: "R", removed: true,
-    }));
-    this.selected = null;
     this.bars = (doc.music && doc.music.measure_times) || [];
     this.imageMeta = doc.roll || null;
     this.videoLow = kb.midi_low ?? 21;
-    const videoHigh = kb.midi_high ?? 108;
+    this.videoHigh = kb.midi_high ?? 108;
 
     // Where the video drew each black key, in white-key units.
     this.measured.clear();
@@ -79,12 +81,23 @@ export class RollView {
     }
     const drawn = doc.engine && doc.engine.black_block_width;
     this.blackWidth = clamp(drawn || 0.58, 0.5, 1.0);
+    this.setNotes(doc.notes || []);
+  }
 
-    // Show the video's keyboard, widened if transposing pushed notes past it.
-    let low = this.videoLow + this.transpose, high = videoHigh + this.transpose;
-    for (const n of this.notes) { low = Math.min(low, n.midi); high = Math.max(high, n.midi); }
+  /** Other notes for the same song: corrected ones. removed are those taken out, to be found again over the video. */
+  setNotes(notes, removed = []) {
+    this.notes = notes;
+    this.removed = removed;
+    // The video's keyboard, widened if transposing (or a hand) put notes past it.
+    let low = this.videoLow + this.transpose, high = this.videoHigh + this.transpose;
+    for (const n of notes) { low = Math.min(low, n.midi); high = Math.max(high, n.midi); }
     this.whole = [isBlack(low) ? low - 1 : low, isBlack(high) ? high + 1 : high];
-    this.showKeys(this.shown);
+    this._lay();
+  }
+
+  /** The note that is selected, be it one that was taken out; null without one. */
+  selectedNote() {
+    return this.notes.find((n) => n.id === this.selected) || this.removed.find((n) => n.id === this.selected) || null;
   }
 
   // ---- for other features ---------------------------------------------
@@ -110,8 +123,61 @@ export class RollView {
   /** Show only the keys from low to high (two white keys, as MIDI numbers), which makes them larger; null shows them all. */
   showKeys(range) {
     this.shown = range;
-    [this.low, this.high] = range || this.whole;
-    this.whites = whiteIndex(this.high) - whiteIndex(this.low) + 1;
+    this.view = null;
+    this.window = USUAL_WINDOW;
+    this._lay();
+  }
+
+  /**
+   * Look closer (a factor above 1) or from further away. What is under the
+   * point stays there; then it is moved by { dx, dy } pixels, if at all.
+   */
+  zoom(factor, point, { dx = 0, dy = 0 } = {}) {
+    const g = this.geometry(), all = whiteIndex(this.whole[1]) - whiteIndex(this.whole[0]) + 1;
+    const key = this._from + (point.x / g.w) * this.whites, time = g.timeAt(Math.min(point.y, g.laneH));
+    const span = clamp(this.whites / factor, Math.min(CLOSEST, all), all);
+    // Time is stretched as well, but less: the music around a note is worth seeing.
+    this.window = clamp(this.window * (span / this.whites) ** 0.6, 0.8, USUAL_WINDOW);
+    this.view = { from: key - ((point.x + dx) / g.w) * span, span };
+    if (span >= all) { this.view = null; this.window = USUAL_WINDOW; }
+    this._lay();
+    this.player.seek(time - (g.laneH - Math.min(point.y, g.laneH) - dy) / (g.laneH / this.window));
+  }
+
+  /** Move the picture sideways, when not all of the keyboard is in it. */
+  pan(dx) {
+    if (!this.view) return;
+    this.view.from -= (dx / this.canvas.clientWidth) * this.whites;
+    this._lay();
+  }
+
+  /** Bring a note into the picture, if it is out of sight. Says whether anything had to move. */
+  reveal(note) {
+    const g = this.geometry(), [left, width] = g.blockX(note.midi);
+    const away = g.yOf(note.start) < 12 || g.yOf(note.end) > g.laneH - 6, aside = left < 0 || left + width > g.w;
+    if (aside && this.view) {
+      this.view.from = whiteIndex(note.midi) + 0.5 - this.view.span / 2;
+      this._lay();
+    }
+    if (away) this.player.seek(note.start - this.window * 0.3);
+    return away || aside;
+  }
+
+  // Work out which keys are in the picture: the part that was asked for, or all.
+  _lay() {
+    if (this.view) {
+      const first = whiteIndex(this.whole[0]), all = whiteIndex(this.whole[1]) - first + 1;
+      this.view.span = Math.min(this.view.span, all);
+      this.view.from = clamp(this.view.from, first, first + all - this.view.span);
+      this._from = this.view.from;
+      this.whites = this.view.span;
+      this.low = Math.max(whiteKey(Math.floor(this._from)) - 1, this.whole[0]);       // a black key may reach in
+      this.high = Math.min(whiteKey(Math.ceil(this._from + this.whites) - 1) + 1, this.whole[1]);
+    } else {
+      [this.low, this.high] = this.shown || this.whole;
+      this._from = whiteIndex(this.low);
+      this.whites = whiteIndex(this.high) - this._from + 1;
+    }
     this.draw();
   }
 
@@ -143,9 +209,11 @@ export class RollView {
    * on every press (the tool added last first); to take the gesture it returns
    * { move(point, event), up(point, event), cancel() }, each optional, and the
    * roll neither scrubs nor picks. A second finger is only offered to a tool
-   * with severalFingers: true, as a gesture of its own. tool.hover(point, event)
-   * may return a CSS cursor. Points are { x, y } on the canvas. Returns a
-   * function that removes it.
+   * with severalFingers: true, as a gesture of its own; from any other the roll
+   * takes the gesture back (cancel) and lets the two fingers move the picture.
+   * tool.hover(point, event) may return a CSS cursor, tool.leave() hears when the
+   * mouse is gone. Points are { x, y } on the canvas. Returns a function that
+   * removes it.
    */
   addTool(tool) {
     this.tools.unshift(tool);
@@ -157,22 +225,20 @@ export class RollView {
   setXray(on) { this.xray = on; this.draw(); }
   select(id) { this.selected = id; this.draw(); }
 
-  /** The note drawn at a point of the canvas (CSS pixels), or null. */
-  noteAt(x, y) {
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    const laneH = h - this._keysH(h);
-    if (y > laneH) return null;
-    const t = this.player.time, pps = laneH / this.window;
-    const yOf = (time) => laneH - (time - t) * pps;
-    let best = null, bestWidth = Infinity;
-    const candidates = this.xray ? [...this.notes, ...this.removed] : this.notes;
-    for (const n of candidates) {
-      if (n.end < t - 0.05 || n.start > t + this.window) continue;
-      const [left, bw] = this._blockX(n.midi, w);
-      const top = Math.min(yOf(n.end), yOf(n.start) - 6);        // short notes stay hittable
-      if (x < left - 2 || x > left + bw + 2 || y < top - 3 || y > yOf(n.start) + 3) continue;
+  /** The note drawn at a point of the canvas (CSS pixels), or the nearest within reach of it, or null. */
+  noteAt(x, y, reach = 2) {
+    const g = this.geometry();
+    if (y > g.laneH) return null;
+    let best = null, nearest = Infinity;
+    for (const n of this.xray ? [...this.notes, ...this.removed] : this.notes) {
+      if (n.end < g.time - 0.05 || n.start > g.time + this.window) continue;
+      const [left, width] = g.blockX(n.midi), bottom = g.yOf(n.start);
+      const top = Math.min(g.yOf(n.end), bottom - 6);                    // short notes stay hittable
+      const dx = Math.max(left - x, x - left - width, 0), dy = Math.max(top - y, y - bottom, 0);
+      if (dx > reach || dy > reach + 1) continue;
       // Black-key blocks sit on top of their neighbours, as they are drawn narrower.
-      if (bw < bestWidth) { best = n; bestWidth = bw; }
+      const distance = Math.hypot(dx, dy) + width / 1000;
+      if (distance < nearest) { best = n; nearest = distance; }
     }
     return best;
   }
@@ -194,24 +260,23 @@ export class RollView {
   _keyX(midi, width) {
     // left edge and width (px) of the key itself
     const ww = width / this.whites;
-    if (!isBlack(midi)) return [(whiteIndex(midi) - whiteIndex(this.low)) * ww, ww];
+    if (!isBlack(midi)) return [(whiteIndex(midi) - this._from) * ww, ww];
     const centre = this._blackCentre(midi) * ww;
     return [centre - 0.29 * ww, 0.58 * ww];
   }
 
   _blackCentre(midi) {
-    // in white units from the left edge of the drawn keyboard
+    // in white units from the left edge of the picture
     const source = midi - this.transpose;
-    const shift = whiteIndex(this.videoLow + this.transpose) - whiteIndex(this.low);
+    const shift = whiteIndex(this.videoLow + this.transpose) - this._from;
     if (this.measured.has(source) && this.transpose % 12 === 0) return this.measured.get(source) + shift;
-    return whiteIndex(midi + 1) - whiteIndex(this.low) + STANDARD_OFFSET[((midi % 12) + 12) % 12];
+    return whiteIndex(midi + 1) - this._from + STANDARD_OFFSET[((midi % 12) + 12) % 12];
   }
 
   _blockX(midi, width) {
     const ww = width / this.whites;
     if (!isBlack(midi)) {
-      const left = (whiteIndex(midi) - whiteIndex(this.low)) * ww;
-      return [left + 0.07 * ww, 0.86 * ww];
+      return [(whiteIndex(midi) - this._from + 0.07) * ww, 0.86 * ww];
     }
     const w = (this.xray ? this.blackWidth : 0.58) * ww;
     return [this._blackCentre(midi) * ww - w / 2, w];
@@ -237,7 +302,7 @@ export class RollView {
       const r0 = (t - meta.time_origin) * meta.rows_per_second;
       const rows = this.window * meta.rows_per_second;
       const ww = w / this.whites;
-      const x0 = (whiteIndex(this.videoLow + this.transpose) - whiteIndex(this.low)) * ww;
+      const x0 = (whiteIndex(this.videoLow + this.transpose) - this._from) * ww;
       const videoW = (meta.cols / meta.cols_per_white) * ww;
       ctx.save();
       ctx.imageSmoothingEnabled = false;
@@ -314,19 +379,15 @@ export class RollView {
       }
       ctx.setLineDash([]);
     }
-    if (this.selected != null) {
-      const n = this.notes.find((note) => note.id === this.selected)
-        || this.removed.find((note) => note.id === this.selected);
-      if (n) {
-        const [x, bw] = this._blockX(n.midi, w);
-        const yTop = yOf(n.end);
-        ctx.globalAlpha = 1;
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = "#ffffff";
-        ctx.beginPath();
-        ctx.roundRect(x - 2.5, yTop - 2.5, bw + 5, Math.max(yOf(n.start) - yTop - 1, 2) + 5, 5);
-        ctx.stroke();
-      }
+    const chosen = this.selected != null && this.selectedNote();
+    if (chosen) {
+      const [x, bw] = this._blockX(chosen.midi, w);
+      const yTop = yOf(chosen.end);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.roundRect(x - 2.5, yTop - 2.5, bw + 5, Math.max(yOf(chosen.start) - yTop - 1, 2) + 5, 5);
+      ctx.stroke();
     }
     this._drawLayers("draw");
     ctx.restore();
@@ -344,7 +405,7 @@ export class RollView {
       if (isBlack(m)) continue;
       const [x] = this._keyX(m, w);
       const hand = sounding.get(m);
-      ctx.fillStyle = this.keyColors.get(m) || (hand ? HAND_COLOR[hand] : "#d9d7d2");
+      ctx.fillStyle = this.touched.get(m) || this.keyColors.get(m) || (hand ? HAND_COLOR[hand] : "#d9d7d2");
       ctx.fillRect(x + 0.5, laneH + 1, ww - 1, keysH - 2);
       if (m % 12 === 0 && ww >= 13) {
         ctx.fillStyle = "rgba(0,0,0,0.5)";
@@ -358,7 +419,7 @@ export class RollView {
       if (!isBlack(m)) continue;
       const [x, kw] = this._keyX(m, w);
       const hand = sounding.get(m);
-      ctx.fillStyle = this.keyColors.get(m) || (hand ? HAND_DARK[hand] : "#15151a");
+      ctx.fillStyle = this.touched.get(m) || this.keyColors.get(m) || (hand ? HAND_DARK[hand] : "#15151a");
       ctx.fillRect(x, laneH + 1, kw, keysH * 0.62);
     }
     this._drawLayers("drawKeys");
@@ -375,41 +436,85 @@ export class RollView {
     }
   }
 
-  // ---- scrubbing and picking ------------------------------------------
+  // ---- the pointer: scrubbing, looking closer, picking ------------------
   _bind() {
     const c = this.canvas;
-    let dragging = false, moved = false, wasPlaying = false;
-    let downX = 0, downY = 0, lastY = 0, downAt = 0;
-    let finger = 0;                              // the one that scrubs
+    const down = new Map();                      // finger (or mouse) -> where it is, while it is down
     const grips = new Map();                     // finger -> its gesture, when a tool has taken it
-    const pps = () => (c.clientHeight - this._keysH(c.clientHeight)) / this.window;
+    let scrub = null;                            // one finger on the roll itself
+    let pair = null;                             // two fingers that move and stretch the picture
     const pointOf = (e) => {
       const box = c.getBoundingClientRect();
       return { x: e.clientX - box.left, y: e.clientY - box.top };
     };
+    const pause = () => { const was = this.player.playing; if (was) this.player.pause(); return was; };
+
+    // ---- a key, touched to hear it
+    const touchKey = (midi) => {
+      const letGo = this.onKey(midi);
+      this.touched.set(midi, "#8f8d88");
+      this.draw();
+      return () => { letGo(); this.touched.delete(midi); this.draw(); };
+    };
+
+    // ---- two fingers
+    const spreadOf = () => {
+      const [a, b] = pair.fingers.map((id) => down.get(id));
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, apart: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 24) };
+    };
+    const startPair = () => {
+      for (const grip of grips.values()) if (grip.cancel) grip.cancel();
+      grips.clear();
+      if (scrub) scrub.letGo();
+      pair = { fingers: [...down.keys()].slice(0, 2), resume: scrub ? scrub.resume : false };
+      pair.resume = pause() || pair.resume;
+      scrub = null;
+      pair.last = spreadOf();
+    };
+    const movePair = () => {
+      const now = spreadOf(), { last } = pair;
+      this.zoom(now.apart / last.apart, last, { dx: now.x - last.x, dy: now.y - last.y });
+      pair.last = now;
+    };
 
     c.addEventListener("pointerdown", (e) => {
-      if (dragging) return;                      // a second finger
+      if (e.button) return;
+      const point = pointOf(e), first = !down.size;
+      down.set(e.pointerId, point);
+      this.held = true;
+      this.busyAt = performance.now();
+      if (pair) return;
+      const several = [...grips.values()].some((grip) => grip.tool.severalFingers);
+      if (!first && !several) { startPair(); return; }
       for (const tool of this.tools) {
-        if (!tool.down || (grips.size && !tool.severalFingers)) continue;
-        const grip = tool.down(pointOf(e), e);
-        if (grip) { grips.set(e.pointerId, grip); c.setPointerCapture(e.pointerId); return; }
+        if (!tool.down || (!first && !tool.severalFingers)) continue;
+        const grip = tool.down(point, e);
+        if (grip) { grip.tool = tool; grips.set(e.pointerId, grip); c.setPointerCapture(e.pointerId); return; }
       }
-      if (grips.size) return;
-      dragging = true;
-      finger = e.pointerId;
-      moved = false;
-      downX = e.clientX; downY = lastY = e.clientY;
-      downAt = performance.now();
-      wasPlaying = this.player.playing;
-      if (wasPlaying) this.player.pause();
+      if (!first) return;
+
+      const g = this.geometry(), key = point.y >= g.laneH ? g.midiAt(point.x, point.y) : null;
+      scrub = { finger: e.pointerId, x: e.clientX, y: e.clientY, lastY: e.clientY, at: performance.now(), moved: false,
+        resume: false, letGo: () => {}, sounded: false };
+      if (key !== null) {
+        // A moment later, so that whoever scrubs on the keys doesn't strike them.
+        const mine = scrub, timer = setTimeout(() => { mine.sounded = true; mine.letGo = touchKey(key); }, 90);
+        scrub.key = key;
+        scrub.letGo = () => clearTimeout(timer);
+      } else {
+        scrub.resume = pause();
+      }
       c.setPointerCapture(e.pointerId);
     });
+
     c.addEventListener("pointermove", (e) => {
+      this.busyAt = performance.now();
+      if (down.has(e.pointerId)) down.set(e.pointerId, pointOf(e));
+      if (pair) { if (pair.fingers.includes(e.pointerId)) movePair(); return; }
       const grip = grips.get(e.pointerId);
       if (grip) { if (grip.move) grip.move(pointOf(e), e); return; }
-      if (!dragging) {
-        if (e.pointerType === "mouse") {
+      if (!scrub) {
+        if (e.pointerType === "mouse" && !down.size) {
           const point = pointOf(e);
           this.onHover(this.noteAt(point.x, point.y), e);
           let cursor = "";
@@ -418,37 +523,70 @@ export class RollView {
         }
         return;
       }
-      if (e.pointerId !== finger) return;
+      if (e.pointerId !== scrub.finger) return;
       // A few pixels of wobble is still a click, not a scrub.
-      if (!moved && Math.hypot(e.clientX - downX, e.clientY - downY) < 5) return;
-      if (!moved) { moved = true; this.onPick(null, null); this.onHover(null, e); }
-      this.player.seek(this.player.time + (e.clientY - lastY) / pps());
-      lastY = e.clientY;
+      if (!scrub.moved && Math.hypot(e.clientX - scrub.x, e.clientY - scrub.y) < 5) return;
+      if (!scrub.moved) {
+        scrub.moved = true;
+        scrub.letGo();
+        scrub.resume = pause() || scrub.resume;
+        this.onHover(null, e);
+      }
+      this.player.seek(this.player.time + (e.clientY - scrub.lastY) / this.geometry().pps);
+      scrub.lastY = e.clientY;
     });
+
     const release = (e) => {
+      if (!down.delete(e.pointerId)) return;
+      this.held = down.size > 0;
+      this.busyAt = performance.now();
+      if (pair) {
+        // The finger that is left does nothing more.
+        if (pair.fingers.includes(e.pointerId)) { if (pair.resume) this.player.play(); pair = null; }
+        return;
+      }
       const grip = grips.get(e.pointerId);
       if (grip) {
         grips.delete(e.pointerId);
         if (e.type === "pointerup") { if (grip.up) grip.up(pointOf(e), e); } else if (grip.cancel) grip.cancel();
         return;
       }
-      if (!dragging || e.pointerId !== finger) return;
-      dragging = false;
-      if (!moved && e.type === "pointerup" && performance.now() - downAt < 700) {
+      if (!scrub || e.pointerId !== scrub.finger) return;
+      const over = scrub;
+      scrub = null;
+      if (over.key != null && !over.moved) {
+        over.letGo();
+        if (!over.sounded && e.type === "pointerup") setTimeout(touchKey(over.key), 260);     // a short tap
+        return;
+      }
+      if (!over.moved && e.type === "pointerup" && performance.now() - over.at < 700) {
         const point = pointOf(e);
-        const note = this.noteAt(point.x, point.y);
+        const note = this.noteAt(point.x, point.y, e.pointerType === "mouse" ? 2 : FINGER);
         this.onPick(note, point);
         if (note) return;                       // stay paused while it is being corrected
       }
-      if (wasPlaying) this.player.play();
+      if (over.resume) this.player.play();
     };
     c.addEventListener("pointerup", release);
     c.addEventListener("pointercancel", release);
-    c.addEventListener("pointerleave", (e) => this.onHover(null, e));
+    c.addEventListener("pointerleave", (e) => {
+      if (!down.size) this.busyAt = -Infinity;
+      this.onHover(null, e);
+      for (const tool of this.tools) if (tool.leave) tool.leave();
+    });
+    c.addEventListener("contextmenu", (e) => {
+      const point = pointOf(e), note = this.noteAt(point.x, point.y);
+      if (note) this.onPick(note, point);
+      if (note || e.pointerType === "touch") e.preventDefault();
+    });
     c.addEventListener("wheel", (e) => {
       e.preventDefault();
-      this.onPick(null, null);
-      this.player.seek(this.player.time - e.deltaY / pps() * 0.6);
+      this.busyAt = performance.now();
+      this.onHover(null, e);
+      const unit = e.deltaMode === 1 ? 16 : 1, dx = e.deltaX * unit, dy = e.deltaY * unit;
+      if (e.ctrlKey) this.zoom(Math.exp(-clamp(dy, -40, 40) * 0.012), pointOf(e));       // also two fingers on a trackpad
+      else if (this.view && Math.abs(dx) > Math.abs(dy)) this.pan(-dx);
+      else this.player.seek(this.player.time - dy / this.geometry().pps * 0.6);
     }, { passive: false });
   }
 }

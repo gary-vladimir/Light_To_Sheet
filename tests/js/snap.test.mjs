@@ -1,7 +1,7 @@
 // Where a note written by hand belongs (static/js/snap.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gridOf, guessHand, nextLine, roomAt, snap, usualEnd } from "../../static/js/snap.js";
+import { gridOf, guessHand, lengthName, placeName, roomAt, snap, stepLength, stepTime, usualEnd } from "../../static/js/snap.js";
 
 const near = (a, b, message) => assert.ok(Math.abs(a - b) < 1e-9, `${message || "should be equal"}: ${a} and ${b}`);
 const note = (id, midi, start, end, hand = "R") => ({ id, midi, start, end, hand });
@@ -24,14 +24,36 @@ test("a beat in three has six sixteenths", () => {
   assert.equal(gridOf(null), null);
 });
 
-test("one step goes to the next sixteenth, and on from there", () => {
+test("one step goes to the sixteenth after the one a moment is named after", () => {
   const grid = gridOf({ beats: [0, 0.4, 0.8] });
-  near(nextLine(grid, 0.23, 1), 0.3);
-  near(nextLine(grid, 0.23, -1), 0.2);
-  near(nextLine(grid, 0.2, 1), 0.3);
-  near(nextLine(grid, 0.2003, 1), 0.3, "a hair past the line counts as on it");
-  near(nextLine(grid, 0.2003, -1), 0.1);
-  near(nextLine(null, 1, 1), 1.125, "without beats there is still a step");
+  near(stepTime(grid, 0.2, 1), 0.3);
+  near(stepTime(grid, 0.23, 1), 0.3);
+  near(stepTime(grid, 0.23, -1), 0.1, "0.23 reads as 0.2, so the one before is 0.1");
+  near(stepTime(null, 1, 1), 1.125, "without beats there is still a step");
+});
+
+test("a note gets longer and shorter by sixteenths, down to a touch of the key", () => {
+  const grid = gridOf({ beats: [0, 0.4, 0.8] });
+  near(stepLength(grid, 0.05, 0.27, 1), 0.35, "from two sixteenths to exactly three, wherever it starts");
+  near(stepLength(grid, 0, 0.2, -1), 0.1);
+  const touch = stepLength(grid, 0, 0.1, -1);
+  assert.ok(touch > 0.03 && touch < 0.05, "less than a sixteenth");
+  assert.equal(stepLength(grid, 0, touch, -1), touch, "and no shorter");
+  near(stepLength(grid, 0, touch, 1), 0.1);
+  near(stepLength(null, 1, 1.05, -1), 1.03);
+});
+
+test("lengths and places have names a musician uses", () => {
+  const grid = gridOf({ beats: [0, 0.4, 0.8, 1.2, 1.6, 2, 2.4, 2.8, 3.2], beats_per_bar: 4 }), bars = [0, 1.6, 3.2];
+  assert.deepEqual([[0, 0.2], [0, 0.41], [0, 0.9], [1, 1.02], [0, 1.6]].map(([a, b]) => lengthName(grid, a, b)),
+    ["½ beat", "1 beat", "2¼ beats", "short", "4 beats"]);
+  assert.deepEqual(placeName(grid, bars, 0), { bar: 1, beat: "1" });
+  assert.deepEqual(placeName(grid, bars, 2.21), { bar: 2, beat: "2½" });
+  assert.deepEqual(placeName(grid, bars, 1.58), { bar: 2, beat: "1" }, "a hair before the bar line belongs to it");
+  assert.equal(placeName(grid, bars, -1), null);
+  const threes = gridOf({ beats: [0, 0.6, 1.2], beats_per_bar: 2, compound: true });
+  assert.equal(lengthName(threes, 0, 0.2), "⅓ beat");
+  assert.equal(lengthName(null, 1, 1.5), "0.50 s");
 });
 
 test("a moment is drawn to a sixteenth, and rather to another note", () => {

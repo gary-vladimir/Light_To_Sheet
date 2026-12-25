@@ -17,7 +17,7 @@ const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 /**
  * @param options.when      a function; the shortcut only works while it returns true
- * @param options.anywhere  also while a field or a button has the focus
+ * @param options.anywhere  also while a field has the focus, or a button that would take the key
  */
 export function shortcut(keys, label, run, { when = () => true, anywhere = false } = {}) {
   shortcuts.unshift({ keys, label, run, when, anywhere });
@@ -30,10 +30,16 @@ function pressed(e) {
   return e.shiftKey ? [`${held}Shift+${key}`, `${held}${key}`] : [`${held}${key}`];
 }
 
+// Whether what has the focus wants this key for itself. A button and a tick box
+// only want to be pressed; the arrows and letters still work after a click on one.
+function wanted(el, key) {
+  if (el.tagName === "BUTTON" || el.type === "checkbox") return key === " " || key === "Enter";
+  return el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName);
+}
+
 document.addEventListener("keydown", (e) => {
   if (scene() !== "studio" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
-  const el = e.target;
-  const busy = el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName);
+  const busy = wanted(e.target, e.key);
   for (const keys of pressed(e)) {
     for (const s of shortcuts) {
       if (s.keys !== keys || (busy && !s.anywhere) || !s.when()) continue;

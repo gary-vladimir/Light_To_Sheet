@@ -55,6 +55,14 @@ export function countEdits(edits) {
     + e.added.length + e.dismissed.length + e.kept.length;
 }
 
+/** The same in words: "1 added, 2 changed, 1 removed". */
+export function describeEdits(edits) {
+  const e = copyOf(edits), changed = Object.keys(e.changed);
+  const moved = Object.keys(e.hands).filter((id) => !changed.includes(id));
+  return [[e.added, "added"], [changed, "changed"], [moved, "moved to the other hand"], [e.deleted, "removed"],
+    [[...e.dismissed, ...e.kept], "checked"]].filter(([list]) => list.length).map(([list, what]) => `${list.length} ${what}`).join(", ");
+}
+
 /** What a note can be at all: the keys of a piano (as shown), and the times (seconds) between which it may sound. */
 export function limitsOf(doc) {
   const transpose = transposeOf(doc);
@@ -185,14 +193,21 @@ export function remove(edits, id) {
   return next;
 }
 
-/** Undo whatever was done to a detected note: it is back as it was read. */
-export function asRead(edits, id) {
-  const next = copyOf(edits);
-  next.deleted = next.deleted.filter((other) => other !== id);
-  delete next.hands[id];
-  delete next.changed[id];
+/** What another set says about one note, in the place of what this one says. */
+export function asIn(edits, other, id) {
+  const next = copyOf(edits), theirs = copyOf(other), is = (n) => n.id === id;
+  next.deleted = next.deleted.filter((n) => Number(n) !== id);
+  if (theirs.deleted.some((n) => Number(n) === id)) next.deleted.push(id);
+  for (const part of ["hands", "changed"]) {
+    delete next[part][id];
+    if (theirs[part][id]) next[part][id] = theirs[part][id];
+  }
+  next.added = [...next.added.filter((n) => !is(n)), ...theirs.added.filter(is)];
   return next;
 }
+
+/** Undo whatever was done to a detected note: it is back as it was read. */
+export const asRead = (edits, id) => asIn(edits, null, id);
 
 /** Whether a note is still where and what the engine read. */
 export const isAsRead = (edits, id) => id < FIRST_ADDED && !(edits.changed && edits.changed[id]);

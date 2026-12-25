@@ -1,1 +1,48 @@
-/* Adding and reshaping notes in the piano roll. */
+/* Correcting notes: the bar above the piano roll and the menu of a note.
+   What the roll itself shows of it is drawn on the canvas (editor.js). */
+
+/* ---- the bar: what can be done, what was done, what lies underneath ---- */
+.roll-bar { flex-wrap: nowrap; column-gap: 10px; }
+.roll-bar .toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.roll-bar .toggle .icon { width: 17px; height: 17px; margin-left: -4px; }
+.roll-bar .check { flex: none; margin-left: auto; white-space: nowrap; }
+.roll-bar .short { display: none; }
+
+.fixes { flex: none; position: relative; }
+.fixes .in-force { margin: 0 -4px; color: var(--ink-soft); font-size: 13.5px; }
+.fixes-panel {
+  position: absolute; z-index: 8; top: calc(100% + 6px); left: -4px; width: max-content; max-width: min(280px, 90vw);
+  padding: 6px;
+  background: var(--night-3); border: 1px solid var(--line-strong); border-radius: var(--radius);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
+}
+.fixes-panel p { margin: 0; padding: 6px 10px 8px; color: var(--ink-soft); line-height: 1.4; }
+.fixes-panel button {
+  width: 100%; min-height: 40px; padding: 0 10px; text-align: left;
+  background: none; border: 0; border-radius: 6px; font-size: 14px;
+}
+.fixes-panel button:hover { background: rgba(255, 255, 255, 0.09); }
+.fixes-steps { flex: none; display: inline-flex; margin: 0 -4px; }
+.fixes-steps .icon { width: 20px; height: 20px; }
+.fix-steps { display: inline-flex; gap: 12px; }
+.fix-steps button:disabled { opacity: 0.4; cursor: default; }
+
+/* One line that says what to do, or what went wrong. */
+.roll-line { flex: 1 1 0; min-width: 0; margin: 0; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roll-line.message { color: var(--ink); }
+
+/* ---- the menu of the note that is picked ---- */
+.note-menu { width: 236px; gap: 0; padding: 6px; transition: opacity 0.12s; }
+.note-menu.veiled { opacity: 0; pointer-events: none; }
+.note-menu-head { display: flex; align-items: center; padding: 0 0 4px 8px; }
+.note-menu-title { flex: 1; padding: 0; font-size: 14px; color: var(--ink); }
+.note-menu .icon-btn { width: 32px; height: 32px; padding: 0; display: inline-grid; }
+.note-menu .icon-btn .icon { width: 18px; height: 18px; }
+.note-steps { display: grid; gap: 4px; padding: 0 2px 6px 8px; }
+.note-steps .field { grid-template-columns: 50px 1fr; align-items: center; }
+.note-steps .stepper { display: grid; grid-template-columns: 34px 1fr 34px; }
+.note-steps .stepper button { padding: 0; text-align: center; background: var(--night-2); border: 1px solid var(--line-strong); font-size: 16px; line-height: 1; }
+.note-steps .stepper button:hover { background: #22222f; }
+.note-steps .stepper output { padding: 0 4px; font-size: 13px; white-space: nowrap; }
+.note-actions { display: grid; border-top: 1px solid var(--line); padding-top: 4px; }
+[hidden] + .note-actions { border-top: 0; padding-top: 0; }

@@ -1,7 +1,7 @@
 // Corrections as data (static/js/edits.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FIRST_ADDED, History, add, asRead, copyOf, corrected, countEdits, difference, isAsRead, limitsOf, openDoubts,
+import { FIRST_ADDED, History, add, asIn, asRead, copyOf, corrected, countEdits, describeEdits, difference, isAsRead, limitsOf, openDoubts,
   remove, removedNotes, reshape, sameEdits, settle } from "../../static/js/edits.js";
 
 /** A song of four notes, as the server sends it: an octave up, with nothing corrected. */
@@ -115,6 +115,22 @@ test("a time the engine gave more exactly than a hand can is still the same time
 test("a note stays on the piano and within the song", () => {
   assert.deepEqual(limitsOf(song({ transpose: 12, more: { video: { duration: 10 } } })), { low: 33, high: 120, from: 0, to: 19.9 });
   assert.equal(limitsOf(song()).to, 13.4, "no word on the video: from the last note on");
+});
+
+test("one note goes back to what another set says about it, the others stay", () => {
+  const doc = song(), before = reshape(doc, {}, 1, { midi: 65, hand: "L" });
+  const [with_, id] = add(doc, before, { midi: 70, start: 4, end: 5, hand: "R" });
+  let edits = remove(remove(reshape(doc, with_, 2, { midi: 69 }), 1), id);
+  edits = asIn(edits, with_, 1);
+  assert.deepEqual([edits.changed, edits.hands, edits.deleted, edits.added], [{ 1: { midi: 65 }, 2: { midi: 69 } }, { 1: "L" }, [], []]);
+  assert.deepEqual(asIn(edits, with_, id).added, with_.added);
+  assert.deepEqual(asIn(edits, null, 1).changed, { 2: { midi: 69 } });
+});
+
+test("corrections are told in a few words", () => {
+  assert.equal(describeEdits({}), "");
+  assert.equal(describeEdits({ deleted: [1, 2], hands: { 3: "L", 4: "L" }, changed: { 4: { midi: 60 } }, added: [{ id: FIRST_ADDED }], dismissed: [0], kept: [7] }),
+    "1 added, 1 changed, 1 moved to the other hand, 2 removed, 2 checked");
 });
 
 test("sets are compared by what they say, not by how they are written", () => {

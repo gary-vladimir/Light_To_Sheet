@@ -1,6 +1,7 @@
 // Where a note written by hand belongs: the moment it is drawn to, how much
 // room its key has, how long it is when nobody says, and which hand plays it.
-// Plain functions without the page (tested in tests/js/snap.test.mjs).
+// And the same in words. Plain functions without the page (tested in
+// tests/js/snap.test.mjs).
 
 import { clamp } from "./util.js";
 
@@ -35,13 +36,15 @@ export function gridOf(music) {
   };
 }
 
-/** The next sixteenth after a moment (direction 1) or the last one before it (-1). */
-export function nextLine(grid, t, direction) {
-  if (!grid) return t + direction * 0.125;
-  const at = grid.at(t), nearest = Math.round(at);
-  // Standing on a line, or as good as on it, the step goes to the following one.
-  const k = Math.abs(at - nearest) < 0.06 ? nearest + direction : direction > 0 ? Math.ceil(at) : Math.floor(at);
-  return grid.time(k);
+/** One sixteenth on (direction 1) or back (-1), counted from the one a moment is nearest to, which is the one it is named after. */
+export const stepTime = (grid, t, direction) =>
+  (grid ? grid.time(Math.round(grid.at(t)) + direction) : t + direction * 0.125);
+
+/** Where a note ends when it is made a sixteenth longer or shorter; at last it is only a touch of the key. */
+export function stepLength(grid, start, end, direction) {
+  if (!grid) return Math.max(end + direction * 0.125, start + SHORTEST);
+  const from = grid.at(start), now = Math.round(grid.at(end) - from), next = Math.max(now + direction, 0);
+  return next === now ? end : Math.max(grid.time(from + (next || 0.4)), start + SHORTEST);
 }
 
 /**
@@ -81,6 +84,32 @@ export function roomAt(notes, midi, t, except = null) {
     else to = Math.min(to, n.start);
   }
   return [from, to];
+}
+
+// ---- in words -----------------------------------------------------------------
+const FRACTIONS = { 4: ["", "¼", "½", "¾"], 6: ["", "⅙", "⅓", "½", "⅔", "⅚"] };
+
+/** Sixteenths, counted in beats: "½", "1", "2¼". */
+function inBeats(k, parts) {
+  const whole = Math.floor(k / parts), rest = FRACTIONS[parts][k - whole * parts];
+  return `${whole || !rest ? whole : ""}${rest}`;
+}
+
+/** How long a note is: "½ beat", "2 beats". */
+export function lengthName(grid, start, end) {
+  if (!grid) return `${(end - start).toFixed(2)} s`;
+  const k = Math.round(grid.at(end) - grid.at(start));
+  return k < 1 ? "short" : `${inBeats(k, grid.parts)} beat${k > grid.parts ? "s" : ""}`;
+}
+
+/** Where a moment is in the score: { bar, beat }, such as 11 and "2½"; null before the first bar. */
+export function placeName(grid, bars, t) {
+  if (!grid || !bars || bars.length < 2) return null;
+  const at = Math.round(grid.at(t));
+  let bar = -1;
+  while (bar + 1 < bars.length && Math.round(grid.at(bars[bar + 1])) <= at) bar++;
+  if (bar < 0) return null;
+  return { bar: bar + 1, beat: inBeats(at - Math.round(grid.at(bars[bar])) + grid.parts, grid.parts) };
 }
 
 /** Where a note ends when nobody says: half a beat on, or where the key is struck again. */
