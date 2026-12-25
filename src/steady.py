@@ -47,8 +47,10 @@ def keep_bars(before: Meter, after: Meter, starts: np.ndarray, corrected: np.nda
     if ((bars, before.compound) == (after.beats_per_bar, after.compound)
             and 1 / SAME_TEMPO < after.bpm / before.bpm < SAME_TEMPO):
         old, new = (np.arange(m.downbeat, len(m.beats), bars) for m in (before, after))
-        nearest = new[np.abs(before.beats[old][:, None] - after.beats[new]).argmin(axis=1)]
-        common = [(i, j) for i, j in zip(old, nearest) if abs(before.beats[i] - after.beats[j]) < slack]
+        was, now = before.beats[old], after.beats[new]
+        # Looked up, not each compared with every other: a long song has thousands of bars.
+        following = np.searchsorted(now, was - slack, side="right")
+        common = [(i, new[k]) for i, t, k in zip(old, was, following) if k < len(new) and now[k] < t + slack]
     if not common:
         return after if follow(-np.inf, np.inf, IN_THE_SONG) else before.covering(first, end)
 

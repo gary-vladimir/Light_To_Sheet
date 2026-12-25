@@ -498,7 +498,10 @@ def _metrical_grid(
     triple)``, highest first — the runners-up are worth offering when they
     are close.
     """
-    best = (-np.inf, TICKS, 4, False, 0)
+    # A song of less than three bars can't be judged. Then it is what was asked for, or
+    # else the pulse that was heard, in 4/4.
+    beat_ticks, triple = next(option for option in beat_options if option[1] in feels_allowed)
+    best = (-np.inf, beat_ticks, bars_allowed[0], triple, 0)
     ranking: list[tuple[float, int, int, bool]] = []
     weight, bass, positions = evidence.weight, evidence.bass, evidence.positions
     n = len(weight)
