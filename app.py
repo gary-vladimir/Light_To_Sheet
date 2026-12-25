@@ -11,25 +11,30 @@ Production:   gunicorn app:app             (Firebase sign-in, see DEPLOYMENT.md)
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import os
 import queue
+import re
 import shutil
 import tempfile
 import threading
 import time
 import uuid
+from functools import lru_cache
 from urllib.parse import quote
 
 import cv2
 import firebase_admin
 from firebase_admin import auth as firebase_auth
-from flask import Flask, Response, jsonify, render_template, request, stream_with_context
+from flask import Flask, Response, abort, jsonify, request, send_from_directory, stream_with_context
+from werkzeug.security import safe_join
 
 from src import storage
 from src.inspection import find_in, frame_jpeg, inspect_video
 from src.keyboard import MAX_TILT, Alignment
+from src.page import VERSION_LENGTH, Page
 from src.pipeline import (MAX_DURATION_SECONDS, Edits, Settings, Transcription, TranscriptionError,
                           is_outdated, reinterpret, transcribe)
 from src.render import encode_jpeg
@@ -39,7 +44,7 @@ from src.video_downloader import DownloadFailedError, NotPianoError, download_yo
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("light_to_sheet")
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=None)        # "Pages" below serves the files
 
 DEBUG = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
 
@@ -139,9 +144,63 @@ def _too_large(_):
 # Pages
 # ---------------------------------------------------------------------------
 
+# What the page knows from its first moment, without having to ask: a server that
+# is still waking up would keep it waiting.
+page = Page({
+    "auth": AUTH_ENABLED,
+    "max_upload_bytes": MAX_UPLOAD_BYTES,
+    "chunk_bytes": CHUNK_BYTES,
+    "max_minutes": MAX_DURATION_SECONDS // 60,
+}, watch=DEBUG)
+
+_VERSIONED = re.compile(rf"([0-9a-f]{{{VERSION_LENGTH}}})/(.+)")
+_TEXT = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+         ".webmanifest": "application/manifest+json", ".json": "application/json", ".txt": "text/plain"}
+
+
+@lru_cache(maxsize=128)
+def _packed(text: bytes) -> bytes:
+    return gzip.compress(text, 6, mtime=0)
+
+
+def _text(text: bytes, mimetype: str, keep: str) -> Response:
+    """One of the page's texts, compressed for browsers that take it: Cloud Run doesn't do that."""
+    response = Response(text, mimetype=mimetype, headers={"Cache-Control": keep, "Vary": "Accept-Encoding"})
+    if request.accept_encodings.quality("gzip") > 0:
+        response.set_data(_packed(text))
+        response.content_encoding = "gzip"
+    response.add_etag()
+    return response.make_conditional(request)
+
+
 @app.route("/")
-def index() -> str:
-    return render_template("index.html")
+def index():
+    return _text(page.html.encode(), "text/html", "no-cache")
+
+
+@app.route("/static/<path:name>")
+def static_file(name: str):
+    """A file of the page, under its plain address or the lasting one with a version in it."""
+    keep = "no-cache"
+    versioned = _VERSIONED.fullmatch(name)
+    if versioned:
+        version, name = versioned.groups()
+        if not page.watch:
+            if version != page.version:
+                # From before the last deploy. The file of today under that address
+                # would mix two versions of the page; without it, the page starts anew.
+                return Response("This version is gone.", 404, {"Cache-Control": "no-store"}, "text/plain")
+            keep = "public, max-age=31536000, immutable"
+    mimetype = _TEXT.get(os.path.splitext(name)[1])
+    if mimetype is None:
+        response = send_from_directory(page.static, name)
+        response.headers["Cache-Control"] = keep
+        return response
+    path = safe_join(page.static, name)
+    if path is None or not os.path.isfile(path):
+        abort(404)
+    with open(path, "rb") as f:
+        return _text(f.read(), mimetype, keep)
 
 
 @app.route("/api/config")
