@@ -22,6 +22,8 @@
   --sheet-left: var(--left);
 }
 .stand::backdrop { background: var(--night); }
+/* What the stand covers has no size meanwhile, so nobody lays it out. Only the printer still gets it. */
+html:not(.printing) .benches.covered { display: none; }
 .stand :focus { outline: none; }
 .stand :focus-visible { outline: 2px solid var(--sheet-ink); outline-offset: -4px; }
 .stand-sheets:focus-visible { outline: none; }        /* where the keys go: the whole page */

@@ -143,11 +143,17 @@ test("afterwards the studio is as it was", async () => {
   await page.eval(() => { document.querySelector("#paper-wrap").scrollTop = 120; document.querySelector("#stand-open").focus(); });
   await page.sleep(100);
   const before = await state();
+  await page.eval(() => { window.drawing = window.video2notes.sheet.drawing; });
   for (const leave of [() => page.key("Escape"), () => page.click("#stand-close"), () => page.eval(() => history.back())]) {
     await open();
     await page.key("ArrowRight");
     await page.key("d");
+    await page.size({ width: 1440, height: 900 });               // as when it goes full screen
     await page.move({ x: 600, y: 400 });
+    await page.sleep(400);
+    assert.ok(await page.eval(() => window.video2notes.sheet.drawing === window.drawing), "the studio engraves nothing meanwhile");
+    await laidOut();
+    await page.size({ width: 1280, height: 800 });
     await leave();
     await page.waitFor(() => !document.querySelector("#stand").open && !document.fullscreenElement && document.activeElement !== document.body);
     assert.deepEqual(await state(), before);

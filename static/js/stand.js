@@ -456,7 +456,7 @@ async function open() {
   dialog.showModal();
   history.pushState({ stand: true }, "");           // a phone's "back" closes the stand, not the app
   sheets.focus({ preventScroll: true });
-  state.covered = true;
+  cover(true);
   dress();
   showTools();
   stayAwake();
@@ -467,22 +467,40 @@ async function open() {
   if (dialog.open) sizes.observe(sheets);           // lays the pages out, now and whenever there is another size
 }
 
+/**
+ * The studio rests while the stand is in front of it: it neither draws itself
+ * nor engraves its score for a screen that isn't its own, which would hold up
+ * the pages here.
+ */
+function cover(covered) {
+  state.covered = covered;
+  state.dirty = true;                               // afterwards it has to catch up
+  $("benches").classList.toggle("covered", covered);
+}
+
+/** Leave the full screen first: the studio comes back when it has its own room again. */
+async function close() {
+  sizes.disconnect();
+  await leaveFull();
+  dialog.close();
+}
+const leaveFull = async () => { if (document.fullscreenElement) await document.exitFullscreen().catch(() => {}); };
+
 dialog.addEventListener("close", async () => {
   sizes.disconnect();
   goneFull = false;
   if (lock) lock.release().catch(() => {});
   lock = null;
   if (theme) theme.content = themeBefore;
-  state.covered = false;
-  state.dirty = true;                               // the studio catches up
   if (history.state && history.state.stand) history.back();
-  // The browser gives the focus back, but not while something fills the screen: nothing else can have it then.
-  if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+  await leaveFull();                                // Escape may have closed the dialog alone
   if (dialog.open) return;
+  cover(false);
+  // The browser gives the focus back by itself, but not to something that is hidden or while something fills the screen.
   opener.focus({ preventScroll: true });
   if (opener !== document.body && document.activeElement !== opener) $("song-more").focus({ preventScroll: true });      // it was in the menu
 });
-window.addEventListener("popstate", (e) => { if (!(e.state && e.state.stand)) dialog.close(); });
+window.addEventListener("popstate", (e) => { if (dialog.open && !(e.state && e.state.stand)) close(); });
 document.addEventListener("fullscreenchange", () => {
   if (goneFull && !document.fullscreenElement) dialog.close();
 });
@@ -570,7 +588,7 @@ function setDark() {
   dress();
 }
 
-$("stand-close").addEventListener("click", () => dialog.close());
+$("stand-close").addEventListener("click", close);
 $("stand-smaller").addEventListener("click", () => stepSize(-1));
 $("stand-larger").addEventListener("click", () => stepSize(1));
 $("stand-dark").addEventListener("click", setDark);
