@@ -23,7 +23,6 @@
   width: 100%; min-height: 40px; padding: 0 10px; text-align: left;
   background: none; border: 0; border-radius: 6px; font-size: 14px;
 }
-.fixes-panel button:hover { background: rgba(255, 255, 255, 0.09); }
 .fixes-steps { flex: none; display: inline-flex; margin: 0 -4px; }
 .fixes-steps .icon { width: 20px; height: 20px; }
 /* With little room there is either the line or the arrows: these come in with the first correction. */
@@ -118,7 +117,9 @@
   min-height: 36px; padding: 0 8px; text-align: left; font-size: 14px;
   background: none; border: 0; border-radius: 6px;
 }
-.note-actions button:hover, .note-actions button:focus-visible { background: rgba(255, 255, 255, 0.09); }
+.note-actions button:focus-visible { background: rgba(255, 255, 255, 0.09); }
+/* Not for fingers: after a tap it would stay, and the next question would look answered. */
+@media (hover: hover) { .fixes-panel button:hover, .note-actions button:hover { background: rgba(255, 255, 255, 0.09); } }
 .note-menu button[aria-disabled="true"] { background: none; color: var(--ink-faint); opacity: 0.55; cursor: default; }
 
 @media (pointer: coarse) {
