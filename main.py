@@ -173,7 +173,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"(--time {alt['time_signature']} --bpm {alt['bpm']:.0f})")
         for warning in doc["warnings"]:
             say(f"note: {warning}")
-        doubtful = sorted([n for n in doc["notes"] if n.get("unsure")] + doc["maybe"], key=lambda n: n["start"])
+        maybe = [{**n, "midi": n["midi"] + settings.transpose} for n in doc["maybe"]]      # they are as detected
+        doubtful = sorted([n for n in doc["notes"] if n.get("unsure")] + maybe, key=lambda n: n["start"])
         if doubtful:
             places = [f"{midi_name(n['midi'])} at {int(n['start'] // 60)}:{n['start'] % 60:04.1f}" for n in doubtful[:8]]
             say(f"note: Hard to see in the video, so worth checking: {', '.join(places)}{', …' if len(doubtful) > 8 else ''}")
