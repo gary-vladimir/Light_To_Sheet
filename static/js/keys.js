@@ -45,13 +45,23 @@ function hush(el) {
   quiet = el;
   if (quiet) quiet.classList.add("quiet");
 }
-document.addEventListener("focusin", (e) => { if (e.target !== quiet) hush(e.target.matches(":focus-visible") ? null : e.target); });
+let pointing = false;                    // whether the mouse or a finger was used last, or a key
+document.addEventListener("pointerdown", () => { pointing = true; }, true);
+document.addEventListener("keydown", () => { pointing = false; }, true);
+/** Whether the focus came to it by a click. Browsers draw a frame around a list even then. */
+const clicked = (el) => !el.matches(":focus-visible") || (el.tagName === "SELECT" && pointing);
+document.addEventListener("focusin", (e) => { if (e.target !== quiet) hush(clicked(e.target) ? e.target : null); });
 document.addEventListener("focusout", () => { if (document.hasFocus()) hush(null); });       // else only another window has it for a while
 
-// Whether what has the focus wants this key for itself. A button and a tick box
-// only want to be pressed; the arrows and letters still work while they have it.
+// Whether what has the focus wants this key for itself. What is there to be pressed only
+// wants the keys that press it, and a slider those that move it: all others still work. Of
+// a slider or a list that was clicked nobody thinks any more, either; it keeps up and down.
+const PRESS = [" ", "Enter"], UP_DOWN = ["ArrowUp", "ArrowDown"];
+const MOVE = [...UP_DOWN, "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"];
 function wanted(el, key) {
-  if (el.tagName === "BUTTON" || el.type === "checkbox") return el !== quiet && (key === " " || key === "Enter");
+  if (["BUTTON", "SUMMARY"].includes(el.tagName) || el.type === "checkbox") return el !== quiet && PRESS.includes(key);
+  if (el === quiet && (el.type === "range" || el.tagName === "SELECT")) return UP_DOWN.includes(key);
+  if (el.type === "range") return MOVE.includes(key);
   return el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName);
 }
 
