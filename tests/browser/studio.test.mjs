@@ -1,0 +1,76 @@
+// The studio in a real browser: opening a song, playing, correcting, re-notating.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { launch, openSong } from "./chrome.mjs";
+
+const { BASE_URL, SONG_ID } = process.env;
+let browser, page;
+before(async () => {
+  browser = await launch();
+  page = await browser.page({ width: 1280, height: 800 });
+  await openSong(page, BASE_URL, SONG_ID);
+});
+after(() => browser.close());
+
+const text = (selector) => page.eval((s) => document.querySelector(s).textContent, selector);
+const engraved = () => page.waitFor(() => document.querySelector("#paper-status").hidden && !document.querySelector(".busy"));
+/** A point on a note of the roll, in window coordinates. */
+const noteSpot = (skip = null) => page.eval((skip) => {
+  const roll = window.video2notes.roll, box = roll.canvas.getBoundingClientRect(), g = roll.geometry();
+  for (const n of roll.notes) {
+    const y = (g.yOf(n.start) + g.yOf(n.end)) / 2, [left, width] = g.blockX(n.midi), x = left + width / 2;
+    if (n.id !== skip && y > 20 && y < g.laneH - 10 && roll.noteAt(x, y)?.id === n.id) return { x: box.left + x, y: box.top + y, id: n.id, hand: n.hand };
+  }
+  return null;
+}, skip);
+
+test("a song opens with its score and roll", async () => {
+  const seen = await page.eval(() => ({ notes: window.video2notes.roll.notes.length, bars: window.video2notes.sheet.bars.length,
+    heads: window.video2notes.sheet.bars.flatMap((b) => (b ? b.heads : [])).length }));
+  assert.ok(seen.notes > 20 && seen.bars > 4);
+  assert.ok(seen.heads >= seen.notes, "every note has a head that can be pointed at");
+});
+
+test("it plays, pauses and jumps", async () => {
+  await page.eval(() => document.activeElement.blur());
+  await page.key(" ");
+  await page.waitFor(() => window.video2notes.player.time > window.video2notes.player.start + 0.3);
+  await page.key(" ");
+  assert.equal(await page.eval(() => window.video2notes.player.playing), false);
+  await page.key("Home");
+  await page.key("ArrowRight");
+  assert.ok(Math.abs(await page.eval(() => window.video2notes.player.time - window.video2notes.player.start) - 2) < 0.01);
+  await page.key("l");
+  assert.equal(await page.eval(() => window.video2notes.player.loop.length), 2);
+  await page.key("l");
+  assert.equal(await page.eval(() => window.video2notes.player.loop), null);
+});
+
+test("a note moves to the other hand and back", async () => {
+  const note = await noteSpot();
+  await page.click(note);
+  await page.click("#note-hand");
+  await page.waitFor((id, hand) => window.video2notes.roll.notes.find((n) => n.id === id).hand !== hand, { args: [note.id, note.hand] });
+  await engraved();
+  assert.match(await text("#fixes-text"), /^1 correction$/);
+  await page.eval(() => document.activeElement.blur());
+  await page.key("z", { meta: true });
+  await page.waitFor((id, hand) => window.video2notes.roll.notes.find((n) => n.id === id).hand === hand, { args: [note.id, note.hand] });
+  await engraved();
+});
+
+test("the score is written anew in another metre", async () => {
+  const change = (value) => page.eval((v) => {
+    const select = document.querySelector("#set-time");
+    select.value = v;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }, value);
+  await change("3/4");
+  await page.waitFor(() => window.video2notes.state.job.transcription.music.time_signature_name === "3/4");
+  await engraved();
+  await page.click("#reset-notation");
+  await page.waitFor(() => !window.video2notes.state.job.transcription.settings.time_signature);
+  await engraved();
+});
+
+test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));

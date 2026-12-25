@@ -42,7 +42,7 @@ from .score import Score, build_score
 from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoError, VideoInfo, probe
 
-FORMAT_VERSION = 6
+FORMAT_VERSION = 7
 MAX_DURATION_SECONDS = 30 * 60
 
 #: Files written for every transcription, in the order the UI lists them.
