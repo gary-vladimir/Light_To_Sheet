@@ -83,22 +83,6 @@ export function roomAt(notes, midi, t, except = null) {
   return [from, to];
 }
 
-/**
- * A note as it fits between the others on its key: shortened where it runs into
- * one, null when it would lose more than half of itself. note is { id, midi,
- * start, end }.
- */
-export function fitted(notes, note) {
-  let { start, end } = note;
-  for (const n of notes) {
-    if (n.midi !== note.midi || n.id === note.id || n.end <= start || n.start >= end) continue;
-    // The larger of the two pieces it leaves.
-    if (n.start - start >= end - n.end) end = n.start; else start = n.end;
-  }
-  const kept = end - start;
-  return kept >= SHORTEST && kept >= (note.end - note.start) / 2 ? { ...note, start, end } : null;
-}
-
 /** Where a note ends when nobody says: half a beat on, or where the key is struck again. */
 export function usualEnd(grid, start, latest = Infinity) {
   let end = start + 0.25;

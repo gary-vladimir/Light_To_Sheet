@@ -1,8 +1,8 @@
 // Corrections as data (static/js/edits.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FIRST_ADDED, History, add, asRead, copyOf, corrected, countEdits, difference, isAsRead, openDoubts, remove,
-  removedNotes, reshape, sameEdits, settle } from "../../static/js/edits.js";
+import { FIRST_ADDED, History, add, asRead, copyOf, corrected, countEdits, difference, isAsRead, limitsOf, openDoubts,
+  remove, removedNotes, reshape, sameEdits, settle } from "../../static/js/edits.js";
 
 /** A song of four notes, as the server sends it: an octave up, with nothing corrected. */
 function song({ transpose = 0, more = {} } = {}) {
@@ -59,7 +59,7 @@ test("a hand is only a correction when the engine chose the other one", () => {
 
 test("notes are added, changed and taken out again", () => {
   const doc = song();
-  let [edits, id] = add(doc, {}, { midi: 72, start: 1.00004, end: 1.5, hand: "R" });
+  let [edits, id] = add(doc, {}, { midi: 72, start: 1.0004, end: 1.5, hand: "R" });
   assert.equal(id, FIRST_ADDED);
   assert.deepEqual(edits.added, [{ id, midi: 72, start: 1, end: 1.5, hand: "R" }]);
   let second;
@@ -91,6 +91,30 @@ test("a note put back before the server knows gets the nearest hand", () => {
   doc.notes.splice(3, 1);
   doc.detected[3].hand = "R";                      // a video in one colour: what was drawn says nothing
   assert.equal(corrected(doc, {}).find((n) => n.id === 3).hand, "L");
+});
+
+test("where notes meet on a key, the later one ends the earlier", () => {
+  const doc = song();                                                     // 60 sounds from 1 to 1.5 and from 3 to 3.5
+  const [early] = add(doc, {}, { midi: 60, start: 2.8, end: 3.2, hand: "R" });
+  assert.deepEqual(brief(corrected(doc, early)).slice(-2), [`${FIRST_ADDED}:60 2.8-3 R`, "3:60 3-3.5 L"]);
+  const [late] = add(doc, {}, { midi: 60, start: 1.25, end: 1.75, hand: "R" });
+  assert.deepEqual(brief(corrected(doc, late)).slice(0, 3), ["0:60 1-1.25 L", "1:64 1-1.5 R", `${FIRST_ADDED}:60 1.25-1.75 R`]);
+  // A note that is dragged over another one covers it; dragged on, it leaves it as it was.
+  const over = reshape(doc, {}, 0, { midi: 64 });
+  assert.deepEqual(brief(corrected(doc, over)), ["0:64 1-1.5 L", "2:67 2-2.5 R", "3:60 3-3.5 L"]);
+  assert.deepEqual(brief(corrected(doc, reshape(doc, over, 0, { midi: 65 }))).slice(0, 2), ["1:64 1-1.5 R", "0:65 1-1.5 L"]);
+});
+
+test("a time the engine gave more exactly than a hand can is still the same time", () => {
+  const doc = song();
+  Object.assign(doc.detected[2], { start: 2.0004, end: 2.5004 });
+  Object.assign(doc.notes[2], { start: 2.0004, end: 2.5004 });
+  assert.deepEqual(reshape(doc, {}, 2, { start: 2.0004, end: 2.75 }).changed, { 2: { end: 2.75 } });
+});
+
+test("a note stays on the piano and within the song", () => {
+  assert.deepEqual(limitsOf(song({ transpose: 12, more: { video: { duration: 10 } } })), { low: 33, high: 120, from: 0, to: 19.9 });
+  assert.equal(limitsOf(song()).to, 13.4, "no word on the video: from the last note on");
 });
 
 test("sets are compared by what they say, not by how they are written", () => {
@@ -142,7 +166,9 @@ test("doubts are open until somebody has settled them", () => {
   assert.equal(countEdits(edits), 3);
 
   assert.deepEqual(settle(doc, {}, second, false)[0].deleted, [2], "a note in the song that isn't one is taken out");
-  assert.deepEqual(open(reshape(doc, {}, 2, { midi: 80 })), ["maybe:2", "maybe:0"], "who reshapes a note has looked at it");
+  for (const shape of [{ midi: 80 }, { hand: "L" }]) {
+    assert.deepEqual(open(reshape(doc, {}, 2, shape)), ["maybe:2", "maybe:0"], "who corrects a note has looked at it");
+  }
 });
 
 test("undo and redo walk back and forth, and a new change forgets what was undone", () => {

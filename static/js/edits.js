@@ -3,8 +3,8 @@
 // doubts nobody has settled yet. Plain functions without the page (tested in
 // tests/js/edits.test.mjs); corrections.js puts them to work.
 //
-// A set looks as the server keeps it. Times are seconds of the video, pitches
-// are as detected; the page shows them transposed.
+// A set looks as the server keeps it (src/corrections.py). Times are seconds of
+// the video, pitches are as detected; the page shows them transposed.
 //
 //   { deleted: [3], hands: { 5: "L" }, changed: { 7: { midi, start, end } },
 //     added: [{ id, midi, start, end, hand }], dismissed: [2], kept: [12] }
@@ -14,12 +14,12 @@
 // that aren't notes, kept are notes the engine wasn't sure of and a person is.
 
 import { midiName } from "./util.js";
-import { guessHand } from "./snap.js";
+import { SHORTEST, guessHand } from "./snap.js";
 
 export const FIRST_ADDED = 1000000;
 const SHAPE = ["midi", "start", "end"];
 
-const seconds = (t) => Math.round(t * 1e4) / 1e4;
+const seconds = (t) => Math.round(t * 1000) / 1000;
 const transposeOf = (doc) => (doc.settings && doc.settings.transpose) || 0;
 
 /** A copy with every part present, to change freely. */
@@ -55,6 +55,13 @@ export function countEdits(edits) {
     + e.added.length + e.dismissed.length + e.kept.length;
 }
 
+/** What a note can be at all: the keys of a piano (as shown), and the times (seconds) between which it may sound. */
+export function limitsOf(doc) {
+  const transpose = transposeOf(doc);
+  const last = (doc.detected || []).reduce((t, n) => Math.max(t, n.end), (doc.video && doc.video.duration) || 0);
+  return { low: Math.max(21 + transpose, 0), high: Math.min(108 + transpose, 127), from: 0, to: last + 9.9 };
+}
+
 // ---- the notes with corrections laid over them ------------------------------
 
 /**
@@ -88,7 +95,32 @@ export function corrected(doc, edits) {
     else out.push({ ...was, ...n, midi, name: spelled(midi, flat), added: true });
   }
   for (const note of unknown) note.hand = guessHand(out.filter((n) => n.hand), note.midi, note.start, note.end, note.id);
-  return out.sort((a, b) => a.start - b.start || a.midi - b.midi);
+  const byHand = new Set([...Object.keys(e.changed).map(Number), ...e.added.map((n) => n.id)]);
+  return oneStrikeAtATime(out, byHand).sort((a, b) => a.start - b.start || a.midi - b.midi);
+}
+
+/**
+ * A key has to come up before it can go down again. Where a note set by hand
+ * shares its key with another, the later one ends the earlier; of two that are
+ * struck together only the one set by hand is left. (The corrections themselves
+ * stay as they are: once the note moves on, the other one is whole again.)
+ */
+function oneStrikeAtATime(notes, byHand) {
+  const lines = new Map(notes.filter((n) => byHand.has(n.id)).map((n) => [n.midi, []])), out = [];
+  for (const n of notes) (lines.get(n.midi) || out).push(n);
+  for (const line of lines.values()) {
+    const struck = [];
+    for (const n of line.sort((a, b) => a.start - b.start)) {
+      const before = struck[struck.length - 1], mine = byHand.has(n.id), theirs = Boolean(before) && byHand.has(before.id);
+      if (!before || n.start - before.start > SHORTEST - 1e-6 || !(mine || theirs)) struck.push(n);
+      else if (mine !== theirs ? mine : n.end - n.start > before.end - before.start) struck[struck.length - 1] = n;
+    }
+    struck.forEach((n, i) => {
+      const next = struck[i + 1];
+      out.push(next && n.end > next.start && (byHand.has(n.id) || byHand.has(next.id)) ? { ...n, end: next.start } : n);
+    });
+  }
+  return out;
 }
 
 const FLATS = { "C♯": "D♭", "D♯": "E♭", "F♯": "G♭", "G♯": "A♭", "A♯": "B♭" };
@@ -130,7 +162,8 @@ export function reshape(doc, edits, id, shape) {
     return next;
   }
   const raw = doc.detected[id], change = { ...next.changed[id], ...wanted };
-  for (const key of SHAPE) if (change[key] === raw[key]) delete change[key];      // back where it was read
+  if (change.midi === raw.midi) delete change.midi;                       // back where it was read
+  for (const key of ["start", "end"]) if (change[key] === seconds(raw[key])) delete change[key];
   if (Object.keys(change).length) next.changed[id] = change; else delete next.changed[id];
   if (shape.hand) {
     if (shape.hand === engineHand(doc, id)) delete next.hands[id]; else next.hands[id] = shape.hand;
@@ -206,7 +239,7 @@ export function openDoubts(doc, edits, notes) {
     out.push({ key: `maybe:${i}`, maybe: i, midi, start: m.start, end: m.end, hand: m.hand || "R", why: m.why || "" });
   });
   for (const n of notes) {
-    if (!n.unsure || e.kept.includes(n.id) || e.changed[n.id]) continue;
+    if (!n.unsure || e.kept.includes(n.id) || e.changed[n.id] || e.hands[n.id]) continue;    // looked at already
     out.push({ key: `note:${n.id}`, id: n.id, midi: n.midi, start: n.start, end: n.end, hand: n.hand, why: n.why || "" });
   }
   return out.sort((a, b) => a.start - b.start || a.midi - b.midi);

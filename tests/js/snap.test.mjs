@@ -1,7 +1,7 @@
 // Where a note written by hand belongs (static/js/snap.js).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitted, gridOf, guessHand, nextLine, roomAt, snap, usualEnd } from "../../static/js/snap.js";
+import { gridOf, guessHand, nextLine, roomAt, snap, usualEnd } from "../../static/js/snap.js";
 
 const near = (a, b, message) => assert.ok(Math.abs(a - b) < 1e-9, `${message || "should be equal"}: ${a} and ${b}`);
 const note = (id, midi, start, end, hand = "R") => ({ id, midi, start, end, hand });
@@ -56,16 +56,6 @@ test("a key has room between its notes", () => {
   assert.deepEqual(roomAt(notes, 60, 5), [4, Infinity]);
   assert.equal(roomAt(notes, 60, 1.5), null);
   assert.deepEqual(roomAt(notes, 60, 1.5, 1), [-Infinity, 3], "a note is not in its own way");
-});
-
-test("a note is shortened where its key is taken, or doesn't fit at all", () => {
-  const notes = [note(1, 60, 1, 2)];
-  assert.deepEqual(fitted(notes, note(9, 60, 1.8, 3)), note(9, 60, 2, 3));
-  assert.deepEqual(fitted(notes, note(9, 60, 0, 1.1)), note(9, 60, 0, 1));
-  assert.equal(fitted(notes, note(9, 60, 1.1, 1.9)), null);
-  assert.equal(fitted(notes, note(9, 60, 0.9, 2)), null, "a stump is not worth keeping");
-  assert.deepEqual(fitted(notes, note(9, 61, 1.1, 1.9)), note(9, 61, 1.1, 1.9));
-  assert.deepEqual(fitted(notes, note(1, 60, 1.1, 1.9)), note(1, 60, 1.1, 1.9));
 });
 
 test("a note is half a beat long when nobody says, unless its key is struck again before", () => {
