@@ -94,7 +94,6 @@ def _download_via_proxy(url: str, output_path: str, arriving: Callable[[int, int
     print(f"[proxy] Requesting download from proxy: {url}")
 
     max_retries = 2
-    last_error: Exception | None = None
     for attempt in range(1 + max_retries):
         try:
             resp = requests.post(
@@ -106,7 +105,6 @@ def _download_via_proxy(url: str, output_path: str, arriving: Callable[[int, int
             )
             break  # success — got a response
         except (requests.ConnectionError, requests.Timeout) as e:
-            last_error = e
             if attempt < max_retries:
                 wait = 2 ** attempt  # 1s, 2s
                 print(f"[proxy] Attempt {attempt + 1} failed, retrying in {wait}s...")
