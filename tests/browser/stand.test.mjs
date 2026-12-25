@@ -275,6 +275,10 @@ test("opened again in the very moment it is closed, it stays; and the screen may
   assert.deepEqual(await page.eval(() => [document.querySelector("#stand").open, window.awake]), [true, 1]);
   await close();
   assert.equal(await page.eval(() => window.awake), 0);
+  // Closed before the window has filled the screen: without the stand it doesn't go on doing so.
+  await page.eval(() => { document.querySelector("#stand-open").click(); document.querySelector("#stand").close(); });
+  await page.sleep(300);
+  assert.equal(await page.eval(() => Boolean(document.fullscreenElement)), false);
 });
 
 test("afterwards the studio is as it was", async () => {

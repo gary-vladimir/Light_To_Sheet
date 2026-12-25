@@ -481,7 +481,9 @@ async function open() {
   letSleep = keepAwake();
   // The whole screen where that exists (not on an iPhone); the window otherwise.
   const full = surface.requestFullscreen && document.fullscreenEnabled
-    ? surface.requestFullscreen({ navigationUI: "hide" }).then(() => { goneFull = true; }, () => {}) : null;
+    ? surface.requestFullscreen({ navigationUI: "hide" }).then(() => {
+      if (dialog.open) goneFull = true; else leaveFull();          // on a Mac it takes half a second, and one can be faster
+    }, () => {}) : null;
   await Promise.race([full, new Promise((r) => setTimeout(r, 900))]);
   if (dialog.open) sizes.observe(sheets);           // lays the pages out, now and whenever there is another size
 }
