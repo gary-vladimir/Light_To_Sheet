@@ -739,7 +739,7 @@ main:focus, main h1[tabindex]:focus { outline: none; }     /* nothing to press: 
 .note-tip span { font-size: 12.5px; color: var(--ink-soft); }
 .note-tip .note-tip-hint { margin-top: 3px; color: var(--ink-faint); }
 
-/* The same place for what keeps a change to the song waiting. */
+/* What keeps a change to the song waiting, above the bar at the bottom. */
 .studio > .waiting:not(:empty) {
   position: fixed; z-index: 30; left: 50%; bottom: calc(128px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   width: max-content; max-width: calc(100vw - 32px); padding: 9px 16px 9px 12px;

@@ -5,7 +5,7 @@
 // the open job, the player, the piano roll, the score — and sign up for what
 // they want to hear about:
 //
-//   on("open", (job) => …)     a song was opened (made by an early version, it has no transcription)
+//   on("open", (job) => …)     a song was opened (one from an early version has no transcription)
 //   on("song", (doc) => …)     its notes are loaded: just opened, or changed
 //   on("engraved", () => …)    its score has been drawn (again)
 //   on("drawn", () => …)       the score is laid out differently: engraved, or another width or size
@@ -331,7 +331,7 @@ $("rename").addEventListener("click", () => {
 });
 
 // ============================================================
-// The video underneath, and how it was read
+// The video behind the notes, and how it was read
 // ============================================================
 $("xray").addEventListener("change", () => roll.setXray($("xray").checked));
 
