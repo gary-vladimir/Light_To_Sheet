@@ -98,10 +98,6 @@ function markExtras() {
 new MutationObserver(markExtras).observe($("transport-extras"), { subtree: true, attributeFilter: ["aria-pressed"] });
 $("speed").addEventListener("change", markExtras);
 
-// Correcting takes over the score's bar, and the focus goes along.
-$("fix-mode").addEventListener("click", () => $("fix-hand").focus({ preventScroll: true }));
-$("fix-done").addEventListener("click", () => $("fix-mode").focus({ preventScroll: true }));
-
 // ---- what the engine wants to have said ---------------------------------
 // One line under the head until it has been read; from then on it is only in the menu.
 const headsUp = $("heads-up"), firstLine = $("heads-up-line"), rest = $("heads-up-rest");

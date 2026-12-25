@@ -102,7 +102,7 @@
   background: none; border: 0; border-radius: 6px;
 }
 .note-actions button:hover, .note-actions button:focus-visible { background: rgba(255, 255, 255, 0.09); }
-.note-menu button:disabled { background: none; color: var(--ink-faint); opacity: 0.55; cursor: default; }
+.note-menu button[aria-disabled="true"] { background: none; color: var(--ink-faint); opacity: 0.55; cursor: default; }
 
 @media (pointer: coarse) {
   .fixes-steps .icon-btn { width: 40px; height: 40px; }
@@ -111,6 +111,13 @@
   .note-steps .stepper { grid-template-columns: 42px 1fr 42px; }
   .note-steps .stepper > * { height: 40px; }
 }
+
+/* ---- correcting in the score ---- */
+/* Around every head of the note that is picked. */
+.note-ring.picked { z-index: 3; opacity: 1; border-width: 2.5px; }
+/* Below the last line of the score, so that it can get out from under a menu at the bottom of the window (follow.js). */
+.paper-wrap::after { content: ""; display: block; height: var(--covered, 0px); }
+@media print { .paper-wrap::after { display: none; } }
 
 /* ---- asking about a place the engine wasn't sure of ---- */
 .check-count { color: var(--ink-faint); font-size: 13px; }

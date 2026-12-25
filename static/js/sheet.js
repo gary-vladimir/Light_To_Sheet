@@ -16,20 +16,28 @@ import { toPaper, toScreen } from "./housestyle.js";
 // On paper the hands keep their colours, darkened to read on cream.
 const MARK_COLOR = { L: "#1466b8", R: "#c4560d", removed: "#b9b3a4" };
 
+const FINGER = 18;             // pixels a finger may miss a notehead by
 const KEPT = 3;                // drawings: with the piano roll beside it, alone, on a phone turned round
 const SETTLED = 250;           // milliseconds a new width has to last before it is engraved for
 const TO_BE_SAFE = 1.5;        // it may take this much longer than the last time
 let pace = 1e-6;               // seconds it took that time on this device, per character of MusicXML
 
+/** Put a ring around a notehead, so many pixels away from it. */
+const putAround = (ring, { x, y, w, h }, by) => Object.assign(ring.style,
+  { transform: `translate(${x - by}px, ${y - by}px)`, width: `${w + 2 * by}px`, height: `${h + 2 * by}px` });
+
 export class SheetView {
   /**
    * @param els { host, paper, wrap, status, playhead, barCursor, ring, back }
-   * @param on  { seek(time), pick(head) -> handled?, hover(head | null), drawn(), standstill(seconds) }
-   *            drawn is called whenever things have moved on the page: a new
-   *            score, another width, another size. standstill comes before the
-   *            page stands still for about this long, because it is engraved.
-   *            A head is { id, staff, midi, tied, el, x, y, w, h }: one notehead
-   *            on the page and the id of the note it was written from.
+   * @param on  { seek(time), pick(heads, { x, y }) -> handled?, hover(head | null), drawn(), standstill(seconds) }
+   *            pick gets the head that somebody has clicked on; or those a finger
+   *            may have meant, the nearest first; or none. drawn is called whenever
+   *            things have moved on the page: a new score, another width, another
+   *            size. standstill comes before the page stands still for about this
+   *            long, because it is engraved.
+   *            A head is { id, staff, midi, tied, bar, rel, el, x, y, w, h }: one
+   *            notehead on the page, the id of the note it was written from, and
+   *            where in the music it is: how far (in whole notes) into which bar.
    * @param options.zoom   how large to write when there is this much width (at 1 a staff is 40 pixels high)
    * @param options.title  whether the title stands above the first bar
    * @param options.alone  engraved when asked to and not otherwise: neither another
@@ -43,6 +51,7 @@ export class SheetView {
     this.alone = alone;
     this.heads = new Map();        // "bar|staff|tick|midi" -> [note id, tied]
     this.marks = new Map();        // note id -> "L" | "R" | "removed": heads to tint
+    this.picked = null;            // the id of the note whose heads have a ring
     this.hovered = null;
     this.osmd = null;
     this.xml = "";
@@ -56,6 +65,7 @@ export class SheetView {
     this._paged = false;           // laid out as pages for printing
     this.follower = alone ? null : new Follower(els.wrap, els.back);
 
+    els.paper.addEventListener("pointerdown", (e) => { this._byFinger = e.pointerType === "touch"; });
     els.paper.addEventListener("click", (e) => this._click(e));
     els.paper.addEventListener("pointermove", (e) => this._hover(e));
     els.paper.addEventListener("pointerleave", () => this._setHovered(null));
@@ -227,6 +237,7 @@ export class SheetView {
     this.bars = this.drawing.bars;
     this.current = -1;
     this._applyMarks();
+    this._ringPicked();
     if (this.follower) this.follower.relaid(this.drawing.lines, mark);
     if (this.on.drawn) this.on.drawn();
   }
@@ -311,7 +322,7 @@ export class SheetView {
             if (!known) return;
             const [el, box] = drawn[k];
             found.push({
-              id: known[0], tied: Boolean(known[1]), staff: staffIndex + 1, midi, el,
+              id: known[0], tied: Boolean(known[1]), staff: staffIndex + 1, midi, bar: barIndex, rel, el,
               x: box.left - paperBox.left, y: box.top - paperBox.top, w: box.width, h: box.height,
             });
           });
@@ -322,19 +333,28 @@ export class SheetView {
   }
 
   // ---- pointing at notes ------------------------------------------------
-  /** The notehead at a point of the paper (CSS pixels), or null. */
-  headAt(x, y) {
-    let best = null, bestDistance = Infinity;
+  /** The noteheads within reach of a point of the paper (CSS pixels), the nearest first. */
+  headsAt(x, y, reach = 3) {
+    const found = [];
     for (const bar of this.bars) {
       // Heads on ledger lines sit well outside the staves, so look generously.
-      if (!bar || x < bar.x - 6 || x > bar.x + bar.w + 6 || y < bar.y - 90 || y > bar.y + bar.h + 90) continue;
+      if (!bar || x < bar.x - reach - 3 || x > bar.x + bar.w + reach + 3 || y < bar.y - 90 || y > bar.y + bar.h + 90) continue;
       for (const head of bar.heads) {
-        if (x < head.x - 3 || x > head.x + head.w + 3 || y < head.y - 3 || y > head.y + head.h + 3) continue;
-        const distance = Math.hypot(x - (head.x + head.w / 2), y - (head.y + head.h / 2));
-        if (distance < bestDistance) { best = head; bestDistance = distance; }
+        const across = Math.max(head.x - x, x - head.x - head.w, 0), down = Math.max(head.y - y, y - head.y - head.h, 0);
+        if (across > reach || down > reach) continue;
+        found.push([Math.hypot(x - (head.x + head.w / 2), y - (head.y + head.h / 2)), head]);
       }
     }
-    return best;
+    return found.sort((a, b) => a[0] - b[0]).map(([, head]) => head);
+  }
+
+  /** All heads of a note, in the order of the music: more than one when it is tied over. */
+  headsOf(id) { return this.bars.flatMap((bar) => (bar ? bar.heads.filter((head) => head.id === id) : [])); }
+
+  /** When the music gets to a notehead, in seconds. */
+  timeOf({ bar, rel }) {
+    const start = this.measureTimes[bar], end = this.measureTimes[bar + 1] ?? start;
+    return start + (rel / this.barLength) * (end - start);
   }
 
   _point(e) {
@@ -344,7 +364,7 @@ export class SheetView {
 
   _hover(e) {
     if (e.pointerType && e.pointerType !== "mouse") return;      // a finger has no hover
-    this._setHovered(this.headAt(...this._point(e)));
+    this._setHovered(this.headsAt(...this._point(e))[0] || null);
   }
 
   _setHovered(head) {
@@ -353,14 +373,28 @@ export class SheetView {
     const ring = this.els.ring;
     if (ring) {
       ring.hidden = !head;
-      if (head) {
-        ring.style.transform = `translate(${head.x - 4}px, ${head.y - 4}px)`;
-        ring.style.width = `${head.w + 8}px`;
-        ring.style.height = `${head.h + 8}px`;
-      }
+      if (head) putAround(ring, head, 4);
     }
     this.els.paper.classList.toggle("on-note", Boolean(head));
     if (this.on.hover) this.on.hover(head);
+  }
+
+  /** Put a ring around the heads of a note, until another one is picked (null: none). */
+  setPicked(id) {
+    if (id === this.picked) return;
+    this.picked = id;
+    this._ringPicked();
+  }
+
+  _ringPicked() {
+    for (const ring of this.els.paper.querySelectorAll(".note-ring.picked")) ring.remove();
+    if (this.picked == null) return;
+    for (const head of this.headsOf(this.picked)) {
+      const ring = document.createElement("div");
+      ring.className = "note-ring picked";
+      putAround(ring, head, 6);
+      this.els.paper.append(ring);
+    }
   }
 
   /** Tint the heads of some notes: { id -> "L" | "R" | "removed" }. */
@@ -432,14 +466,24 @@ export class SheetView {
     if (this.follower) this.follower.look(bar ? bar.line : -1, playing);
   }
 
+  /** So many pixels at the lower end of the window onto the score lie under something. */
+  cover(pixels) { this.follower.cover(pixels); }
+  get covered() { return this.follower.covered; }
+
+  /** So many pixels the paper is still going to move, on its way to somewhere. */
+  get ahead() { return this.follower.ahead; }
+
+  /** The line of the score a notehead is in: { top, bottom, … } in what is scrolled. */
+  lineOf({ bar }) { return this.drawing.lines[this.bars[bar].line]; }
+
   /** Somebody has gone to another moment, or presses play: the score goes along, however it was scrolled. */
   jump() { this.follower.jump(); }
 
   _click(e) {
     if (!this.bars.length) return;
     const [x, y] = this._point(e);
-    const head = this.headAt(x, y);
-    if (head && this.on.pick && this.on.pick(head)) return;      // a correction, not a jump
+    const heads = this._byFinger ? this.headsAt(x, y, FINGER) : this.headsAt(x, y).slice(0, 1);
+    if (this.on.pick && this.on.pick(heads, { x, y })) return;   // a correction, not a jump
     for (let i = 0; i < this.bars.length; i++) {
       const bar = this.bars[i];
       if (!bar || x < bar.x || x > bar.x + bar.w || y < bar.y - 10 || y > bar.y + bar.h + 10) continue;

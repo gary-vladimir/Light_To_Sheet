@@ -7,7 +7,7 @@ import { $ } from "./util.js";
 import { correct, freeId, hint, now, onCorrected, say } from "./corrections.js";
 import { nameOf, settle } from "./edits.js";
 import { isAdding, setAdding } from "./editor.js";
-import { shortcut } from "./keys.js";
+import { escapeFrom, shortcut } from "./keys.js";
 import { asSheet, letGo, menuOpen, newCard, rollPane, sound } from "./notemenu.js";
 import { HAND_COLOR } from "./roll.js";
 import { gridOf, placeName } from "./snap.js";
@@ -35,6 +35,7 @@ function start(first = null, { byKey = false } = {}) {
     if (byKey) $("check-yes").focus({ preventScroll: true });
   }) };
   $("doubts-open").setAttribute("aria-pressed", "true");
+  checkEscape(true);
   hint("");
 }
 
@@ -42,6 +43,7 @@ function stopChecking() {
   if (!checking) return;
   const { putBack } = checking, inside = $("check-card").contains(document.activeElement);
   checking = null;
+  checkEscape(false);
   card.hide();
   $("doubts-open").setAttribute("aria-pressed", "false");
   showButton();
@@ -50,6 +52,8 @@ function stopChecking() {
   state.dirty = true;
   if (inside) [$("doubts-open"), roll.canvas, $("paper-wrap")].find((el) => el.clientWidth)?.focus({ preventScroll: true });
 }
+
+const checkEscape = escapeFrom(stopChecking);
 
 /** Correcting the roll is over for now, for something that needs the room: no adding, no checking, no note picked. */
 export function doneCorrecting() {
@@ -106,7 +110,6 @@ $("check-done").addEventListener("click", stopChecking);
 shortcut("y", "It's a note, while checking places", () => reply(true), { when: () => Boolean(current()) });
 shortcut("n", "Not a note, while checking places", () => reply(false), { when: () => Boolean(current()) });
 for (const key of ["y", "n"]) shortcut(key, null, () => {}, { when: () => performance.now() - answered < TOO_MANY_MS });
-shortcut("Escape", null, stopChecking, { when: () => Boolean(checking) && roll.selected == null, anywhere: true });
 
 function showButton() {
   const count = now.doubts.length;
