@@ -185,6 +185,6 @@ fold($("fixes-more"), $("fixes-panel"), { floating: true });
 for (const id of ["fixes-undo", "fix-undo"]) $(id).addEventListener("click", undo);
 for (const id of ["fixes-redo", "fix-redo"]) $(id).addEventListener("click", redo);
 for (const id of ["fixes-clear", "fix-clear"]) $(id).addEventListener("click", () => correct(copyOf(null)));
-shortcut("Mod+z", "Undo a correction", undo);
-shortcut("Mod+Shift+z", "Do it again", redo);
+shortcut("Mod+z", "Undo", undo);
+shortcut("Mod+Shift+z", "Redo", redo);
 shortcut("Mod+y", null, (e) => (e.metaKey ? false : redo()));                  // as Windows has it

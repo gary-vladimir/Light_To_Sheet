@@ -254,6 +254,44 @@ test("what an earlier visit had sent arrives late", async () => {
   assert.equal(one.both, 0);
 });
 
+test("what was taken back here may well be done elsewhere later", async () => {
+  const server = new Server(), one = new Device(server), other = new Device(server);
+  one.correct({ hands: { 1: "R" } });
+  await pass(1050);                                                    // is there, but it isn't answered in time,
+  one.correct({ hands: {} });
+  one.close(true);
+  one.open();
+  await pass(150);                                                     // and neither is this
+  one.close(true);
+  is(server.edits, {});
+  one.open();
+  other.look();
+  await pass(500);
+  other.correct({ hands: { 1: "R" } });
+  await pass(3000);
+  one.look();
+  await pass(500);
+  is(server.edits, { hands: { 1: "R" } });
+  is(one.draft.edits, server.edits);
+});
+
+test("something that had been taken back arrives after all, and is taken back again", async () => {
+  const server = new Server(), one = new Device(server, { trips: [[900, 100]] });
+  one.correct({ deleted: [1] });
+  await pass(950);                                                     // is there at 1800
+  one.draft.undo();
+  one.close(true);
+  one.open();
+  assert.ok(one.draft.saved, "as far as one can see");
+  await pass(1000);
+  is(server.edits, { deleted: [1] });
+  one.look();
+  await pass(3000);
+  is(server.edits, {});
+  is(one.draft.edits, {});
+  assert.equal(one.both, 0);
+});
+
 test("something comes from another device, and is gone again before the answer", async () => {
   const server = new Server(), one = new Device(server, { trips: [[100, 100], [100, 100], [900, 100]] }), other = new Device(server);
   other.correct({ deleted: [9] });                                     // is there at 1000

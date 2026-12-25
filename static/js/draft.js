@@ -98,12 +98,21 @@ export class Draft {
    */
   agree(doc) {
     if (this._busy) return false;        // the answer that is under way will say more
-    const theirs = copyOf(doc.edits), version = doc.edits_version, before = this.edits;
-    if (!this.agreed) {
-      this.agreed = { edits: theirs, version, history: new History() };
-      this.edits = theirs;
-      return this._pickUp();
+    const theirs = copyOf(doc.edits), version = doc.edits_version;
+    const both = this.agreed ? this._layInto(theirs, version) : this._pickUp(theirs, version);
+    if (!sameEdits(this.edits, theirs)) {
+      if (this.saved) this.made++;
+      this._keep();
+      if (this.follower) this._plan(SETTLE_MS);
+    } else if (!this.tried.length) {
+      this.sent = this.made;
+      this._drop();
     }
+    return both;
+  }
+
+  _layInto(theirs, version) {
+    const before = this.edits;
     // It may have what it was sent last, and only the answer got lost.
     const last = this.asked && sameEdits(theirs, this.asked.edits) ? this.asked : this.agreed;
     const { tried } = this;
@@ -122,10 +131,6 @@ export class Draft {
       history = history.fitted(refit, theirs);
     }
     this.agreed = { edits: theirs, version, history };
-    if (sameEdits(this.edits, theirs) && !this.tried.length) {
-      this.sent = this.made;
-      this._drop();
-    }
     return !sameEdits(this.edits, before);
   }
 
@@ -187,11 +192,8 @@ export class Draft {
 
   _collided(job) {
     const both = this.agree(job.transcription);
-    if (!this.saved) {
-      this._keep();
-      this._plan(this._collisions++ ? RETRY_MS[0] : 0);
-    }
     if (this.follower) this.follower.renewed(job, both);
+    if (!this.saved) this._plan(this._collisions++ ? RETRY_MS[0] : 0);
   }
 
   _refused(asked, err) {
@@ -265,19 +267,19 @@ export class Draft {
   get _place() { return `corrections.${this.id}`; }
 
   /** What earlier visits had left goes on top, and is this one's from now on. Returns whether the song has changed since then. */
-  _pickUp() {
+  _pickUp(theirs, version) {
+    this.agreed = { edits: theirs, version, history: new History() };
+    this.edits = theirs;
     const left = Object.values(this.shelf.recall(this._place, {})).filter((kept) => kept && kept.based && kept.tried && kept.edits);
+    this.shelf.forget(this._place);
     let changed = false;
     for (const { based, tried, edits } of left) {
       const fit = this._fitting(this.edits, based, tried), both = copyOf(fit(edits));
       changed = changed || !sameEdits(both, edits);
       this.edits = both;
-      this.tried.push(...tried.map((set) => fit(set)));
-    }
-    this.shelf.forget(this._place);
-    if (!sameEdits(this.edits, this.agreed.edits)) {
-      this.made++;
-      this._keep();
+      // If one of the sets it was sent has arrived, only those after it may still be on their way.
+      const arrived = tried.map((set) => sameEdits(set, theirs)).lastIndexOf(true);
+      this.tried.push(...tried.slice(arrived + 1).map((set) => fit(set)));
     }
     return changed;
   }
