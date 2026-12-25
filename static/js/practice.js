@@ -246,7 +246,7 @@ on("frame", () => {
 // What was hard, and doing it again
 // ============================================================
 function sumUp() {
-  summary = summaryOf(barsOf(moments, steps.results, before), { wait });
+  summary = summaryOf(barsOf(moments, steps.results, before), { wait, least: steps.size });
   summed ||= Boolean(summary);
   save();
   refresh();

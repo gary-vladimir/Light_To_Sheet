@@ -16,6 +16,7 @@ const FOLLOW = 0.12;         // further ahead than this, the song comes along
 const ON_TIME = 0.25;        // when the song runs on, a key this much early or late is still a hit
 const UNNOTICED = 0.2;       // no hand is exactly on the beat: a shorter wait is no hesitation
 const AWAY = 10;             // a longer one means that somebody was at the door
+const ENOUGH = 4;            // so many notes have to be played before there is something to say about it
 
 // ---- what there is to play ------------------------------------------------
 /**
@@ -107,6 +108,12 @@ export class Steps {
   goRound() {
     const length = this.loop[1] - this.loop[0];
     for (const one of [this.last, ...this.open]) if (one) setLap(one, one.lap - length);
+  }
+
+  /** How many notes there are to play, in the song or in the loop. */
+  get size() {
+    const from = this.loop ? this.loop[0] - TOGETHER : -Infinity;
+    return this.moments.reduce((sum, m, i) => sum + (m.t >= from && this._isBeforeEnd(i) ? m.keys.size : 0), 0);
   }
 
   _isBeforeEnd(i) {
@@ -348,13 +355,14 @@ export function nameBars(from, to) {
 /**
  * How it went, in a sentence or two: { text, from, to }. from and to are the
  * bars (counted from 0) worth another go, or null when nothing stood out.
- * Null altogether when there is too little to go by.
+ * Null altogether when less than `least` notes have been played, which is too
+ * little to go by.
  */
-export function summaryOf(bars, { wait = true } = {}) {
+export function summaryOf(bars, { wait = true, least = ENOUGH } = {}) {
   const played = bars.flatMap((bar, i) => (bar ? [i] : []));
   const total = (what, from = 0, to = bars.length - 1) =>
     bars.slice(from, to + 1).reduce((sum, bar) => sum + (bar ? bar[what] : 0), 0);
-  if (total("notes") < 4) return null;
+  if (total("notes") < Math.min(least, ENOUGH)) return null;
   const [first, last] = [played[0], played[played.length - 1]];
   const where = last - first + 1 === played.length ? nameBars(first, last) : "what you played";
   const say = (...sentences) => sentences.filter(Boolean).map((s) => `${s[0].toUpperCase()}${s.slice(1)}.`).join(" ");

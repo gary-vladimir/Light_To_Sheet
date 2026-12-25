@@ -355,6 +355,13 @@ describe("jumping and repeating", () => {
     assert.equal(steps.hold, 2);
   });
 
+  test("how much there is to play", () => {
+    const steps = new Steps(momentsOf(song([[1, C], [1, E], [1.5, D], [2, F]]), "R"));
+    assert.equal(steps.size, 4);
+    steps.setLoop([0.99, 1.99], 0);
+    assert.equal(steps.size, 3);
+  });
+
   test("a loop in which the part rests asks for nothing", () => {
     const steps = new Steps(momentsOf(song([[1, C], [3, LOW, "L"], [9, D]]), "R"));
     steps.seek(2);
