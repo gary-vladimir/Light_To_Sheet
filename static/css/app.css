@@ -818,8 +818,8 @@ kbd {
   .heads-up summary, .studio-tools button, .studio .check { min-height: 40px; }
   .view-switch button, .choice button, .menu-btn, .in-force,
   .studio .field select, .studio .field input[type="number"], .studio .stepper button, .studio .stepper output { height: 40px; }
-  .studio .toggle, .studio .link-btn, .hand { position: relative; }
-  .studio .toggle::after, .studio .link-btn::after, .hand::after { content: ""; position: absolute; inset: -8px -3px; }
+  .brand, .link-btn, .hand, :is(.quiet-btn, .studio .toggle):not(.song-panel *) { position: relative; }      /* a menu's rows touch */
+  :is(.brand, .link-btn, .hand, :is(.quiet-btn, .studio .toggle):not(.song-panel *))::after { content: ""; position: absolute; inset: -8px -3px; }
   @container (max-width: 520px) { #fix-mode::after { inset: -3px; } }
   .loop-range input, .volume input { height: 40px; }
   .studio .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
