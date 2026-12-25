@@ -202,6 +202,11 @@ export class Page {
   async size({ width, height, dpr = 1, mobile = false }) {
     await this.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: dpr, mobile });
     await this.cdp("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: mobile ? 5 : 1 });
+    // Until the page has arranged itself anew: whatever is measured before may be somewhere else when it is clicked.
+    await this.eval(() => new Promise((done) => {
+      requestAnimationFrame(() => requestAnimationFrame(done));
+      setTimeout(done, 1000);
+    }));
   }
 
   /** { print: true } shows the page as it prints; { reducedMotion: true } asks for calm. */
