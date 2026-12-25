@@ -794,6 +794,16 @@ def test_a_video_that_could_not_be_read_stays_for_another_try(client, reading, m
     assert client.get(f"/api/uploads/{reading.upload}").get_json() == {"received": len(VIDEO)}
 
 
+def test_no_video_is_deleted_in_vain(client):
+    import app as web
+
+    kept, left_behind = (_announce(client, size).get_json()["upload_id"] for size in (400, 100))
+    _forget(web, left_behind, 30)
+    assert _announce(client, 300).get_json()["error_type"] == "busy"
+    assert sorted(os.listdir(web.WORK_DIR)) == sorted([kept, left_behind]), "without it there still isn't enough room"
+    assert _announce(client, 200).status_code == 200 and not os.path.exists(web._upload_dir(left_behind))
+
+
 def test_a_video_that_is_being_read_stays_however_long_it_takes(client, reading):
     """The server stands still while a phone is locked, and then hours have gone by."""
     _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
