@@ -154,4 +154,14 @@ test("afterwards the studio is as it was", async () => {
   }
 });
 
+test("the printer gets the studio's score, not the stand", async () => {
+  await open();
+  await page.media({ print: true });
+  const shows = (selector) => page.eval((s) => document.querySelector(s).getClientRects().length > 0, selector);
+  assert.deepEqual([await shows("#stand"), await shows("#osmd svg")], [false, true]);
+  await page.media();
+  assert.ok(await shows("#stand"));
+  await close();
+});
+
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
