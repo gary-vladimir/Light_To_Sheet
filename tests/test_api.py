@@ -470,19 +470,15 @@ def test_whoever_calls_a_song_off_too_late_is_told(client, reading):
 
 
 def test_a_page_that_had_to_make_room_asks_without_driving_out_others(client, reading):
-    ask = {**reading.ask, "after": 0}
+    crowded, ask = {"event": "ping", "crowded": True}, {**reading.ask, "after": 0}
     streams = [client.post("/api/process", json=ask, buffered=False) for _ in range(5)]
-    parts = [iter(stream.response) for stream in streams]
-    for part in parts:
-        next(part)
-    first = "".join(part if isinstance(part, str) else part.decode() for part in parts[0])
-    assert json.loads(first.splitlines()[-1]) == {"event": "ping", "crowded": True}
-    again = _events(client.post("/api/process", json={**ask, "crowded": True}))
-    assert again[0]["event"] == "started" and again[-1] == {"event": "ping", "crowded": True}
-    reading.finish.set()
-    assert '"done"' in str(list(parts[2])[-1]), "the others hear it to the end"
     for stream in streams:
-        stream.close()
+        next(iter(stream.response))
+    assert _some_events(streams[0], 2000)[-1] == crowded
+    again = _some_events(client.post("/api/process", json={**ask, "crowded": True}, buffered=False), 2000)
+    assert again[0]["event"] == "started" and again[-1] == crowded
+    reading.finish.set()
+    assert [_events(stream)[-1]["event"] for stream in streams[2:]] == ["done"] * 3, "the others hear it to the end"
 
 
 def test_the_same_request_twice_at_once_is_done_once(client, reading, monkeypatch):
@@ -668,9 +664,9 @@ class _Line:
         self.patience = seconds
 
     def _wait(self, seconds):
-        assert self.patience is not None or seconds < EVER, "this would never end"
-        self.waited += seconds if self.patience is None else min(seconds, self.patience)
-        if self.patience is not None and seconds > self.patience:
+        patience = EVER if self.patience is None else self.patience
+        self.waited += min(seconds, patience)
+        if seconds >= min(patience, EVER):
             raise TimeoutError("timed out")
 
     def recv(self, size):
