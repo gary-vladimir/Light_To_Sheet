@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { Server, notOurs } from "../../static/js/server.js";
 
-const page = (status) => new Response("<h1>Error</h1>", { status, headers: { "Content-Type": "text/html" } });
-const json = (status, body = {}) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const from = (path, response) => Object.defineProperty(response, "url", { value: `https://example.org${path}` });
+const page = (status) => from("/api/jobs", new Response("<h1>Error</h1>", { status, headers: { "Content-Type": "text/html" } }));
+const json = (status, body = {}) => from("/api/jobs", new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
 const settled = () => new Promise((r) => setImmediate(r));
 /** Let time go by, with everything that happens meanwhile. */
 async function pass(ms, step = 50) {
@@ -95,6 +96,63 @@ test("our server may say that something isn't there just now: it is asked again,
     assert.equal(sent, 6);
     assert.deepEqual(told, ["awake"], "which is no reason to say that the server isn't there");
   }
+});
+
+test("a file that came from elsewhere says nothing about the server", async () => {
+  const { server } = make(() => new Promise(() => {}));
+  const got = watch(server.patiently(async () => from("/static/sample/song.mp4", new Response("a video"))));
+  await pass(100);
+  assert.equal(got.value.status, 200);
+  assert.ok(!server.awake);
+});
+
+test("an answer that doesn't say where it came from is passed on all the same", async () => {
+  const { server } = make(async () => false);
+  const got = watch(server.patiently(async () => new Response("{}")));
+  await settled();
+  assert.ok(got.done && !got.error && !server.awake);
+});
+
+test("a question that is still open doesn't say that the server sleeps once it has answered another", async () => {
+  const { server, told } = make(() => new Promise((r) => setTimeout(() => r(false), 9000)));
+  server.wake();
+  await pass(1000);
+  server.answered();
+  await pass(12000);
+  assert.deepEqual(told, ["awake"]);
+});
+
+test("after a connection broke, what comes next waits until the server answers again", async () => {
+  let there = true;
+  const { server, told } = make(async () => there, { online: () => there });
+  server.answered();
+  there = false;
+  server.disconnected();
+  const ready = watch(server.ready());
+  await pass(60000);
+  assert.ok(!ready.done);
+  there = true;
+  await pass(5500);
+  assert.ok(ready.done);
+  assert.deepEqual(told, ["awake", "unknown", "offline", "awake"]);
+});
+
+test("a server that was there a moment ago isn't called a sleeper", async () => {
+  let there = true;
+  const { server, told } = make(async () => there);
+  server.answered();
+  there = false;
+  server.disconnected();
+  server.ready();
+  await pass(60000);
+  assert.deepEqual(told, ["awake", "unknown", "broken"]);
+  there = true;
+  await pass(5500);
+  there = false;
+  await pass(20 * 60000, 1000);
+  server.ready();
+  await pass(2000);
+  assert.deepEqual(told.slice(3), ["awake", "unknown", "waking"], "but later it may sleep again");
 });
 
 test("as soon as anyone gets through, everyone tries again at once", async () => {

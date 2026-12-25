@@ -5,6 +5,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,6 +91,54 @@ def test_whole_journey(client, videos):
     assert client.delete(f"/api/jobs/{job_id}").get_json() == {"ok": True}
     assert client.get(f"/api/jobs/{job_id}").status_code == 404
     assert client.get("/api/jobs").get_json()["jobs"] == []
+
+
+def test_what_arrived_before_the_connection_broke_is_kept(client):
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 10}).get_json()
+    url = f"/api/uploads/{upload['upload_id']}"
+    assert client.get(url).get_json() == {"received": 0}
+    client.put(f"{url}?offset=0", input_stream=io.BytesIO(b"1234567"), content_length=10)       # three are missing
+    assert client.get(url).get_json() == {"received": 7}
+    assert client.put(f"{url}?offset=7", data=b"890").get_json() == {"received": 10, "complete": True}
+
+
+def _put_slowly(client, url, first, meanwhile, second):
+    """Send a chunk whose second half comes only after something else has happened."""
+    class Body:
+        parts = [first, second, b""]
+
+        def read(self, size):
+            if len(self.parts) == 2:
+                meanwhile()
+            return self.parts.pop(0)
+
+    return client.put(url, environ_overrides={"wsgi.input": Body(), "CONTENT_LENGTH": str(len(first + second))})
+
+
+def test_only_one_request_at_a_time_adds_to_an_upload(client):
+    """A connection may be dead for long before the server knows it. The next one doesn't wait for that."""
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 6}).get_json()
+    url = f"/api/uploads/{upload['upload_id']}"
+
+    def go_on():
+        assert client.put(f"{url}?offset=2", data=b"cdef").get_json()["complete"] is True
+
+    late = _put_slowly(client, f"{url}?offset=0", b"ab", go_on, b"cd")
+    assert late.status_code == 409 and late.get_json() == {"received": 6}
+
+
+def test_an_upload_called_off_halfway_leaves_nothing(client):
+    import app as web
+
+    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": 6}).get_json()
+    url = f"/api/uploads/{upload['upload_id']}"
+
+    def call_off():
+        assert client.delete(url).status_code == 200
+
+    assert _put_slowly(client, f"{url}?offset=0", b"ab", call_off, b"cd").get_json()["error_type"] == "upload_gone"
+    assert client.get(url).get_json()["error_type"] == "upload_gone"
+    assert os.listdir(web.WORK_DIR) == []
 
 
 def test_upload_resumes_from_where_the_server_is(client):
@@ -285,38 +336,132 @@ def test_songs_from_an_earlier_release_are_brought_up_to_date(client):
     assert "<score-partwise" in xml
 
 
-def test_work_stops_when_nobody_is_listening(client, monkeypatch):
-    import threading
-    import time
+# ---------------------------------------------------------------------------
+# When the connection breaks in the middle of a transcription
+# ---------------------------------------------------------------------------
 
+@pytest.fixture()
+def reading(client, monkeypatch):
+    """A video that is being read until ``finish`` is set; ``steps`` is how often it got on."""
     import app as web
 
-    seen = []
-
-    def endless(path, progress=None, **_):
-        try:
-            for i in range(1000):
-                progress("roll", i / 1000, "Reading the falling notes")
-                time.sleep(0.005)
-            seen.append("ran to the end")
-        except BaseException as e:
-            seen.append(type(e).__name__)
-            raise
-
-    monkeypatch.setattr(web.pipeline, "transcribe", endless)
     data = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
-    upload = client.post("/api/uploads", json={"filename": "a.mp4", "size": len(data)}).get_json()
-    client.put(f"/api/uploads/{upload['upload_id']}?offset=0", data=data)
+    upload = client.post("/api/uploads", json={"filename": "Song.mp4", "size": len(data)}).get_json()["upload_id"]
+    client.put(f"/api/uploads/{upload}?offset=0", data=data)
+    song = SimpleNamespace(web=web, upload=upload, finish=threading.Event(), steps=0, runs=0,
+                           ask={"upload_id": upload, "work_id": "12345678-1234-4123-8123-123456789abc"})
 
-    response = client.post("/api/process", json={"upload_id": upload["upload_id"]}, buffered=False)
-    assert json.loads(next(iter(response.response)))["event"] == "started"
-    response.close()                                           # the browser goes away
-    for thread in threading.enumerate():
-        if thread.name.startswith("job-"):
-            thread.join(10)
-    assert seen == ["_Abandoned"]
+    def transcribe(path, progress=None, **_):
+        song.runs += 1
+        finish = song.finish
+        while not finish.wait(0.01):
+            progress("roll", 0.5, "Reading the falling notes")
+            song.steps += 1
+        return SimpleNamespace(document={"summary": {"notes": 1}, "engine": {}}, musicxml="<score/>", midi=b"MThd",
+                               roll_jpeg=None, keyboard_jpeg=None, title="Song")
+
+    monkeypatch.setattr(web.pipeline, "transcribe", transcribe)
+    monkeypatch.setattr(web, "works", web.Works())
+    yield song
+    song.finish.set()
+
+
+def _some_events(response, number):
+    """The first events of a stream, which then breaks off."""
+    events = []
+    for part in response.response:
+        events += [json.loads(line) for line in part.splitlines()]
+        if len(events) >= number:
+            break
+    response.close()
+    return events
+
+
+def _until(true):
+    for _ in range(1000):
+        if true():
+            return
+        time.sleep(0.01)
+    raise AssertionError("waited in vain")
+
+
+def test_work_goes_on_when_nobody_is_listening(client, reading):
+    first = _some_events(client.post("/api/process", json=reading.ask, buffered=False), 3)
+    assert first[0] == {"event": "started", "job_id": reading.ask["work_id"]}
+    before = reading.steps
+    _until(lambda: reading.steps > before + 5)
+    reading.finish.set()
+    # Asked for again it goes on where it broke off, and isn't done a second time.
+    more = _events(client.post("/api/process", json={**reading.ask, "after": len(first)}))
+    assert more[0]["event"] == "progress" and more[-1]["event"] == "done"
+    assert more[-1]["job"]["job_id"] == reading.ask["work_id"] and more[-1]["job"]["title"] == "Song"
+    assert reading.runs == 1
+
+
+def test_a_song_that_was_finished_long_ago_is_found(client, reading):
+    _some_events(client.post("/api/process", json=reading.ask, buffered=False), 1)
+    reading.finish.set()
+    _until(lambda: client.get("/api/jobs").get_json()["jobs"])
+    reading.web.works = reading.web.Works()                      # by now the server has forgotten the work
+    found = _events(client.post("/api/process", json={**reading.ask, "after": 1}))
+    assert [event["event"] for event in found] == ["done"]
+    assert found[0]["job"] == client.get(f"/api/jobs/{reading.ask['work_id']}").get_json()
+    assert reading.runs == 1
+
+
+def test_a_server_that_was_started_anew_begins_again(client, reading):
+    _some_events(client.post("/api/process", json=reading.ask, buffered=False), 5)
+    lost, reading.web.works = reading.web.works, reading.web.Works()
+    lost.stop(reading.upload)                                    # the first run never comes to an end
+    _until(lambda: lost.find(reading.ask["work_id"], "local-dev").ended)
+    reading.finish.set()
+    again = _events(client.post("/api/process", json={**reading.ask, "after": 5}))
+    assert again[0]["event"] == "started" and again[-1]["event"] == "done"
+    assert reading.runs == 2
+    # Now its video is gone, as it would be on a new machine. The page sends it again.
+    assert client.post("/api/process", json={"upload_id": reading.upload}).get_json()["error_type"] == "upload_gone"
+
+
+def test_work_stops_when_its_video_is_deleted(client, reading):
+    _some_events(client.post("/api/process", json=reading.ask, buffered=False), 2)
+    assert client.delete(f"/api/uploads/{reading.upload}").get_json() == {"ok": True}
+    last = _events(client.post("/api/process", json={**reading.ask, "after": 2}))[-1]
+    assert (last["event"], last["error_type"]) == ("error", "stopped")
     assert client.get("/api/jobs").get_json()["jobs"] == []
-    assert not os.path.exists(os.path.join(web.WORK_DIR, upload["upload_id"]))
+    _until(lambda: os.listdir(reading.web.WORK_DIR) == [])
+
+
+def test_a_video_that_waits_for_its_turn_can_be_called_off(client, reading, monkeypatch):
+    monkeypatch.setattr(reading.web, "_decoding", threading.BoundedSemaphore(1))
+    with reading.web._decoding:
+        _some_events(client.post("/api/process", json=reading.ask, buffered=False), 1)
+        client.delete(f"/api/uploads/{reading.upload}")
+        last = _events(client.post("/api/process", json={**reading.ask, "after": 1}))[-1]
+    assert last["error_type"] == "stopped" and reading.runs == 0
+
+
+def test_the_look_at_a_video_goes_on_too(client, monkeypatch):
+    """A link: the server fetches the video itself, which takes a while."""
+    import app as web
+
+    go, fetched = threading.Event(), []
+
+    def download(url, folder):
+        go.wait(10)
+        fetched.append(url)
+        path = os.path.join(folder, "download.mp4")
+        with open(path, "wb") as f:
+            f.write(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+        return path, "A song", "abcdefghijk"
+
+    monkeypatch.setattr(web.downloader, "download_youtube_video", download)
+    monkeypatch.setattr(web.inspection, "inspect_video", lambda path: ({"found": None}, None))
+    ask = {"youtube_url": "https://youtu.be/abcdefghijk", "work_id": "12345678-1234-4123-8123-123456789abc"}
+    first = _some_events(client.post("/api/inspect", json=ask, buffered=False), 2)
+    go.set()
+    last = _events(client.post("/api/inspect", json={**ask, "after": len(first)}))[-1]
+    assert last["inspection"]["upload_id"] == first[0]["upload_id"] and last["inspection"]["title"] == "A song"
+    assert len(fetched) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +533,7 @@ def test_one_person_cannot_look_at_anothers_video(signed_in):
     assert signed_in.get(f"{url}/frame?t=0", headers=ben).status_code >= 400
     assert signed_in.post(f"{url}/detect", json={"tilt": 0}, headers=ben).status_code >= 400
     assert signed_in.post("/api/inspect", json={"upload_id": upload["upload_id"]}, headers=ben).status_code >= 400
+    assert signed_in.get(url, headers=ben).get_json()["error_type"] == "upload_gone"
     signed_in.delete(url, headers=ben)
     assert os.path.exists(os.path.join(web.WORK_DIR, upload["upload_id"]))       # still Ana's
     assert signed_in.get(f"{url}/frame?t=0").status_code == 401

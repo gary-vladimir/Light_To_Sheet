@@ -45,7 +45,7 @@ export class AlignView {
 
   /** Show an inspected video. Resolves to {alignment, trim_start, trim_end}, or null to go back. */
   open(video, problem = null) {
-    if (!this.video || this.video.upload_id !== video.upload_id) {
+    if (this.video !== video) {
       this._forget();
       this.video = video;
       this.a = { ...(video.found ? video.found.alignment : this._guess()) };
@@ -56,7 +56,7 @@ export class AlignView {
       this.at = Math.min(video.duration * 0.35, video.duration);
       this._loadPlate();
     }
-    $("align-title").textContent = problem ? "Let's line up the keyboard" : "Check the keyboard";
+    $("align-title").textContent = video.found ? "Check the keyboard" : "Let's line up the keyboard";
     this.problem = problem;
     $("align-scrub").max = String(video.duration);
     $("align-scrub").value = String(this.at);
