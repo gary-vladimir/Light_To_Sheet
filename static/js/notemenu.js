@@ -296,7 +296,7 @@ forPicked("Alt+ArrowLeft", "Move it to an earlier or later moment", (note) => st
 forPicked("Alt+ArrowRight", "Move it to an earlier or later moment", (note) => steps.start(note, 1));
 forPicked("Shift+ArrowLeft", "Make it shorter or longer", (note) => steps.length(note, -1));
 forPicked("Shift+ArrowRight", "Make it shorter or longer", (note) => steps.length(note, 1));
-forPicked("h", "Give it to the other hand", toOtherHand);
+forPicked("h", "Move it to the other hand", toOtherHand);
 forPicked("Delete", "Remove it", takeOut);
 forPicked("Backspace", null, takeOut);
 shortcut("Enter", "Open its menu", () => {
