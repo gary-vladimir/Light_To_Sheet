@@ -29,7 +29,7 @@ function fillHands(method) {
 
 /** The controls show what is in force, detected or chosen. */
 on("song", (doc) => {
-  const music = doc.music, settings = doc.settings || {};
+  const music = doc.music, settings = doc.settings || {}, focus = document.activeElement;
   $("set-bpm").value = Math.round(music.bpm);
   $("set-time").value = music.time_signature_name;
   $("set-key").value = String(music.key.fifths);
@@ -44,6 +44,8 @@ on("song", (doc) => {
   $("reset-notation").hidden = !changed;
   $("in-force").textContent = inForce(music);
   showAlternatives(doc);
+  // A button that went away because it was pressed hands the focus on to the one that says how it is written now.
+  if (focus !== document.activeElement || focus.hidden) $("notation-more").focus({ preventScroll: true });
 });
 
 // When two readings of the bars fit almost equally well (a freely played
