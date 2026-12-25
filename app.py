@@ -807,8 +807,7 @@ def api_job_update(user, job_id: str):
     if document is not None and (renotate or title is not None):
         # A new title alone also goes through here: it is printed on the score.
         settings = Settings.from_dict(body["settings"]) if "settings" in body else None
-        edits = (Edits.from_dict(body["edits"], len(document.get("detected") or []))
-                 if "edits" in body else None)
+        edits = Edits.from_dict(body["edits"], document) if "edits" in body else None
         try:
             result = reinterpret(document, settings, title or job.get("title"), edits)
         except TranscriptionError as e:
