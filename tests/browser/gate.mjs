@@ -10,7 +10,7 @@
 //   gate.fail(503, 4);                 // the next four requests are answered by the platform
 //   gate.fail(503, 4, { says: {…} });  // … or by the app, whose errors are JSON (a list: one after the other)
 //   gate.away();                       // no connection at all
-//   gate.cut("/api/process", 2000);    // … from the moment on that this many bytes of a request have passed
+//   gate.cut("?offset=0", 60000);      // … from the moment on that this many bytes of a request have passed
 //   gate.awake();                      // back to normal
 //   gate.deploy("aaaaaaaaaa");         // from now on the page is served as this version
 //   gate.took("/api/");                // the requests that got here, "GET /api/config"
