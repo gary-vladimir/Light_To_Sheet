@@ -279,6 +279,7 @@ test("opened again in the very moment it is closed, it stays; and the screen may
 
 test("afterwards the studio is as it was", async () => {
   await page.size({ width: 1280, height: 800 });
+  await drawn();                                                 // the tabs find their places
   await page.click("#tab-sheet");
   await page.waitFor(() => {
     const spare = document.querySelector("#osmd").clientWidth - window.video2notes.sheet.drawing.width;
