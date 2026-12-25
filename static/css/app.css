@@ -781,7 +781,7 @@ button { cursor: pointer; }
 }
 .toggle:hover { border-color: rgba(255, 255, 255, 0.34); }
 .toggle[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--night); }
-.loop { display: inline-flex; align-items: center; gap: 8px; }
+.loop { display: inline-flex; flex-direction: row-reverse; align-items: center; gap: 8px; }      /* the button stays where it is when the bars come in beside it */
 .loop-range { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-faint); white-space: nowrap; }
 .loop-range input {
   width: 46px; height: 30px; text-align: center;
@@ -834,10 +834,8 @@ kbd {
   .studio .stepper button { min-width: 41px; }             /* one of them lies under its neighbour */
   .home { min-width: 40px; justify-content: center; }
 }
-@media (max-width: 1060px) {
-  /* The line to play with keeps to play, the clock and the overview; the rest unfolds above it. */
-  .transport { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
-  .transport-line { flex: none; }
+/* The bar at the bottom: what isn't needed all the time folds away behind a button. */
+@media (max-width: 1160px) {
   .transport-more { display: inline-grid; position: relative; }
   .transport-more[aria-expanded="true"] { background: rgba(255, 255, 255, 0.1); color: var(--ink); }
   /* Something in there is switched on. */
@@ -859,8 +857,34 @@ kbd {
 @media (max-width: 900px), (max-width: 1000px) and (max-height: 500px) {
   .studio-head { min-height: 48px; gap: 8px; padding-top: 4px; padding-bottom: 4px; }
   .home { padding: 0 6px 0 2px; }
+}
+/* On a tablet and in a narrow window that is what one sets once: the metronome and the
+   volume. They unfold into a row above, ended by an empty line as wide as the bar. */
+@media (min-width: 701px) and (max-width: 1160px) and (min-height: 501px), (min-width: 1001px) and (max-width: 1160px) {
+  .transport { flex-wrap: wrap; row-gap: 5px; }
+  .transport-line, .transport-extras { display: contents; }
+  .transport-more { order: 1; }
+  .transport:has(> .open)::before { content: ""; order: -1; flex-basis: 100%; }
+  #metronome, .volume { order: -2; }
+  #metronome { margin-left: auto; }
+  .transport-extras:not(.open) > :is(#metronome, .volume) { display: none; }
+}
+@media (min-width: 701px) and (max-width: 900px) and (min-height: 501px) {
+  .hand-toggles { order: -2; }
+  .transport-extras:not(.open) > .hand-toggles { display: none; }
+}
+/* On a phone it is all but play, the clock and the overview. */
+@media (max-width: 700px), (max-width: 1000px) and (max-height: 500px) {
+  .transport { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
+  .transport-line { flex: none; }
   .song-title { font-size: 1.2rem; }
   .head-end { flex: none; gap: 4px; }
+  .loop { order: 1; margin-left: auto; }
+}
+@media (max-width: 700px), (max-width: 780px) and (max-height: 500px) {
+  /* A row of its own, also while there is only the button in it: nothing moves when the bars come in beside it. */
+  .loop { flex: 1 0 100%; flex-direction: row; min-height: 40px; }
+  .transport-extras .volume, .volume input { flex: 1; }
   .song-panel { right: 0; width: 360px; }
   .pane-bar { padding: 2px max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left)); }
 
@@ -943,7 +967,6 @@ kbd {
   .clock-total { display: none; }
   .clock { min-width: 34px; }
   .home .brand-mark { display: none; }
-  .transport-extras .volume, .volume input { flex: 1; }
 }
 @media (max-width: 400px) {
   .view-switch button { padding: 0 11px; }                 /* leaves some more of the title */

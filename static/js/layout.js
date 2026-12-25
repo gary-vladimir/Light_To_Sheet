@@ -89,11 +89,11 @@ fold($("song-more"), $("song-panel"), { floating: true });
 fold($("notation-more"), $("notation"));
 fold($("transport-more"), $("transport-extras"));
 
-// The button tells when something behind it is switched on.
+// The button tells when something behind it is switched on. What that is depends on the room (app.css).
 function markExtras() {
-  const changed = $("loop").getAttribute("aria-pressed") === "true" || player.metronome || $("speed").value !== "1"
-    || !player.hands.L || !player.hands.R;
-  $("transport-more").classList.toggle("in-use", changed);
+  const behind = player.metronome || (small.matches && !(player.hands.L && player.hands.R))
+    || (phone.matches && ($("loop").getAttribute("aria-pressed") === "true" || $("speed").value !== "1"));
+  $("transport-more").classList.toggle("in-use", behind);
 }
 new MutationObserver(markExtras).observe($("transport-extras"), { subtree: true, attributeFilter: ["aria-pressed"] });
 $("speed").addEventListener("change", markExtras);
@@ -197,5 +197,5 @@ function place() {
   if (menu) $("notation").append($("reset-notation")); else $("notation-more").after($("reset-notation"));
   arrange();
 }
-for (const query of [small, phone, upright]) query.addEventListener("change", place);
+for (const query of [small, phone, upright]) query.addEventListener("change", () => { place(); markExtras(); });
 place();
