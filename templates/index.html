@@ -344,6 +344,32 @@
     <dl class="keys-list" id="keys-list"></dl>
     <form method="dialog"><button class="quiet-btn">Close</button></form>
   </dialog>
+
+  <!-- The music stand: the score alone, in pages to turn (stand.js). -->
+  <dialog class="stand" id="stand" aria-label="Music stand">
+    <div class="stand-screen" id="stand-screen">
+      <div class="stand-sheets" id="stand-sheets" tabindex="-1" autofocus>
+        <button type="button" class="stand-turn" id="stand-back" aria-label="Previous page"></button>
+        <button type="button" class="stand-turn" id="stand-on" aria-label="Next page"></button>
+        <p class="stand-status" id="stand-status" role="status"></p>
+      </div>
+      <div class="stand-tools" id="stand-tools" role="toolbar" aria-label="Music stand">
+        <button type="button" id="stand-close" aria-label="Close the music stand" title="Close (Esc)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        <button type="button" id="stand-smaller" aria-label="Smaller notes" title="Smaller notes (−)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.6 16.4V8.2"/><ellipse cx="11.2" cy="16.4" rx="2.5" ry="1.8" transform="rotate(-20 11.2 16.4)"/></svg></button>
+        <button type="button" id="stand-larger" aria-label="Larger notes" title="Larger notes (+)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.6 17.6V3.6"/><ellipse cx="11.4" cy="17.6" rx="4.3" ry="3.1" transform="rotate(-20 11.4 17.6)"/></svg></button>
+        <output class="stand-number" id="stand-number"></output>
+        <button type="button" id="stand-dark" aria-pressed="false" aria-label="Dark paper" title="Dark paper (D)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path class="solid" d="M12 4a8 8 0 0 1 0 16z"/></svg></button>
+        <button type="button" id="stand-play" aria-label="Play" title="Play (P)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="solid" id="stand-play-icon" d="M7 4l14 8-14 8z"/></svg></button>
+      </div>
+      <!-- Where the score is engraved before it is cut into pages. -->
+      <div class="stand-strip" id="stand-strip" aria-hidden="true"><div id="stand-osmd"></div></div>
+    </div>
+  </dialog>
 </div>
 
 <script type="module" src="/static/js/main.js"></script>

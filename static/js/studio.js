@@ -23,6 +23,7 @@ import { SheetView } from "./sheet.js";
 export const state = {
   job: null,         // the open job, as the server sent it
   dirty: true,       // something moved: draw the next frame even when not playing
+  covered: false,    // the music stand is in front: the studio needn't draw itself
   history: [],       // corrections as they were before each change, for Undo
 };
 
@@ -287,9 +288,11 @@ for (const type of ["state", "seek", "ended", "hands", "loop"]) {
 function frame() {
   if (scene() === "studio" && (player.playing || state.dirty)) {
     state.dirty = false;
-    roll.draw();
-    overview.draw();
-    sheet.setTime(player.time, player.playing);
+    if (!state.covered) {
+      roll.draw();
+      overview.draw();
+      sheet.setTime(player.time, player.playing);
+    }
     emit("frame", player.time);
   }
   requestAnimationFrame(frame);

@@ -126,6 +126,7 @@ export class SheetView {
 
   clear() {
     this._generation++;
+    this.xml = "";
     this.bars = [];
     this.heads = new Map();
     this._setHovered(null);
@@ -311,7 +312,7 @@ export class SheetView {
     return [lo, clamp((time - times[lo]) / (next - times[lo]), 0, 1)];
   }
 
-  /** Where a moment is on the page: { index, x }, the bar and how far along the line; null before the first bar. */
+  /** Where a moment is on the page: { index, part, x }, the bar, how much of it is over, and how far along the line; null before the first bar. */
   place(time) {
     const [index, fraction] = this._barAt(time);
     const bar = this.bars[index];
@@ -321,7 +322,7 @@ export class SheetView {
     let k = 0;
     while (k < a.length - 2 && a[k + 1][0] <= rel) k++;
     const span = a[k + 1][0] - a[k][0];
-    return { index, x: a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0) };
+    return { index, part: fraction, x: a[k][1] + (span > 0 ? ((rel - a[k][0]) / span) * (a[k + 1][1] - a[k][1]) : 0) };
   }
 
   /** Move the playhead to a time; scrolls the page along while playing. */
