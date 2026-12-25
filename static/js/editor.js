@@ -12,7 +12,7 @@
 // The song still moves under all this: with the wheel, by dragging on the keys,
 // with two fingers, or by going on to the edge of the picture.
 
-import { $, clamp, isBlack, recall, remember } from "./util.js";
+import { $, clamp, isBlack, press, recall, remember } from "./util.js";
 import { correct, freeId, hint, noteOf, now, preview, say } from "./corrections.js";
 import { add, asRead, limitsOf, nameOf, reshape } from "./edits.js";
 import { shortcut } from "./keys.js";
@@ -399,7 +399,7 @@ export function setAdding(on) {
     player.pause();
     // The video shows where a note is missing, also before the first one and after the last.
     putBack = underneath();
-    const how = `${touch.matches ? "Tap" : "Click"} where a note is missing. Drag up for a longer one.`;
+    const how = `${press()} where a note is missing. Drag up for a longer one.`;
     const told = recall("adding.told", 0);
     if (!hint(how) && told < 3) {                        // no room in the bar: said over the roll, until it is known
       say(how, 5000);

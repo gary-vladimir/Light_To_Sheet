@@ -49,6 +49,9 @@ export function debounce(fn, ms) {
 
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+/** What one does with something on the screen, to begin a sentence with. */
+export const press = () => (window.matchMedia("(pointer: coarse)").matches ? "Tap" : "Click");
+
 export const reducedMotion = () =>
   window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 

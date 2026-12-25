@@ -11,7 +11,7 @@
 // of corrections from it with edits.js, and hands that to correct().
 
 import { updateJob } from "./api.js";
-import { $, forget, recall, remember } from "./util.js";
+import { $, forget, press, recall, remember } from "./util.js";
 import { FIRST_ADDED, History, copyOf, corrected, countEdits, describeEdits, difference, openDoubts, removedNotes, sameEdits } from "./edits.js";
 import { fold } from "./fold.js";
 import { shortcut } from "./keys.js";
@@ -221,8 +221,7 @@ holdScore(() => {
 });
 
 // ---- the bar above the roll ---------------------------------------------------
-const touch = window.matchMedia("(pointer: coarse)");
-const usual = () => (countEdits(now.edits) ? "" : `${touch.matches ? "Tap" : "Click"} a note to correct it`);
+const usual = () => (countEdits(now.edits) ? "" : `${press()} a note to correct it`);
 let advice = null, about = null, sayTimer = 0;
 
 /** Something to tell, over the roll and the score, for a while or (without ms) until something else happens. */

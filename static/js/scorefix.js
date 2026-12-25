@@ -3,7 +3,7 @@
 // the score itself is engraved again a moment later, so several notes can be
 // fixed in a row and the page is redrawn once for all of them.
 
-import { $ } from "./util.js";
+import { $, press } from "./util.js";
 import { correct, noteOf, now, onCorrected } from "./corrections.js";
 import { asIn, copyOf, difference, remove, reshape } from "./edits.js";
 import { shortcut } from "./keys.js";
@@ -64,10 +64,9 @@ function hover(head) {
   const note = head && noteOf(head.id);
   if (!note) { hideTip(); return; }
   const box = $("paper").getBoundingClientRect();
-  const click = note.removed ? "Click to put it back"
-    : tool === "remove" ? "Click to remove it"
-    : `Click to move it to the ${note.hand === "L" ? "right" : "left"} hand`;
-  showTip(note, box.left + head.x + head.w / 2, box.top + head.y, { hint: fixing ? click : "" });
+  const what = note.removed ? "put it back" : tool === "remove" ? "remove it"
+    : `move it to the ${note.hand === "L" ? "right" : "left"} hand`;
+  showTip(note, box.left + head.x + head.w / 2, box.top + head.y, { hint: fixing ? `${press()} to ${what}` : "" });
 }
 $("paper-wrap").addEventListener("scroll", hideTip, { passive: true });
 player.addEventListener("state", hideTip);               // the notes move on under the pointer
