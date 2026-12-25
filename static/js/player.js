@@ -126,10 +126,16 @@ export class Player extends EventTarget {
     if (on) this._silence(); else this._next = this._firstAt(this._clock());
   }
 
+  /** Get the sound going. Browsers want a click, a tap or a key on the page for that. */
+  wake() {
+    const ctx = this._audio();
+    if (ctx.state !== "running") ctx.resume();
+    return ctx;
+  }
+
   /** Sound a key right now, whatever the song is doing. Returns a function that lets it go. */
   strike(midi, strength = 1, length = 8) {
-    const ctx = this._audio();
-    if (ctx.state === "suspended") ctx.resume();
+    const ctx = this.wake();
     const voice = this._piano.play(midi, ctx.currentTime, length, strength);
     return () => voice && voice.stop();
   }
@@ -166,7 +172,7 @@ export class Player extends EventTarget {
 
   get duration() { return Math.max(this.end - this.start, 0); }
 
-  _emit(type) { this.dispatchEvent(new Event(type)); }
+  _emit(type, more = {}) { this.dispatchEvent(Object.assign(new Event(type), more)); }
 
   _audio() {
     if (!this._ctx) {
@@ -187,8 +193,9 @@ export class Player extends EventTarget {
     if (this.playing || !this.notes.length) return;
     const ctx = this._audio();
     if (ctx.state === "suspended") await ctx.resume();
-    if (this._time >= this.end - 0.05) this._time = this.start;
-    if (this.loop && this._time >= this.loop[1] - 0.05) this._time = this.loop[0];
+    if (this.playing) return;                                 // asked twice while the sound was waking up
+    if (this._time >= this.end - 0.05) this.seek(this.start);
+    if (this.loop && this._time >= this.loop[1] - 0.05) this.seek(this.loop[0]);
     this._anchor(this._time, 0.06);
     this._rewind(this._time);
     this.playing = true;
@@ -208,7 +215,8 @@ export class Player extends EventTarget {
 
   toggle() { return this.playing ? this.pause() : this.play(); }
 
-  seek(t) {
+  /** Go to t. The "seek" that follows says { round } when it was the loop coming round by itself. */
+  seek(t, round = false) {
     t = Math.min(Math.max(t, this.start), this.end);
     if (this.holdAt != null && this.holdAt < t) this.holdAt = null;       // that moment has been skipped
     if (this.playing && !this.stalled) {
@@ -218,7 +226,7 @@ export class Player extends EventTarget {
     } else {
       this._time = t;
     }
-    this._emit("seek");
+    this._emit("seek", { round });
   }
 
   setRate(rate) {
@@ -266,7 +274,7 @@ export class Player extends EventTarget {
     if (this.stalled) return;
     const now = this._clock();
     if (this.loop && now >= this.loop[1]) {
-      this.seek(this.loop[0]);
+      this.seek(this.loop[0], true);
       return this._schedule();
     }
     if (now >= this.end) {

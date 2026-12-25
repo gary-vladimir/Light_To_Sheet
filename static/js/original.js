@@ -14,6 +14,7 @@ import { $, clock, recall, remember } from "./util.js";
 import { currentView } from "./layout.js";
 import { shortcut } from "./keys.js";
 import { currentDoc, on, player, roll, state } from "./studio.js";
+import { setSpeed } from "./transport.js";
 import { shareAfter, shareAt } from "./views.js";
 import { Duet, sameLength, youtubeId } from "./duet.js";
 import { Outlines } from "./outlines.js";
@@ -453,8 +454,7 @@ on("frame", () => {
   if (outlines && !player.playing) outlines.draw();      // something else has changed: a note, or which one is chosen
   if (video.state === "playing" && video.rates && !video.rates.includes(player.rate)) {
     // A few videos on YouTube know only one speed.
-    $("speed").value = "1";
-    player.setRate(1);
+    setSpeed(1);
     say("This video can't be slowed down.");
   }
   duet.tick();

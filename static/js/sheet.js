@@ -11,6 +11,7 @@
 import { clamp } from "./util.js";
 import { engraverThere, loadEngraver, newEngraver } from "./engraver.js";
 import { Follower } from "./follow.js";
+import { toPaper, toScreen } from "./housestyle.js";
 
 // On paper the hands keep their colours, darkened to read on cream.
 const MARK_COLOR = { L: "#1466b8", R: "#c4560d", removed: "#b9b3a4" };
@@ -58,7 +59,8 @@ export class SheetView {
     if (alone) return;
     window.addEventListener("beforeprint", () => this._toPages());
     window.addEventListener("afterprint", () => this._fromPages());
-    new ResizeObserver(() => this._resized()).observe(els.wrap);
+    this._room = new ResizeObserver(() => this._resized());
+    this._room.observe(els.wrap);
   }
 
   /**
@@ -176,15 +178,15 @@ export class SheetView {
     if (!this.xml || !width) return;
     const zoom = this.zoom(width);
     this._put(() => {
-      this._draw(zoom);
+      this._draw((osmd) => toScreen(osmd, zoom));
       const drawing = { xml: this.xml, width, zoom, nodes: [...this.els.host.childNodes], ...this._measure() };
       if (!this.alone) this._kept = [drawing, ...this._kept].slice(0, KEPT);
       return drawing;
     });
   }
 
-  /** Have the engraver draw the newest notes; what is on the paper is taken off, but not destroyed. */
-  _draw(zoom, pages = false) {
+  /** Have the engraver draw the newest notes, set by layOut; what is on the paper is taken off, but not destroyed. */
+  _draw(layOut) {
     if (!this.osmd) this.osmd = newEngraver(this.els.host, { title: this.title });
     if (this._read !== this.xml) {
       this._read = "";
@@ -193,9 +195,7 @@ export class SheetView {
     }
     this.els.host.replaceChildren();
     this.osmd.drawer = null;                                     // it would empty the drawing before
-    this.osmd.setPageFormat(pages ? "A4_P" : "Endless");
-    this.osmd.EngravingRules.TitleTopDistance = pages ? 5 : 2;   // on a screen the room is for the music
-    this.osmd.zoom = zoom;
+    layOut(this.osmd);
     this.osmd.render();
   }
 
@@ -449,7 +449,7 @@ export class SheetView {
     // all. This class shows it at the width of an A4 sheet meanwhile.
     document.documentElement.classList.add("printing");
     try {
-      this._draw(1, true);
+      this._draw(toPaper);
     } catch (err) {
       console.error(err);
     }
@@ -460,7 +460,10 @@ export class SheetView {
     this._paged = false;
     document.documentElement.classList.remove("printing");
     this.els.host.replaceChildren(...(this.drawing ? this.drawing.nodes : []));
-    this._resized();
+    // For a moment longer the browser counts with the width of the pages.
+    // Observed anew, the paper's true size comes with the next frame.
+    this._room.unobserve(this.els.wrap);
+    this._room.observe(this.els.wrap);
   }
 
   /** Print the score (or save it as a PDF from the print dialog). */
