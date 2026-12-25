@@ -8,6 +8,7 @@
 // that has been summed up is played once more; then the two are compared.
 
 import { $, clamp, midiName, recall, reducedMotion, remember } from "./util.js";
+import { keepAwake } from "./awake.js";
 import { barAt, barStarts } from "./bars.js";
 import { shortcut } from "./keys.js";
 import { keysToShow, slideTo } from "./key-window.js";
@@ -68,7 +69,7 @@ function open() {
   sizes.observe($("roll"));
   overview.lane = lane;
   overview.canvas.addEventListener("pointermove", tellBar);
-  undo = [roll.addLayer(layer), () => {
+  undo = [keepAwake(), roll.addLayer(layer), () => {
     sizes.disconnect();
     overview.lane = null;
     overview.canvas.removeEventListener("pointermove", tellBar);
@@ -83,6 +84,7 @@ function open() {
 
 function close() {
   if (!steps) return;
+  if (player.waiting) player.pause();  // the silence lasts, instead of the song running off
   clearTimeout(timer);
   steps.stop(waited);
   save();
