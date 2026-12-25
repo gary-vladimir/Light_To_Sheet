@@ -50,9 +50,8 @@ async function json(path, options) {
   return body;
 }
 
-export const getConfig = () => json("/api/config");
 export const listJobs = () => json("/api/jobs");
-export const getJob = (id) => json(`/api/jobs/${id}`);
+export const getJob = (id, signal) => json(`/api/jobs/${id}`, { signal });
 export const deleteJob = (id) => json(`/api/jobs/${id}`, { method: "DELETE" });
 export const updateJob = (id, body) => json(`/api/jobs/${id}`, {
   method: "PATCH",
