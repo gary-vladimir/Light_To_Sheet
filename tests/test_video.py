@@ -8,11 +8,13 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
-from src import video, video_downloader
+from src import survey, video, video_downloader
 from src.errors import DownloadFailedError, NotPianoError
 from src.turns import Turns
 from src.video import VideoInfo
@@ -25,6 +27,44 @@ from tests.conftest import needs_ffmpeg
 ])
 def test_a_video_is_looked_at_in_as_many_pixels_whichever_way_it_is_held(size, looked_at):
     assert VideoInfo("", *size, fps=30, duration=10).analysis_size() == looked_at
+
+
+# ---------------------------------------------------------------------------
+# Frames from all over a video
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("still", [False, True])
+def test_a_burst_gives_its_frames_back_as_they_were(still):
+    frames = np.random.default_rng(1).integers(0, 256, (13, 36, 64, 3), dtype=np.uint8)
+    as_they_were = frames.copy()
+    burst = survey.Burst(frames, still)
+    assert (burst.ends == as_they_were[[0, -1]]).all() and not burst.frozen
+    if not still:
+        assert (burst.frames() == as_they_were).all()
+        assert (burst.frames() == as_they_were).all()           # and as often as somebody asks
+
+
+@pytest.mark.parametrize("still, share", [(False, 0.5), (True, 0.3)])
+def test_the_frames_from_all_over_a_video_are_never_all_in_memory(monkeypatch, still, share):
+    """Those of a recording in full size would take 700 MB, a third of what the server has for everybody."""
+    picture = np.random.default_rng(2).integers(0, 200, (360, 640, 3), dtype=np.uint8)
+    taken = []
+
+    def grab(path, start, count, *_):
+        frames = np.repeat(picture[None], count, axis=0)
+        for i in range(count):
+            frames[i, 100 + 4 * i:160 + 4 * i, 200:240] = 250    # a block falls over a still picture
+        taken.append(frames.nbytes)
+        return frames
+
+    monkeypatch.setattr(survey, "grab_burst", grab)
+    monkeypatch.setattr(survey, "_WORKERS", 2)
+    tracemalloc.start()
+    samples = survey.sample_video(VideoInfo("", 640, 360, fps=30, duration=100), still=still)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len(samples.bursts) == len(taken) == survey.BURST_COUNT
+    assert most < share * sum(taken)
 
 
 # ---------------------------------------------------------------------------

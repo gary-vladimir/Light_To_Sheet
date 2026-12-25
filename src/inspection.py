@@ -39,7 +39,7 @@ def inspect_video(path: str, tilt: float | None = None) -> tuple[dict, np.ndarra
         "duration": round(info.duration, 3), "found": None,
     }
     try:
-        plate = sample_video(info).plate
+        plate = sample_video(info, still=True).plate
     except NoFallingNotes:
         return about, None
     about["found"] = find_in(plate, tilt)
