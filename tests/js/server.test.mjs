@@ -98,6 +98,20 @@ test("our server may say that something isn't there just now: it is asked again,
   }
 });
 
+test("what the server has waited for in vain isn't asked for again at once", async () => {
+  const { server } = make(async () => true);
+  server.answered();
+  let sent = 0;
+  const slowly = (answer) => async () => { sent++; await new Promise((r) => setTimeout(r, 20000)); return answer(); };
+  const ours = watch(server.patiently(slowly(() => json(503, { error: "Not now" }))));
+  await pass(20500);
+  assert.deepEqual([ours.value?.status, sent], [503, 1]);
+  sent = 0;
+  const theirs = watch(server.patiently(slowly(() => page(503))));
+  await pass(62000);
+  assert.deepEqual([theirs.value?.status, sent], [503, 3], "the platform may have looked for a server all that time");
+});
+
 test("a file that came from elsewhere says nothing about the server", async () => {
   const { server } = make(() => new Promise(() => {}));
   const got = watch(server.patiently(async () => from("/static/sample/song.mp4", new Response("a video"))));
