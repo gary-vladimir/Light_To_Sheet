@@ -93,13 +93,18 @@ def test_measuring_a_song(song, monkeypatch, tmp_path):
     kept[0] = {**kept[0], "unsure": True}
     changed = replace(result, document={**result.document, "detected": kept, "maybe": [doubt]})
     monkeypatch.setattr(benchmark, "_transcribe", lambda path: (changed, decoded))
+    pictures = tmp_path / "pictures"
+    pictures.mkdir()
+    for old in ("A-song-invented-1.png", "A-song-too-missed-1.png"):
+        (pictures / old).write_text("")
 
-    out = benchmark.measure(str(tmp_path / "A song.mp4"), str(tmp_path / "pictures"))
+    out = benchmark.measure(str(tmp_path / "A song.mp4"), str(pictures))
     assert [key for _, key, _ in out["missed"]] == [benchmark.midi_name(lost.midi)]
     assert (out["invented"], out["off"]) == ([], [])
     assert (out["doubts"], out["asked"]) == (2, 1)              # the doubt is about the block it missed
     assert out["notes"] == len(result.document["notes"]) and out["bars"] > 0
-    assert os.listdir(tmp_path / "pictures") == ["A-song-missed-1.png"]
+    # Its own pictures of an earlier run are gone, another song's are not.
+    assert sorted(os.listdir(pictures)) == ["A-song-missed-1.png", "A-song-too-missed-1.png"]
     json.dumps(out)                                             # it can be saved
 
 

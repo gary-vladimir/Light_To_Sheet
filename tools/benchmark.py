@@ -159,8 +159,6 @@ def draw(picture: blocks.Picture, notes: list[Block], found: blocks.Findings, na
     what it made of a block that is off.
     """
     os.makedirs(os.path.dirname(os.path.abspath(name)), exist_ok=True)
-    for old in glob.glob(glob.escape(name) + "-*-[0-9].png"):       # an earlier run may have found more
-        os.remove(old)
     kinds = {
         "missed": [(b, None) for b in found.missed],
         "invented": [(n, None) for n in found.invented],
@@ -168,6 +166,8 @@ def draw(picture: blocks.Picture, notes: list[Block], found: blocks.Findings, na
     }
     written = []
     for kind, places in kinds.items():
+        for old in glob.glob(glob.escape(f"{name}-{kind}-") + "*.png"):     # an earlier run may have found more
+            os.remove(old)
         cells = [_cell(picture, notes, place, instead) for place, instead in places]
         size = IN_A_ROW * ROWS
         for page in range(0, len(cells), size):
@@ -467,9 +467,10 @@ def main(arguments: list[str] | None = None) -> int:
         except ValueError as e:                 # better now than after a minute of reading videos
             parser.error(f"{file}: {e}")
 
-    print(f"Reading {len(paths)} {'song' if len(paths) == 1 else 'songs'}, {options.jobs} at once ...", file=sys.stderr)
+    jobs = max(1, min(options.jobs, len(paths)))
+    print(f"Reading {len(paths)} {'song' if len(paths) == 1 else 'songs'}, {jobs} at once ...", file=sys.stderr)
     began = time.time()
-    results = run(paths, max(options.jobs, 1), options.pictures)
+    results = run(paths, jobs, options.pictures)
     print(f"{time.time() - began:.0f} seconds\n", file=sys.stderr)
 
     file = os.path.join(options.folder, SAVED)
