@@ -37,7 +37,7 @@ export async function listen(hear, changed) {
         if (message) hear(message, input.id);
       };
     }
-    const now = connected.map((input) => input.name || "MIDI keyboard").filter((name) => !PLUMBING.test(name));
+    const now = connected.map((input) => input.name || "your digital piano").filter((name) => !PLUMBING.test(name));
     if (names && now.join("\n") === names.join("\n")) return;       // ports also report being opened and closed
     if (names && now.length < names.length) hear({ quiet: true });  // its keys can't be let go any more
     names = now;

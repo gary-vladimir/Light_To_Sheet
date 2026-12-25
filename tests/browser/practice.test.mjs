@@ -13,13 +13,16 @@ before(async () => {
 });
 after(() => browser.close());
 
-/** Runs in the page before anything else: a browser with a keyboard, which window.piano plays. */
+/** Runs in the page before anything else: a browser with a digital piano, which window.piano plays. It has to be asked, once. */
 function plugIn() {
   const input = { id: "1", name: "Test Piano", state: "connected", onmidimessage: null };
   const send = (...data) => input.onmidimessage?.({ data: new Uint8Array(data) });
   window.piano = { down: (midi) => send(0x90, midi, 80), up: (midi) => send(0x80, midi, 0) };
   const access = { inputs: new Map([["1", input]]), onstatechange: null };
-  Object.defineProperty(navigator, "requestMIDIAccess", { value: async () => access });
+  let state = "prompt";
+  Object.defineProperty(navigator, "requestMIDIAccess", { value: async () => { state = "granted"; return access; } });
+  navigator.permissions.query = async () => ({ state });
+  window.piano.plug = (state) => { input.state = state; access.onstatechange(); };
 }
 
 const look = () => page.eval(() => {
@@ -56,10 +59,29 @@ const play = (list, { slowBar = -1, pause = 0 } = {}) => page.eval(async (list, 
 const space = async () => { await page.eval(() => document.activeElement.blur()); await page.key(" "); };
 
 let bare;
-test("the first notes start the song, and it waits for the next ones", async () => {
+test("somebody who plays and isn't heard is told so, and how to go on", async () => {
   bare = await extras();
+  await page.click("#hand-L");                          // muted, which nothing would show while practising
   await page.click("#practice-open");
-  await says(/Listening to Test Piano/);
+  await says(/^Click the marked keys to begin\.$/);
+  assert.deepEqual([await isShown("#hand-L"), await isShown("#practice-lead"), await page.eval(() => window.video2notes.player.hands)],
+    [false, true, { L: true, R: true }], "one choice of hands");
+  // Nine seconds later, without waiting for them.
+  await page.eval(() => {
+    const { now } = performance;
+    performance.now = () => now.call(performance) + 9000;
+    window.video2notes.state.dirty = true;
+  });
+  await says(/^This page can't hear your piano\. Click .* or switch off Wait for me/);
+  await page.click("#practice-wait");
+  await says(/^Press play and play along/);
+  await page.click("#practice-wait");
+  await page.click("#practice-midi");
+  await says(/^Listening to Test Piano\. Play the marked keys/);
+  assert.equal(await isShown("#practice-midi"), false);
+});
+
+test("the first notes start the song, and it waits for the next ones", async () => {
   const [first, second, third] = await moments();
   assert.deepEqual([(await look()).playing, (await look()).hold], [false, first.t]);
   await play([first]);
@@ -83,6 +105,13 @@ test("a key lights up in the colour of the hand, any other one in none", async (
   assert.ok(["#ff8a3d", "#c9682a"].includes(right.lit[0][1]) && right.lit[0][1] !== wrong.lit[0][1]);
   await page.eval((midi) => window.piano.up(midi), key);
   assert.equal((await look()).lit.length, 0);
+});
+
+test("a piano that goes away is missed, and heard again when it is back", async () => {
+  await page.eval(() => window.piano.plug("disconnected"));
+  await says(/^Test Piano isn't connected any more\. .* click the marked keys\.$/);
+  await page.eval(() => window.piano.plug("connected"));
+  await says(/^Waiting for/);
 });
 
 test("in the end it says what was hard, the next time too, and repeats that more slowly", async () => {
@@ -129,6 +158,7 @@ test("switched off, nothing of it stays", async () => {
   await page.click("#practice-done");
   assert.deepEqual([(await look()).hold, await isShown("#practice-bar")], [null, false]);
   assert.deepEqual(await extras(), bare);
+  assert.deepEqual(await page.eval(() => window.video2notes.player.hands), { L: false, R: true }, "and the left hand is muted again");
 });
 
 test("nothing went wrong on the way", () => assert.deepEqual(page.problems, []));
