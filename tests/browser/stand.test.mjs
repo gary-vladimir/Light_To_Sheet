@@ -66,7 +66,8 @@ test("no line of the score is cut, on a phone, a tablet and a laptop", async () 
             const box = [Math.min(...ink.map((r) => r.left)), Math.min(...ink.map((r) => r.top)), Math.max(...ink.map((r) => r.right)), Math.max(...ink.map((r) => r.bottom))];
             if (box[0] < left - 1 || box[1] < free || box[2] > right + 1 || box[3] > area.bottom + 1) cut.push(box.map(Math.round));
             free = box[3] - 1;
-            numbers.push(...[...line.children].map((el) => el.textContent.trim()).filter((text) => /^\d+$/.test(text)).map(Number));
+            const texts = [...line.querySelectorAll(":scope > .vf-text")];          // those of the fingers belong to the staves
+            numbers.push(...texts.map((el) => el.textContent.trim()).filter((text) => /^\d+$/.test(text)).map(Number));
           }
         }
         return { cut, numbers, last: document.querySelector("#stand-on").getAttribute("aria-disabled") === "true" };

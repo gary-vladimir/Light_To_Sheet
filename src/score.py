@@ -66,6 +66,7 @@ class Segment:
     line: int | None = None
     rolled: bool = False                    # an arpeggio sign: spread from the bottom up
     fermata: bool = False
+    fingers: tuple[int, ...] = ()           # the finger printed at each pitch, 0 for none
 
     @property
     def is_rest(self) -> bool:
