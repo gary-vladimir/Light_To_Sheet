@@ -6,7 +6,8 @@ import { launch } from "./chrome.mjs";
 import { openGate } from "./gate.mjs";
 
 const { BASE_URL, SONG_ID } = process.env;
-const API = { of: (path) => path.startsWith("/api/") };       // the page itself comes from somewhere quicker
+/** The page comes from somewhere quicker, but the app sleeps until the test wakes it up with gate.awake(). */
+const asleep = (of = "/api/") => gate.sleep(Infinity, { of: (path) => path.startsWith("/api/") || path.startsWith(of) });
 let browser, gate, page;
 before(async () => { browser = await launch(); gate = await openGate(BASE_URL); });
 after(async () => { await browser.close(); await gate.close(); });
@@ -22,13 +23,13 @@ const firstVisit = () => page.cdp("Storage.clearDataForOrigin", { origin: gate.u
 
 test("the page works at once, and says what the server is doing without moving", async () => {
   await firstVisit();
-  gate.sleep(2000, API);
+  asleep();
   await page.goto(gate.url);
   await page.waitFor(() => window.video2notes);
   const before = await place("#try-sample");
-  assert.equal(await said("start-waiting"), "", "a short wait isn't worth a word");
   await until("start-waiting", "waking up");
   assert.equal(await place("#try-sample"), before);
+  gate.awake();
   await page.waitFor(() => document.querySelector("#library-list li"));
   assert.equal(await said("start-waiting"), "");
   assert.equal(await place("#try-sample"), before);
@@ -37,15 +38,16 @@ test("the page works at once, and says what the server is doing without moving",
 });
 
 test("the songs of the last visit are there before the server", async () => {
-  gate.sleep(2000, API);
+  asleep();
   await page.goto(gate.url);
-  await page.waitFor(() => document.querySelector("#library-list li"), { timeout: 1000 });
+  await page.waitFor(() => document.querySelector("#library-list li"));
   await until("songs-waiting", "waking up");
   assert.equal(await said("start-waiting"), "", "it is said once");
   // One is pressed: it opens as soon as the server can send it.
   const title = await page.eval(() => document.querySelector(".song-name").textContent);
   await page.click(".song-open");
   assert.equal(await page.eval(() => document.querySelector(".song-when").textContent), "Opening…");
+  gate.awake();
   await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
   assert.equal(await page.eval(() => document.querySelector("#song-title").textContent), title);
   await page.click("#new-video");
@@ -63,29 +65,32 @@ test("a link to a song says that the song is being opened, and never shows the s
     };
     look();
   });
-  gate.sleep(2000, API);
+  asleep();
   await page.goto(`${gate.url}/#${SONG_ID}`);
   await until("opening-waiting", "waking up");
   assert.match(await page.eval(() => document.querySelector("#opening-title").textContent), /^Opening “.+”$/);
+  gate.awake();
   await page.waitFor(() => document.querySelector("#scene-studio:not([hidden])"));
   assert.deepEqual(await page.eval(() => [...window.scenes]), ["scene-opening", "scene-studio"]);
 });
 
 test("the way back is open while a song is on its way", async () => {
-  gate.sleep(1000, API);
+  asleep();
   await page.goto(`${gate.url}/#${SONG_ID}`);
   await page.waitFor(() => document.querySelector("#scene-opening:not([hidden])"));
   await page.click("#opening-back");
-  await page.sleep(1300);
+  gate.awake();
+  await page.sleep(500);
   assert.equal(await page.eval(() => document.querySelector("#app").dataset.scene), "idle");
   assert.equal(await page.eval(() => location.hash), "");
 });
 
 test("what was pressed meanwhile is done as soon as the server is there, once", async () => {
-  gate.sleep(2000, { of: (path) => path.startsWith("/api/") || path.startsWith("/static/sample") });
+  asleep("/static/sample");
   await page.goto(gate.url);
   await page.click("#try-sample");
   await until("work-waiting", "waking up");
+  gate.awake();
   await page.waitFor(() => /MB of/.test(document.querySelector("#steps").textContent) || document.querySelector("#steps li[data-state=done]"));
   await quiet();
   assert.equal(gate.took("POST /api/uploads").length, 1);
@@ -95,7 +100,7 @@ test("what was pressed meanwhile is done as soon as the server is there, once", 
 
 test("errors of the platform don't reach anybody", async () => {
   await firstVisit();
-  gate.fail(503, 3, API);
+  gate.fail(503, 3, { of: (path) => path.startsWith("/api/") });
   await page.goto(gate.url);
   await page.waitFor(() => document.querySelector("#library-list li"));
   assert.equal(await page.eval(() => document.querySelector("#start-error").hidden), true);

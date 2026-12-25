@@ -6,6 +6,7 @@
 //   const gate = await openGate(BASE_URL);
 //   await page.goto(gate.url);
 //   gate.sleep(7000);                  // the next request wakes the app up; all wait until it is there
+//   gate.sleep();                      // the same, until gate.awake()
 //   gate.fail(503, 4);                 // the next four requests are answered by the platform
 //   gate.away();                       // no connection at all
 //   gate.awake();                      // back to normal
@@ -37,7 +38,7 @@ export async function openGate(target) {
       if (gone) { request.socket.destroy(); return; }
       if (asleep) {
         wakes ||= new Promise((there) => {
-          const timer = setTimeout(() => wake(), asleep);
+          const timer = asleep < Infinity ? setTimeout(() => wake(), asleep) : 0;
           wake = () => { clearTimeout(timer); asleep = 0; wakes = null; wake = () => {}; there(); };
         });
         await wakes;
@@ -54,11 +55,12 @@ export async function openGate(target) {
       answer.writeHead(404, { "Cache-Control": "no-store" }).end("This version is gone.");
       return;
     }
+    // The switched-off service worker comes in place of the real one, as in src/page.py.
+    const inside = asked ? `/static/${inner}/${file}` : path === "/sw.js" && settings.worker === "off" ? "/static/sw-off.js" : path;
     const headers = { ...request.headers, host: app.host };
     delete headers["accept-encoding"];             // texts are looked into below
     delete headers["if-none-match"];
-    const onward = http.request({ host: app.hostname, port: app.port, method: request.method, headers,
-      path: asked ? `/static/${inner}/${file}` : path }, (back) => {
+    const onward = http.request({ host: app.hostname, port: app.port, method: request.method, headers, path: inside }, (back) => {
       const kind = back.headers["content-type"] || "";
       const own = path.startsWith("/static/") || path === "/sw.js" || path === "/" || path.startsWith("/?");
       const kept = { ...back.headers };
@@ -97,7 +99,7 @@ export async function openGate(target) {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     settings,
-    sleep(ms, { of = () => true } = {}) { calm(); asleep = ms; only = of; },
+    sleep(ms = Infinity, { of = () => true } = {}) { calm(); asleep = ms; only = of; },
     fail(code, times = Infinity, { of = () => true } = {}) { calm(); status = code; failures = times; only = of; },
     away({ of = () => true } = {}) { calm(); gone = true; only = of; server.closeAllConnections(); },
     awake: calm,

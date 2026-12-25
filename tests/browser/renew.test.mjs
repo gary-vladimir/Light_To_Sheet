@@ -1,0 +1,83 @@
+// How a page gets out of trouble by itself: when a new version comes out, when
+// some of its files are missing, and when the service worker has to go.
+import assert from "node:assert/strict";
+import { after, afterEach, before, beforeEach, test } from "node:test";
+import { launch } from "./chrome.mjs";
+import { openGate } from "./gate.mjs";
+
+const { BASE_URL } = process.env;
+let browser, gate, page;
+before(async () => { browser = await launch(); gate = await openGate(BASE_URL); });
+after(async () => { await browser.close(); await gate.close(); });
+beforeEach(async () => {
+  gate.awake(); gate.forget();
+  gate.settings.worker = "on";
+  page = await browser.page();
+  await page.cdp("Storage.clearDataForOrigin", { origin: gate.url, storageTypes: "all" });       // a first visit
+});
+afterEach(async () => { await page.close(); });
+
+const ONE = "1111111111", TWO = "2222222222", THREE = "3333333333", FOUR = "4444444444";
+const running = () => page.waitFor(() => window.video2notes);
+const showing = (version) => page.waitFor((v) => globalThis.editions?.every((line) => line.startsWith(v)) && window.video2notes,
+  { args: [version], timeout: 30000 });
+const kept = (version) => page.waitFor(async (name) => (await caches.keys()).includes(name)
+  && (await navigator.serviceWorker.getRegistration())?.active, { args: [`page-${version}`] });
+
+test("a page that nobody has touched changes over to the new version by itself", async () => {
+  gate.deploy(ONE);
+  await page.goto(gate.url);
+  await kept(ONE);
+  await page.goto("about:blank");
+  gate.deploy(TWO);
+  gate.sleep(1200);
+  await page.goto(gate.url);
+  await showing(ONE);                               // from the browser: the server is still waking up
+  await showing(TWO);
+});
+
+test("switched off, the service worker takes itself and all that it kept away", async () => {
+  gate.deploy(ONE);
+  await page.goto(gate.url);
+  await kept(ONE);
+  await page.goto("about:blank");
+  gate.settings.worker = "off";
+  gate.deploy(TWO);
+  gate.sleep(1200);
+  await page.goto(gate.url);
+  await showing(ONE);                               // once more: nobody could tell it yet
+  const gone = async () => !(await navigator.serviceWorker.getRegistration()) && !(await caches.keys()).length;
+  await page.waitFor(gone, { timeout: 30000 });
+  await page.goto("about:blank");
+  await page.goto(gate.url);
+  await showing(TWO);
+  assert.equal(await page.eval(gone), true);
+});
+
+test("when a file is missing the page starts over, and says so if that doesn't help", async () => {
+  gate.settings.worker = "off";                     // it would ask for the page as well, and be counted
+  const opened = () => gate.took("GET /").filter((line) => line === "GET /").length;
+  gate.deploy(THREE);
+  gate.fail(500, Infinity, { of: (path) => path.endsWith("/js/tip.js") && opened() < 2 });
+  await page.goto(gate.url);
+  await running();
+  assert.equal(opened(), 2);
+  assert.equal(await page.eval(() => document.querySelector("#start-error").hidden), true);
+
+  await page.eval(() => sessionStorage.clear());
+  await page.cdp("Storage.clearDataForOrigin", { origin: gate.url, storageTypes: "all" });
+  gate.forget();
+  gate.deploy(FOUR);                                // nothing of it is in the browser yet
+  gate.fail(500, Infinity, { of: (path) => path.endsWith("/js/tip.js") });
+  await page.goto(gate.url);
+  await page.waitFor(() => !document.querySelector("#start-error").hidden);
+  assert.match(await page.eval(() => document.querySelector("#start-error").innerText), /didn't load completely/);
+  assert.equal(opened(), 2, "it doesn't go on for ever");
+});
+
+test("a link shared with the installed app is in the form, and no longer in the address", async () => {
+  await page.goto(`${gate.url}/?title=A+song&text=${encodeURIComponent("Listen: https://youtu.be/abcdefghijk?si=x")}`);
+  await running();
+  assert.equal(await page.eval(() => document.querySelector("#url-input").value), "https://youtu.be/abcdefghijk?si=x");
+  assert.equal(await page.eval(() => location.href), `${gate.url}/`);
+});
