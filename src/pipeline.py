@@ -49,9 +49,6 @@ from .steady import keep_bars
 from .survey import NoFallingNotes, Survey, survey_video
 from .video import VideoInfo, probe
 
-#: Files written for every transcription, in the order the UI lists them.
-OUTPUT_FILES = ("transcription.json", "sheet.musicxml", "song.mid", "roll.jpg", "keyboard.jpg")
-
 TIME_SIGNATURES = {
     "4/4": (4, False), "3/4": (3, False), "2/4": (2, False),
     "6/8": (2, True), "9/8": (3, True), "12/8": (4, True),

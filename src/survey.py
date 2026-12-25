@@ -61,11 +61,6 @@ class Survey:
     seek_run_up: float = 0.0
     tilt: float = 0.0            # degrees the picture is turned by to level the keyboard
 
-    @property
-    def lead_time(self) -> float:
-        """Seconds a note takes to travel from the scan line to the keyboard."""
-        return (self.layout.y_top - self.scan_y) / self.speed
-
 
 def _activity(frames: np.ndarray, plate: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Summed absolute BGR difference from the plate, noise-gated.
@@ -383,6 +378,3 @@ def survey_video(
         seek_run_up=seek_run_up,
         tilt=info.tilt,
     )
-
-
-__all__ = ["Survey", "Samples", "sample_video", "survey_video", "find_keyboard", "turned", "NoFallingNotes", "KeyboardNotFound"]
