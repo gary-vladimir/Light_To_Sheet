@@ -8,7 +8,7 @@ This guide walks you through deploying Light to Sheet as a public web app with G
 - Google Cloud Run — hosts your app, scales automatically
 - Custom domain (`video2notes.app`) — your app's public address
 - YouTube download proxy — routes YouTube downloads through your Mac
-- Total monthly cost: **$0** (free tier)
+- Total monthly cost: **$0** (free tier), and about $1 for the domain
 
 **Time required:** ~45 minutes
 
@@ -185,8 +185,9 @@ Each command takes about 10-30 seconds. You'll see "Operation finished successfu
 ## Step 6b: Create the Firestore database + GCS bucket
 
 These are one-time resources used by the per-user library ("Your songs").
-Without them the app still works, but songs are kept on the instance's
-temporary disk and disappear whenever Cloud Run restarts it.
+To try the app without them, leave `GCS_BUCKET` out in Step 7: songs are then
+kept on the instance's temporary disk and disappear whenever Cloud Run restarts
+it. With `GCS_BUCKET` both have to be there.
 
 ```bash
 # Firestore database (Native mode, same region as Cloud Run)
@@ -257,7 +258,7 @@ gcloud run deploy light-to-sheet \
 | `--source .` | Builds the Docker image from your Dockerfile |
 | `--region us-central1` | Deploys to Iowa, USA (good free tier coverage) |
 | `--max-instances 1` | Keeps all requests on one server. Uploads arrive in 8 MB pieces and must all reach the instance that will process them |
-| `--memory 2Gi` | 2 GB RAM. Uploads are held on the instance's in-memory disk while they are processed, so this bounds the upload size (500 MB) |
+| `--memory 2Gi` | 2 GB RAM. Videos are held on the instance's in-memory disk while they are read. That is why one may have 500 MB and all together 600 (`ROOM_FOR_VIDEOS_BYTES` in `app.py`; those that were left behind make room for new ones). Besides, finding the keyboard in one takes up to 0.5 GB (a phone's 4K recording the most), and reading its notes up to 0.8 GB (15 minutes or more). Two are worked on at a time, or only one while the videos themselves take more than 300 MB (`TWO_AT_ONCE_BYTES`) |
 | `--cpu 2` | 2 CPU cores for FFmpeg; two videos can be decoded at once |
 | `--timeout 900` | Allows up to 15 minutes per request. A transcription keeps its request open and streams progress; most finish in under a minute |
 | `--allow-unauthenticated` | Lets anyone visit the page (Firebase handles login, not Cloud Run) |
@@ -371,7 +372,7 @@ For full setup instructions, see **[DOWNLOAD_PROXY_SETUP.md](DOWNLOAD_PROXY_SETU
 ```bash
 gcloud run services update light-to-sheet \
   --region us-central1 \
-  --set-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-key"
+  --update-env-vars "DOWNLOAD_PROXY_URL=https://proxy.video2notes.app,PROXY_API_KEY=your-key"
 ```
 
 The proxy URL `proxy.video2notes.app` is permanent — it never changes when you restart the tunnel.
@@ -386,10 +387,10 @@ The proxy URL `proxy.video2notes.app` is permanent — it never changes when you
 4. The progress steps tick off: upload, find the keyboard, read the notes, find the beat, save
 5. The studio opens with the piano roll and the sheet music of "Ode to Joy"
    (110 notes, 4/4, D major); press play
-6. Go back with **New video** — the song is listed under **Your songs**.
+6. Go back with the arrow at the top left — the song is listed under **Your songs**.
    Reload the page: it should still be there (that is Firestore + Cloud Storage working)
 7. Now paste a YouTube URL of a Synthesia piano video and click **Transcribe**.
-   This is the step that needs the download proxy (see below); if only this
+   This is the step that needs the download proxy (Step 10); if only this
    step fails, the app itself is fine and the proxy or tunnel is not
 
 If everything works, congratulations — your app is live!
@@ -444,13 +445,16 @@ cloudflared tunnel run piano-proxy
 ### 5. Verify
 
 ```bash
-# Check Cloud Run is serving
-curl -s https://video2notes.app | head -5
+# Check that every part of the app can be loaded (this also wakes it up)
+curl https://video2notes.app/api/ready
+# → {"ready":true}
 
 # Check proxy is reachable
 curl https://proxy.video2notes.app/health
 # → {"status":"ok"}
 ```
+
+If a part can't be loaded, the first answer names it, and the log says why. (While others wait for the app to wake up, it may name what is only still loading: ask again a few seconds later.)
 
 Open [https://video2notes.app](https://video2notes.app), sign in, and test with a YouTube URL.
 
@@ -535,8 +539,14 @@ cloudflared tunnel run piano-proxy
 
 ### "Your songs" is empty after a redeploy
 
-- `GCS_BUCKET` is not set (or the service account lacks access), so songs were kept on the instance's temporary disk. See Step 6b and Step 7
+- `GCS_BUCKET` is not set, so songs were kept on the instance's temporary disk. See Step 6b and Step 7
 - Songs saved by the first version of the app (before sheet music) are still listed; they offer their original files and a note to transcribe the video again
+
+### "Your library can't be reached at the moment"
+
+- `GCS_BUCKET` is set, but Firestore or the bucket doesn't answer, or doesn't let the app in. The songs in it are safe, and corrections wait in the browser. The app tries to save a song that was just finished for some minutes; then it has to be transcribed again
+- If it doesn't go away by itself, the log says why, below "The library can't be reached" or "The library could not be opened": `gcloud run services logs read light-to-sheet --region us-central1`
+- Check that the database and the bucket exist (Step 6b) and that the service account has its roles (Step 7)
 
 ### Deployment fails with "build error"
 
@@ -554,11 +564,96 @@ cloudflared tunnel run piano-proxy
 - Make sure the Cloudflare proxy toggle is **DNS only** (grey cloud, not orange)
 - SSL certificate provisioning can take 15-30 minutes for new domains
 
-### App is slow to load (10-30 seconds)
+### The first visit after a while is slow
 
-- This is a **cold start** — the container needs to boot up when it hasn't been used recently
-- Subsequent requests within 15 minutes will be fast
-- This is normal for the free tier (the server scales to zero when idle to save cost)
+- The app sleeps when nobody uses it, and the first visitor wakes it up. That should take about 2 seconds for the page and a few more for the library; see [Waking up](#waking-up)
+- If it takes much longer, `curl https://video2notes.app/api/ready` tells whether a part of the app can't be loaded, and the log says why
+
+---
+
+## Waking up
+
+The app sleeps when nobody has used it for about 15 minutes. That is why it
+costs nothing. Whoever comes next wakes it up: Google starts a container, which
+takes about a second, and Python loads the app inside it. In a fresh container
+a file is fetched over the network when it is first read, so what counts is how
+much has to be read before the first answer. OpenCV, NumPy, Google's libraries
+and yt-dlp are about a thousand files: with them, the page takes 6 to 9 seconds.
+Therefore:
+
+- Only what the page itself needs is loaded before the first answer. The rest
+  follows in the background, first what the library needs, then the engine
+  (`src/later.py`, and "Waking up" in `app.py`). Whoever needs a part earlier
+  waits for that part only.
+- Cloud Run gives an app hardly any processor time while no request is open. So
+  the page keeps one open, to `/api/ready`, until everything is loaded.
+- The container is prepared while it is built (`Dockerfile`): Python's bytecode
+  is there, and so is a list of the files that a start needs. `start.sh` reads
+  those ahead, many at a time, while Python is starting.
+- The start-up probe is Cloud Run's default, "is the port open?". Leave it like
+  that. Gunicorn opens the port before it loads the app, and the visitor's
+  request is handed over right then. A probe that asks the app itself would only
+  do so once a second.
+
+That way the page should take about 2 seconds, and the library 2 or 3 more, in
+the background. This is an estimate. How long the last starts really took, step
+by step, is in the log:
+
+```bash
+gcloud logging read 'resource.labels.service_name="light-to-sheet" AND
+  (textPayload:"Starting new instance" OR textPayload:"Listening at" OR textPayload:"Warmed up")' \
+  --freshness 1d --order asc --format 'value(timestamp, textPayload)'
+```
+
+### If that is not enough
+
+None of this is switched on. The prices are those of 24 December 2026 for
+`us-central1` and a service of this size, 2 CPUs and 2 GiB
+([Cloud Run](https://cloud.google.com/run/pricing),
+[Cloud Scheduler](https://cloud.google.com/scheduler/pricing)).
+
+| Option | Costs per month | What people notice |
+|--------|-----------------|--------------------|
+| Leave it as it is | $0 | After 15 quiet minutes, the next visitor waits about 2 seconds for the page |
+| [The page from the edge](#the-page-from-the-edge) | $0 | The page is there at once. Songs and transcriptions still wait for the server |
+| A ping every 10 minutes | $0 | The server is usually awake, without a promise |
+| One instance that is always there | about $26 | The server is awake, except when Google restarts it |
+
+**A ping every 10 minutes.** Google
+[keeps an idle instance for up to 15 minutes](https://docs.cloud.google.com/run/docs/about-instance-autoscaling)
+and doesn't charge for that time, so a visit every 10 minutes keeps it there.
+It is a habit of Cloud Run, not a promise: of 60 starts in December none came
+within 15 minutes of the one before, but Google may stop an idle instance
+whenever it likes, and the next ping or visitor then wakes the app as usual.
+Three Cloud Scheduler jobs are free (each further one is $0.10 a month). 4,380
+pings a month, charged as 0.1 seconds on 2 CPUs each, are 876 of the 180,000
+CPU-seconds and 4,380 of the 2 million requests that are free every month.
+
+```bash
+gcloud services enable cloudscheduler.googleapis.com
+gcloud scheduler jobs create http keep-awake \
+  --location us-central1 \
+  --schedule "*/10 * * * *" \
+  --http-method GET \
+  --uri https://video2notes.app/api/ready
+
+# To end it:
+gcloud scheduler jobs delete keep-awake --location us-central1
+```
+
+**One instance that is always there.** While it is idle, a
+[minimum instance](https://docs.cloud.google.com/run/docs/configuring/min-instances)
+costs $0.0000025 per second for every CPU and for every GiB:
+(2 + 2) × $0.0000025 × 2,628,000 seconds = **$26.28 a month**. The free
+CPU-seconds don't help much here, a month on 2 CPUs has 5 million of them.
+Google may still restart it at any time.
+
+```bash
+gcloud run services update light-to-sheet --region us-central1 --min 1
+
+# To end it:
+gcloud run services update light-to-sheet --region us-central1 --min 0
+```
 
 ---
 
@@ -569,7 +664,7 @@ cloudflared tunnel run piano-proxy
 | Firebase Auth | Unlimited users | Any | **$0** |
 | Cloud Run | 180,000 vCPU-seconds/month | ~750 video requests (2 min each) | **$0** |
 | Cloud Build | 120 build-minutes/day | A few deploys | **$0** |
-| Artifact Registry | 500 MB storage | 1 Docker image (~1 GB, but within free tier) | **$0** |
+| Artifact Registry | 500 MB storage, then $0.10 per GB a month | 1 Docker image (~1 GB); those of earlier deploys stay until you delete them | **a few cents** |
 | Cloudflare Tunnel | Unlimited | Always-on tunnel | **$0** |
 | Cloudflare Domain | ~$10-15/year | `video2notes.app` | **~$1/month** |
 | **Total** | | | **~$1/month** |
@@ -581,27 +676,116 @@ Plus your **$300 free credit** covers the first 90 days regardless.
 ## Scaling Up Later (If Your App Gets Popular)
 
 1. **Give the one instance more room first.** It decodes two videos at a time
-   and queues the rest; `--cpu 4 --memory 4Gi` roughly doubles that and is the
-   cheapest step.
+   and queues the rest. With `--cpu 4 --memory 4Gi` it can do about twice that,
+   once `app.py` says so too (`_decoding`, `ROOM_FOR_VIDEOS_BYTES` and
+   `TWO_AT_ONCE_BYTES`). This is the cheapest step.
 
-2. **More instances need one code change.** Finished songs already live in
+2. **More instances need changes to the code.** Finished songs already live in
    Firestore and Cloud Storage, so they are visible from any instance. What
-   still ties the app to `--max-instances 1` is uploads: a file arrives in
-   8 MB pieces that are kept on the disk of the instance that received them,
-   and the request that starts the transcription must reach that same
-   instance. `--session-affinity` makes that likely but not certain. To scale
-   out properly, have the browser upload straight to Cloud Storage (a signed
-   resumable-upload URL) and let `/api/process` read the file from the bucket.
-   The per-user rate limit in `app.py` is also in memory and would move to
-   Firestore at the same time.
+   ties the app to `--max-instances 1` is what one instance knows and the
+   others don't. A file arrives in 8 MB pieces that are kept on the disk of the
+   instance that received them, and the request that starts the transcription
+   must reach that same instance. So must the one that asks for its events again
+   after the connection broke (`src/work.py`). `--session-affinity` makes that
+   likely but not certain. To scale out properly, have the browser upload
+   straight to Cloud Storage (a signed resumable-upload URL) and let
+   `/api/process` read the file from the bucket. Three more things in `app.py`
+   are in memory and would move to Firestore at the same time: the work that is
+   going on, the turns of those who change the same song (`in_turn`), and the
+   rate limit.
 
-3. **Set a minimum instance** to avoid cold starts (costs money but eliminates the 10-30s delay):
+3. **Keep one instance awake** if people often have to wait for the first
+   answer: see [Waking up](#waking-up) for what that costs and what is free.
+
+---
+
+## The page from the edge
+
+*Prepared in `edge/`, and tested without Cloudflare. It has never been switched on.*
+
+Cloudflare, where the domain is registered already, can give out the page itself, from a data centre close to each visitor. Only what is under `/api/` then goes on to Cloud Run.
+
+- The page opens at once for first-time visitors too. In a test with a server that takes 7 seconds to wake up, it was there in less than a second instead of 7 to 8.
+- Robots that only look at the page don't wake the server any more.
+- People who come back hardly notice a difference: their browser has kept the page anyway (`static/sw.js`).
+
+### To decide first
+
+- **Sign-in tokens, videos and scores then pass through Cloudflare on their way to Google.** The Worker keeps nothing, but Cloudflare takes the encryption off and puts it on again, so it is one more company to trust. Today only the download proxy goes through it.
+- **Every deploy has one more step.** Whoever forgets it leaves people with the page from before.
+
+### What it costs
+
+Nothing, within these limits of the free plan ([Workers](https://developers.cloudflare.com/workers/platform/limits/), [static files](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), looked up on 24 December 2026):
+
+| | Free plan | This app |
+|---|---|---|
+| The page and its files | Free and unlimited, up to 20,000 files of 25 MiB each | About 160 files, the largest 0.25 MB |
+| Requests that run the Worker: `/api/…`, and addresses that don't exist | 100,000 a day | About 5 to open a song, 70 to send in a video of 500 MB |
+| Size of a request | 100 MB | Videos are sent in pieces of 8 MB |
+| How long an answer may take | No limit while the visitor stays connected | A transcription reports its progress for a few minutes |
+| Processor time per request | 10 ms, without waiting | The Worker only hands things on |
+
+After the 100,000th request of a day the page still opens, but nothing that needs the server works until midnight UTC.
+
+### Try it out
+
+1. Deploy the app to Cloud Run as always, from the same commit.
+2. Write the app's own address into `edge/wrangler.jsonc`, as `ORIGIN`. It is printed by
 
    ```bash
-   gcloud run services update light-to-sheet \
-     --region us-central1 \
-     --min-instances 1
+   gcloud run services describe light-to-sheet --region us-central1 --format 'value(status.url)'
    ```
+
+3. Put the page together and publish it, signed in to the Cloudflare account that has the domain:
+
+   ```bash
+   python3 edge/build.py
+   cd edge
+   npx wrangler login       # only the first time
+   npx wrangler deploy
+   ```
+
+4. Open the address that it prints, `https://video2notes.<your account>.workers.dev`. To sign in there, add it to the authorized domains in Firebase (Step 8). Open a song, and send in a video.
+
+### Switch it on for video2notes.app
+
+1. In `edge/wrangler.jsonc`, remove the `//` in front of `"routes"`, and run `npx wrangler deploy` again. Nothing changes yet.
+2. In the **Cloudflare dashboard → video2notes.app → DNS**, set the four `A` records of Step 9c from **DNS only** to **Proxied**. Keep the records themselves: they are the way back. Under **SSL/TLS → Edge Certificates**, leave **Always Use HTTPS** off, because Google couldn't renew its certificate otherwise. (Browsers always use HTTPS for `.app` addresses.)
+3. About five minutes later, `curl -sI https://video2notes.app | grep -i '^server'` says `cloudflare` and no longer `Google Frontend`.
+
+Sign-in stays as it is. The page still has the same address, which Firebase knows, and its window still opens at `light-to-sheet.firebaseapp.com`, the `authDomain` in `static/js/auth.js`.
+
+From then on, a deploy is the server first and the page second:
+
+```bash
+gcloud run deploy light-to-sheet --source . --region us-central1 --max-instances 1 --memory 2Gi --cpu 2 --timeout 900 --allow-unauthenticated &&
+python3 edge/build.py && (cd edge && npx wrangler deploy)
+```
+
+The `&&` matters: if the first deploy fails, the page stays at the version that the server has.
+
+### Go back
+
+Set the four `A` records to **DNS only** again. After about five minutes everything goes straight to Google, as before. `npx wrangler rollback` in `edge/` is for the case that only the last version of the page was a mistake.
+
+The Worker lets Google's checks for its own certificate through. Should that certificate have run out all the same (Step 9d shows it), Google issues a new one, which usually takes 15 minutes, but can take up to a day.
+
+---
+
+## Switching the service worker off
+
+Browsers keep the page and its files (`static/sw.js`), so that it opens at once. Should that ever go wrong, for example because people are stuck with a broken page, this removes it everywhere:
+
+```bash
+gcloud run services update light-to-sheet --region us-central1 --update-env-vars SERVICE_WORKER=off
+```
+
+`/sw.js` is then a worker that deletes what the other one kept, and itself (`static/sw-off.js`). Browsers fetch it when somebody opens the page, so leave it like this for some weeks: whoever comes back later than that still has the old one. With the page at the edge, it takes `SERVICE_WORKER=off python3 edge/build.py` and `npx wrangler deploy` instead.
+
+`--remove-env-vars SERVICE_WORKER` switches it on again.
+
+Going back to an earlier revision needs none of this, even to one from before there was a service worker. When `/sw.js` is gone from the server, the service worker takes itself and everything it kept away, the next time somebody opens the page.
 
 ---
 

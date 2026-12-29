@@ -1,87 +1,46 @@
-// video2notes — the page's conductor. Three scenes: start (idle), working,
-// and the studio where a finished transcription is played and read.
+// video2notes — the page's conductor: the start screen, the work in progress
+// and signing in. The scenes are in scenes.js, the list of songs in library.js;
+// a finished song is opened in the studio (studio.js), whose features are
+// modules of their own.
+//
+// Nothing here waits for the server before it is needed: the page is often
+// there some seconds earlier (see shell.js).
 
 import * as api from "./api.js";
-import { $, ago, bytes, clamp, clock, duration, midiName } from "./util.js";
-import { startStage } from "./stage.js";
-import { Player } from "./player.js";
-import { Overview, RollView } from "./roll.js";
-import { SheetView } from "./sheet.js";
+import { $, bytes, carriesFile, clock } from "./util.js";
+import { explain, hideMessage, onScene, scene, setScene, showMessage, stage } from "./scenes.js";
+import { AlignView } from "./align.js";
+import { startAuth } from "./auth.js";
+import { keepAwake } from "./awake.js";
+import * as library from "./library.js";
+import { server } from "./server.js";
+import { settings, takeShared } from "./shell.js";
+import { closeJob, openJob, openJobById, state as studio } from "./studio.js";
+import { loadEngraver } from "./engraver.js";
+import "./transport.js";
+import "./notation.js";
+import "./corrections.js";
+import "./layout.js";
+import "./editor.js";
+import "./doubts.js";
+import "./scorefix.js";
+import "./fingering.js";
+import "./stand.js";
+import { SAMPLE, keepVideo } from "./original.js";
+import "./practice.js";
+import "./help.js";
 
-const app = $("app");
-const scenes = { idle: $("scene-idle"), working: $("scene-working"), studio: $("scene-studio") };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const state = {
-  config: { auth: false, max_upload_bytes: 500 * 1024 * 1024, max_minutes: 30, library_persistent: false },
-  auth: null,        // { signIn, signOut, getToken } when sign-in is required
+  auth: null,        // when sign-in is required: a promise of { signIn, signOut, getToken }
   user: null,
   file: null,        // File chosen on the start screen
-  job: null,         // the job open in the studio
-  abort: null,       // AbortController of the running transcription
-  dirty: true,
-  history: [],       // corrections as they were before each change, for Undo
-  loop: { on: false, from: 1, to: 4 },     // bars to repeat, counted from 1
+  abort: null,       // AbortController of what is being done with a video
+  upload: null,      // id of the video on the server, until it is a song
 };
 
-const stage = startStage($("beams"), $("kb"));
-const player = new Player();
-const roll = new RollView($("roll"), player,
-  (note, point) => pickNote(note, point),
-  (note, event) => hoverInRoll(note, event));
-const overview = new Overview($("overview"), player);
-const sheet = new SheetView({
-  host: $("osmd"), paper: $("paper"), wrap: $("paper-wrap"), status: $("paper-status"),
-  playhead: $("playhead"), barCursor: $("bar-cursor"), ring: $("note-ring"),
-}, {
-  seek: (time) => player.seek(time),
-  pick: (head) => pickInScore(head),
-  hover: (head) => hoverInScore(head),
-});
-
-// ============================================================
-// Scenes
-// ============================================================
-function setScene(name) {
-  app.dataset.scene = name;
-  for (const [key, el] of Object.entries(scenes)) el.hidden = key !== name;
-  if (name === "studio") {
-    stage.stop();
-    roll.resize();
-    overview.resize();
-  } else {
-    player.pause();
-    closeNoteMenu();
-    setFixing(false);
-    hideTip();
-    stage.start();
-  }
-  if (name !== "idle") hideMessage();
-  window.scrollTo(0, 0);
-}
-
-function showMessage(title, body = "") {
-  $("start-error-title").textContent = title;
-  $("start-error-body").textContent = body;
-  $("start-error-body").hidden = !body;
-  $("start-error").hidden = false;
-}
-function hideMessage() { $("start-error").hidden = true; }
-
-function explain(err) {
-  // An error from the API, in words that say what to do next.
-  const advice = {
-    no_keyboard: "It needs to show a piano keyboard with notes falling onto it. If the keyboard only appears after an intro, use “Use only part of the video” to skip it.",
-    no_notes: "If the notes only start after an intro, use “Use only part of the video” to skip it.",
-    not_piano: "This is built for Synthesia-style piano videos. If this is one, download it and upload the file instead.",
-    download_failed: "YouTube sometimes blocks downloads. Download the video yourself, then choose the file here.",
-    too_long: "",
-    bad_video: "Try another copy of the video, or convert it to MP4 first.",
-    rate_limited: "",
-    network: "",
-  };
-  return [err.message || "Something went wrong.", err.detail || advice[err.type] || ""];
-}
+const align = new AlignView();
 
 // ============================================================
 // Start screen
@@ -91,9 +50,9 @@ const fileInput = $("file-input");
 
 function chooseFile(file) {
   if (!file) return;
-  if (file.size > state.config.max_upload_bytes) {
+  if (file.size > settings.max_upload_bytes) {
     showMessage("That file is too big.",
-      `The limit is ${bytes(state.config.max_upload_bytes)}. A 720p copy of the video is plenty.`);
+      `The limit is ${bytes(settings.max_upload_bytes)}. A 720p copy of the video is plenty.`);
     return;
   }
   state.file = file;
@@ -114,7 +73,10 @@ function clearFile() {
   $("chosen").hidden = true;
 }
 
-$("pick-file").addEventListener("click", () => fileInput.click());
+$("pick-file").addEventListener("click", () => {
+  fileInput.value = "";                            // so that the same file counts when it is chosen once more
+  fileInput.click();
+});
 fileInput.addEventListener("change", () => chooseFile(fileInput.files[0]));
 $("clear-file").addEventListener("click", clearFile);
 
@@ -122,7 +84,7 @@ $("clear-file").addEventListener("click", clearFile);
 const form = $("start-form");
 let dragDepth = 0;
 window.addEventListener("dragenter", (e) => {
-  if (app.dataset.scene !== "idle" || !e.dataTransfer || !Array.from(e.dataTransfer.types).includes("Files")) return;
+  if (scene() !== "idle" || !carriesFile(e)) return;
   dragDepth++;
   form.classList.add("dragging");
 });
@@ -130,9 +92,9 @@ window.addEventListener("dragleave", () => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) form.classList.remove("dragging");
 });
-window.addEventListener("dragover", (e) => { if (app.dataset.scene === "idle") e.preventDefault(); });
+window.addEventListener("dragover", (e) => { if (scene() === "idle") e.preventDefault(); });
 window.addEventListener("drop", (e) => {
-  if (app.dataset.scene !== "idle") return;
+  if (scene() !== "idle") return;
   e.preventDefault();
   dragDepth = 0;
   form.classList.remove("dragging");
@@ -153,39 +115,55 @@ form.addEventListener("submit", async (e) => {
       "For videos from anywhere else, download the file and choose it here.");
     return;
   }
-  if (!(await ensureSignedIn())) return;
-  run(url);
+  if (await ensureSignedIn($("go"))) run(url);
 });
 
-/** Ask for a sign-in if one is needed. Resolves to whether we may go on. */
-async function ensureSignedIn() {
+$("try-sample").addEventListener("click", async () => {
+  hideMessage();
+  if (await ensureSignedIn($("try-sample"))) run("", { sample: true });
+});
+
+let pressed = false;                 // a press is waiting until it is known who is signed in
+
+/**
+ * Ask for a sign-in if one is needed. Resolves to whether we may go on. The
+ * button that was pressed says so while Google has to be waited for.
+ */
+async function ensureSignedIn(button) {
   if (!state.auth || state.user) return true;
+  if (pressed) return false;                        // once is enough
+  pressed = true;
+  const label = button.textContent, since = Date.now();
+  button.textContent = "One moment";
+  button.setAttribute("aria-busy", "true");
+  const late = new Promise((r) => setTimeout(() => r({ advice: "Check your connection and try again." }), 10000));
+  const google = await Promise.race([state.auth, late]).catch(() => ({ advice: "Check your connection and reload the page." }));
+  const waited = Date.now() - since;
+  pressed = false;
+  button.textContent = label;
+  button.removeAttribute("aria-busy");
+  if (state.user) return true;
+  if (google.advice) {
+    showMessage("Google isn't answering, so you can't sign in just now.", google.advice);
+    return false;
+  }
   try {
-    return Boolean(await state.auth.signIn());
+    return await google.signIn();
   } catch (err) {
-    showMessage("Sign-in didn't work.", err.message);
+    // A window may only open right after a press: Safari forgets one within a second, and Google can take
+    // longer than that to get ready. From now on it is.
+    if (err.code === "auth/popup-blocked" && waited > 500) showMessage("Google is ready now.", `Press “${label}” once more to sign in.`);
+    else showMessage("Sign-in didn't work.", err.message);
     return false;
   }
 }
 
-// A short video that ships with the app, for seeing what it does (and for
-// checking a fresh deployment end to end).
-$("try-sample").addEventListener("click", async () => {
-  hideMessage();
-  if (!(await ensureSignedIn())) return;
-  const button = $("try-sample");
-  button.disabled = true;
-  try {
-    const response = await fetch("/static/sample/ode-to-joy.mp4");
-    if (!response.ok) throw new Error(String(response.status));
-    chooseFile(new File([await response.blob()], "Ode to Joy (sample).mp4", { type: "video/mp4" }));
-    run("");
-  } catch {
-    showMessage("The sample couldn't be loaded.", "Check your connection and try again.");
-  } finally {
-    button.disabled = false;
-  }
-});
+/** A short video that ships with the app, for seeing what it does (and for checking a fresh deployment end to end). */
+async function fetchSample(signal) {
+  const response = await server.patiently(() => fetch(SAMPLE.address, { signal }), signal);
+  if (!response.ok) throw new api.ApiError(response.status, { error: "The sample couldn't be loaded." });
+  return new File([await response.blob()], SAMPLE.name, { type: "video/mp4" });
+}
 
 // ============================================================
 // Working
@@ -195,13 +173,23 @@ const STEP_OF = { upload: "fetch", download: "fetch", probe: "survey", survey: "
                   notes: "notes", music: "music", render: "save", save: "save" };
 const STEP_SPAN = { fetch: [0, 0.3], survey: [0.3, 0.4], roll: [0.4, 0.86], notes: [0.86, 0.9],
                     music: [0.9, 0.94], save: [0.94, 1] };
+// What the video is called while people wait for it, and how it gets to the server.
+const FETCHING = { "your video": "Upload the video", "the video": "Fetch the video from YouTube", "the sample": "Fetch the sample" };
+
+// The part of the video that is being read: its seconds (0: not known), how much
+// of it has been read, and whether it had to be begun again.
+let part = { length: 0, read: 0, again: false };
 
 function setStep(step, fraction, note) {
   const index = STEP_ORDER.indexOf(step);
   for (const li of $("steps").children) {
-    const i = STEP_ORDER.indexOf(li.dataset.step);
+    const i = STEP_ORDER.indexOf(li.dataset.step), before = li.dataset.state;
     li.dataset.state = i < index ? "done" : i === index ? "active" : "pending";
-    if (i === index && note !== undefined) li.querySelector(".step-note").textContent = note;
+    const words = li.querySelector(".step-note");
+    if (i > index) words.textContent = "";              // from before a new beginning
+    if (i !== index) continue;
+    if (before !== "active") say(li.querySelector(".step-name").textContent);
+    if (note !== undefined) words.textContent = note;
   }
   const [a, b] = STEP_SPAN[step];
   const total = a + (b - a) * Math.min(Math.max(fraction, 0), 1);
@@ -209,822 +197,309 @@ function setStep(step, fraction, note) {
   $("meter").setAttribute("aria-valuenow", String(Math.round(total * 100)));
 }
 
-async function run(url) {
-  const file = state.file;
-  state.abort = new AbortController();
-  const { signal } = state.abort;
-
+/** Begin with the first step: "Reading" "the sample", of which this many seconds are wanted. */
+function startSteps(doing, what, length = 0) {
+  part = { length, read: 0, again: false };
   for (const li of $("steps").children) {
     li.dataset.state = "pending";
     li.querySelector(".step-note").textContent = "";
   }
-  $("fetch-label").textContent = file ? "Upload the video" : "Fetch the video from YouTube";
-  $("work-title").textContent = file ? "Reading your video" : "Reading the video";
+  $("fetch-label").textContent = FETCHING[what];
+  $("work-title").textContent = `${doing} ${what}`;
+  $("steps-said").replaceChildren();
+  if (scene() === "working") say($("work-title").textContent);      // it has the focus already, which is why it isn't read out
   setScene("working");
-  setStep("fetch", 0, "");
+}
 
-  const body = {
-    trim_start: $("trim-start").value.trim(),
-    trim_end: $("trim-end").value.trim(),
+/** Tell those who listen to the page instead of looking at it; the same thing only once. */
+function say(words) {
+  if ($("steps-said").lastElementChild?.textContent === words) return;
+  $("steps-said").append(Object.assign(document.createElement("p"), { textContent: words }));
+}
+
+const onStep = (event) => {
+  if (event.upload_id) state.upload = event.upload_id;         // the server fetches it, and can be told to stop
+  if (event.event === "waiting") { waitInLine(event.ahead); return; }
+  if (event.event !== "progress") return;
+  const step = STEP_OF[event.stage];
+  if (!step) return;
+  if (step === "fetch") { setStep(step, event.fraction, event.message); return; }
+  if (step === "roll") { setStep(step, event.fraction, soFar(event.fraction)); return; }
+  // What was found out is worth reading: "Found 88 keys". So is why saving takes longer than usual.
+  const fact = event.stage === "save" || (event.fraction >= 1 && step !== "save") ? event.message : undefined;
+  setStep(step, event.fraction, fact);
+  if (fact) say(fact);
+};
+
+/** The server reads two videos at a time, in the order in which they came. This many have to be done before ours. */
+function waitInLine(ahead) {
+  const words = ahead > 1 ? `Waiting for ${ahead} other videos` : ahead ? "Waiting for another video" : "";
+  setStep("survey", 0, words);
+  if (words) say(words);
+}
+
+/** How far into the video the reading is, for that takes longest: "0:12 of 0:36". */
+function soFar(read) {
+  part.again ||= read < part.read;
+  part.read = read;
+  return part.length ? `${part.again ? "Once more, " : ""}${clock(read * part.length)} of ${clock(part.length)}` : undefined;
+}
+
+/** The seconds that are wanted of a video, by what was chosen in the alignment. */
+const secondsOf = ({ trim_start, trim_end }, length) => Math.max(0, (Number(trim_end) || length || 0) - Number(trim_start));
+
+// These can be put right by aligning differently, by using another part, or by
+// trying once more. Nothing of what the person has set is lost.
+const TRY_AGAIN = ["no_keyboard", "no_notes", "too_long", "validation", "processing_failed",
+                   "busy", "network", "rate_limited", "unavailable"];
+
+/**
+ * From a video to a song: send it, look for the keyboard, let the person
+ * check it, transcribe. The sample's keyboard is only shown when it wasn't
+ * recognised.
+ */
+async function run(url, { sample = false } = {}) {
+  let file = sample ? null : state.file;
+  const what = sample ? "the sample" : file ? "your video" : "the video";
+  const { signal } = state.abort = new AbortController();
+
+  /** Have the video on the server, and look at it there. */
+  const bring = async (once = true) => {
+    setStep("fetch", 0, "");
+    if (sample) file ||= await fetchSample(signal);
+    if (file) state.upload = await api.uploadFile(file, (f) => setStep("fetch", f, `${bytes(f * file.size)} of ${bytes(file.size)}`), signal);
+    try {
+      return await api.inspect(file ? { upload_id: state.upload } : { youtube_url: url }, onStep, signal);
+    } catch (err) {
+      if (err.type !== "upload_gone" || !once) throw err;
+      return bring(false);
+    }
   };
-  try {
-    if (file) {
-      body.upload_id = await api.uploadFile(file, (f) => {
-        setStep("fetch", f, `${bytes(f * file.size)} of ${bytes(file.size)}`);
-      }, signal);
-    } else {
-      body.youtube_url = url;
-    }
-    const job = await api.transcribe(body, (event) => {
-      if (event.event !== "progress") return;
-      const step = STEP_OF[event.stage];
-      if (!step) return;
-      // Keep the facts worth reading ("Found 88 keys") under their step.
-      const note = event.fraction >= 1 || step === "fetch" ? event.message : undefined;
-      setStep(step, event.fraction, note);
-    }, signal);
 
-    clearFile();
-    urlInput.value = "";
-    openJob(job);
-    refreshLibrary();
+  try {
+    startSteps("Opening", what);
+    const video = await bring();
+
+    let problem = video.found ? null
+      : "The keyboard wasn't recognised by itself. Drag the edges to the ends of the keys, and the line to where the notes land.";
+    let plan = { alignment: null, trim_start: "", trim_end: "" };
+    for (let ask = !sample || Boolean(problem); ; ask = true) {
+      if (ask) {
+        setScene("align");
+        plan = await align.open(video, problem);
+        if (!plan) { leaveVideo(); return; }
+      }
+      startSteps("Reading", what, secondsOf(plan, video.duration));
+      setStep("survey", 0);
+      loadEngraver().catch(() => {});              // there is time for it now
+      const transcribe = () => {
+        const order = { work_id: api.newWork(), upload_id: video.upload_id, ...plan };
+        rememberWork(order, video.duration, what);
+        return api.transcribe(order, onStep, signal);
+      };
+      try {
+        let job;
+        try {
+          job = await transcribe();
+        } catch (err) {
+          if (err.type !== "upload_gone") throw err;
+          // The server has tidied the video away in the meantime: send it again.
+          // It is still the same one for the person who aligned it.
+          video.upload_id = (await bring()).upload_id;
+          job = await transcribe();
+        }
+        if (file) keepVideo(job.job_id, file);          // to watch it along with the score
+        finish(job);
+        return;
+      } catch (err) {
+        if (!TRY_AGAIN.includes(err.type)) throw err;
+        rememberWork(null);
+        problem = explain(err).filter(Boolean).join(" ");
+      }
+    }
   } catch (err) {
-    setScene("idle");
-    if (err.name !== "AbortError") showMessage(...explain(err));
-  } finally {
-    state.abort = null;
+    if (!signal.aborted) giveUp(err);              // else somebody has left it, and may be busy with the next one
   }
 }
 
-$("cancel").addEventListener("click", () => {
-  if (state.abort) state.abort.abort();
+function finish(job) {
+  state.upload = null;
+  rememberWork(null);
+  align.close();
+  clearFile();
+  urlInput.value = "";
+  openJob(job);
+  library.refresh();
+}
+
+function giveUp(err) {
+  leaveVideo();
+  showMessage(...explain(err));
+}
+
+/** Back to the start. What is being done with the video is called off, here and on the server. */
+function leaveVideo() {
+  state.abort?.abort();
+  if (state.upload) api.dropUpload(state.upload).then((song) => { if (song) tooLate(); });
+  state.upload = null;
+  rememberWork(null);
+  align.close();
   setScene("idle");
-});
-
-// ============================================================
-// Library
-// ============================================================
-async function refreshLibrary() {
-  if (state.auth && !state.user) { $("library").hidden = true; return; }
-  let data;
-  try { data = await api.listJobs(); } catch { return; }
-  const list = $("library-list");
-  list.textContent = "";
-  $("library").hidden = !data.jobs.length;
-  // Without cloud storage the songs live on the server's own disk: this
-  // computer when running locally, a short-lived instance when deployed.
-  $("library-note").textContent = data.persistent ? ""
-    : state.config.auth ? "Kept for a short while only. Download what you want to keep."
-    : "Kept on this computer only";
-  for (const job of data.jobs) {
-    const li = document.createElement("li");
-    const open = document.createElement("button");
-    open.type = "button";
-    open.className = "song-open";
-    const name = document.createElement("span");
-    name.className = "song-name";
-    name.textContent = job.title || "Untitled";
-    const when = document.createElement("span");
-    when.className = "song-when";
-    when.textContent = ago(job.created_at);
-    const meta = document.createElement("span");
-    meta.className = "song-meta";
-    const s = job.summary || {};
-    meta.textContent = job.legacy
-      ? "Made with the earlier version — transcribe it again for sheet music"
-      : [s.key, s.time_signature, s.bpm ? `${Math.round(s.bpm)} BPM` : "", s.notes ? `${s.notes} notes` : "",
-         duration(s.seconds)].filter(Boolean).join(", ");
-    open.append(name, when, meta);
-    open.addEventListener("click", () => openJobById(job.job_id));
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "link-btn song-delete";
-    remove.textContent = "Delete";
-    remove.setAttribute("aria-label", `Delete ${job.title || "this song"}`);
-    remove.addEventListener("click", async () => {
-      if (!confirm(`Delete “${job.title || "this song"}”? This can't be undone.`)) return;
-      try { await api.deleteJob(job.job_id); } catch (err) { showMessage(...explain(err)); }
-      refreshLibrary();
-    });
-    li.append(open, remove);
-    list.appendChild(li);
-  }
 }
 
-async function openJobById(id) {
+/** What was called off had been finished a moment before. */
+function tooLate() {
+  library.refresh();
+  if (scene() === "idle") showMessage("The song was finished already.", "You'll find it in your songs.");
+}
+
+$("cancel").addEventListener("click", leaveVideo);
+
+// A phone that goes dark loses its connection.
+let sleepAgain = null;
+onScene((name) => {
+  if (name === "working") sleepAgain ||= keepAwake();
+  else { sleepAgain?.(); sleepAgain = null; }
+});
+
+// ---------- a page that was put away in the middle of it ----------
+// A phone does that to make room, and somebody may reload the page. The server
+// goes on with the transcription, so this tab remembers what it has asked for.
+const WORK = "video2notes.work";
+
+function rememberWork(order, length, what) {
   try {
-    openJob(await api.getJob(id));
+    if (order) sessionStorage.setItem(WORK, JSON.stringify({ owner: state.user?.uid, order, length, what }));
+    else sessionStorage.removeItem(WORK);
+  } catch { /* nothing can be kept here: then the song is in the list when it is done */ }
+}
+
+function rememberedWork() {
+  try { return JSON.parse(sessionStorage.getItem(WORK)); } catch { return null; }
+}
+
+async function resume({ owner, order, length, what = "your video" }) {
+  const { signal } = state.abort = new AbortController();
+  state.upload = order.upload_id;
+  startSteps("Reading", what, secondsOf(order, length));
+  setStep("survey", 0);
+  const known = await Promise.resolve(state.auth).then(() => true, () => false);
+  if (signal.aborted) return;
+  if (!known) { setScene("idle"); return; }                    // boot() says why; it can be resumed another time
+  if (state.user?.uid !== owner) { state.upload = null; leaveVideo(); return; }
+  try {
+    finish(await api.transcribe(order, onStep, signal, { again: true }));
   } catch (err) {
-    history.replaceState(null, "", location.pathname);
-    setScene("idle");
-    showMessage(...explain(err));
+    if (!signal.aborted) giveUp(err);
   }
 }
 
 // ============================================================
-// Studio
+// Coming and going
 // ============================================================
-const titleEl = $("song-title");
-if (titleEl.contentEditable !== "plaintext-only") titleEl.contentEditable = "true";
-
-const KEY_NAMES = [
-  [-7, "C♭ major / A♭ minor"], [-6, "G♭ major / E♭ minor"], [-5, "D♭ major / B♭ minor"],
-  [-4, "A♭ major / F minor"], [-3, "E♭ major / C minor"], [-2, "B♭ major / G minor"],
-  [-1, "F major / D minor"], [0, "C major / A minor"], [1, "G major / E minor"],
-  [2, "D major / B minor"], [3, "A major / F♯ minor"], [4, "E major / C♯ minor"],
-  [5, "B major / G♯ minor"], [6, "F♯ major / D♯ minor"], [7, "C♯ major / A♯ minor"],
-];
-for (const [fifths, label] of KEY_NAMES) $("set-key").add(new Option(label, String(fifths)));
-
-function fillHands(method) {
-  const select = $("set-split");
-  select.textContent = "";
-  select.add(new Option(method === "colour" ? "As coloured in the video" : "Split by reach", ""));
-  for (const midi of [48, 52, 55, 57, 60, 62, 64, 67, 72]) {
-    select.add(new Option(`Left hand below ${midiName(midi)}`, String(midi)));
-  }
-}
-
-function fileButton(label, handler) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "quiet-btn";
-  button.textContent = label;
-  button.addEventListener("click", handler);
-  return button;
-}
-
-async function download(name, saveAs) {
-  try {
-    const blob = await api.getFile(state.job.job_id, name);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = saveAs;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  } catch (err) {
-    alert(explain(err)[0]);
-  }
-}
-
-function safeName(title) {
-  return (title || "song").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "").trim().slice(0, 120) || "song";
-}
-
-function openJob(job) {
-  state.job = job;
-  state.history = [];
-  state.loop.on = false;
-  fixing.pending.clear();
-  clearTimeout(fixing.timer);
-  const doc = job.transcription;
-  history.replaceState(null, "", `#${job.job_id}`);
-  titleEl.textContent = job.title || "Untitled";
-  document.title = `${job.title || "Untitled"} — video2notes`;
-
-  const exportsEl = $("downloads");
-  exportsEl.textContent = "";
-  const base = safeName(job.title);
-
-  if (!doc) {
-    // Made before the engine wrote scores: offer what exists, explain the rest.
-    $("song-facts").textContent = "";
-    $("benches").hidden = true;
-    document.querySelector(".transport").hidden = true;
-    document.querySelector(".view-switch").hidden = true;
-    const list = $("heads-up");
-    list.textContent = "";
-    const li = document.createElement("li");
-    li.textContent = "This song was made with the earlier version, which didn't write sheet music. "
-      + "Transcribe the video again to get a score, MIDI and playback. Its original files are still here.";
-    list.appendChild(li);
-    list.hidden = false;
-    for (const name of job.files) exportsEl.appendChild(fileButton(`Download ${name}`, () => download(name, `${base} - ${name}`)));
-    player.load([], 0, 0);
-    sheet.clear();
-    setScene("studio");
-    return;
-  }
-
-  $("benches").hidden = false;
-  document.querySelector(".transport").hidden = false;
-  document.querySelector(".view-switch").hidden = false;
-  exportsEl.append(
-    fileButton("Download MIDI", () => download("song.mid", `${base}.mid`)),
-    fileButton("Download MusicXML", () => download("sheet.musicxml", `${base}.musicxml`)),
-    fileButton("Print or save PDF", () => sheet.print()),
-  );
-
-  showSong(doc, { keepPosition: false });
-  setScene("studio");
-
-  // The strip stitched from the video, for "show the video underneath".
-  roll.setImage(null);
-  $("xray").checked = false;
-  roll.setXray(false);
-  $("xray").disabled = !job.files.includes("roll.jpg");
-  if (job.files.includes("roll.jpg")) {
-    const id = job.job_id;
-    api.getFile(id, "roll.jpg").then((blob) => createImageBitmap(blob)).then((image) => {
-      if (state.job && state.job.job_id === id) roll.setImage(image);
-    }).catch(() => { $("xray").disabled = true; });
-  }
-}
-
-/** (Re)load everything that depends on the transcription document. */
-async function showSong(doc, { keepPosition }) {
-  const job = state.job;
-  const music = doc.music, summary = doc.summary, kb = doc.keyboard || {};
-  const position = player.time;
-
-  const length = (summary.last_note ?? 0) - (summary.first_note ?? 0);
-  $("song-facts").textContent =
-    `${summary.notes} notes, ${duration(length)}, read from a ${kb.n_keys || 88}-key keyboard`;
-
-  const list = $("heads-up");
-  list.textContent = "";
-  for (const warning of doc.warnings || []) {
-    const li = document.createElement("li");
-    li.textContent = warning;
-    list.appendChild(li);
-  }
-  list.hidden = !list.children.length;
-
-  // Notation controls show what is in force, detected or chosen.
-  const settings = doc.settings || {};
-  $("set-bpm").value = Math.round(music.bpm);
-  $("set-time").value = music.time_signature_name;
-  $("set-key").value = String(music.key.fifths);
-  $("octave-out").textContent = (settings.transpose > 0 ? "+" : "") + String((settings.transpose || 0) / 12);
-  fillHands(music.hands_method === "fixed" ? "colour" : music.hands_method);
-  $("set-split").value = settings.split_point ? String(settings.split_point) : "";
-  const changed = settings.bpm || settings.time_signature || settings.downbeat_shift || settings.key_fifths != null
-    || settings.transpose || settings.split_point;
-  $("reset-notation").hidden = !changed;
-  showAlternatives(doc);
-  showFixes(doc);
-  closeNoteMenu();
-  hideTip();
-  notesById = new Map((doc.notes || []).filter((n) => n.id != null).map((n) => [n.id, n]));
-
-  const firstBar = music.measure_times && music.measure_times.length ? music.measure_times[0] : summary.first_note;
-  const start = Math.max(0, Math.min(firstBar, summary.first_note) - 0.4);
-  player.load(doc.notes, start, summary.last_note + 0.8);
-  player.setBeats(music.beats || [], music.beats_per_bar);
-  if (keepPosition) player.seek(position);
-  applyLoop();
-  $("t-end").textContent = clock(player.duration);
-  roll.setSong(doc);
-  overview.setSong();
-  state.dirty = true;
-
-  try {
-    const xml = await (await api.getFile(job.job_id, "sheet.musicxml")).text();
-    if (state.job === job) await sheet.show(xml, music, { keepPlace: keepPosition });
-  } catch {
-    sheet.clear();
-  }
-  markScore();
-  state.dirty = true;
-}
-
-// ---- close calls ----------------------------------------------------
-// When two readings of the bars fit almost equally well (a freely played
-// piece), the runner-up is one click away instead of a guessing game.
-function showAlternatives(doc) {
-  const settings = doc.settings || {}, music = doc.music;
-  const options = $("maybe-options");
-  options.textContent = "";
-  const open = !settings.bpm && !settings.time_signature;
-  const alternatives = (open && music.alternatives) || [];
-  for (const alt of alternatives) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "link-btn";
-    const sameTempo = Math.abs(alt.bpm / music.bpm - 1) < 0.06;
-    button.textContent = sameTempo ? alt.time_signature : `${alt.time_signature} at ${Math.round(alt.bpm)} BPM`;
-    button.addEventListener("click", () => applySettings({ time_signature: alt.time_signature, bpm: alt.bpm }));
-    options.appendChild(button);
-  }
-  $("maybe").hidden = !alternatives.length;
-}
-
-// ---- corrections ----------------------------------------------------
-// Select a note in the roll to move it to the other hand or take it out.
-// Corrections are kept with the song and applied before the music is worked
-// out, so the score, the MIDI file and playback all follow.
-const noteMenu = $("note-menu");
-let picked = null;
-
-function currentEdits() {
-  const edits = (state.job && state.job.transcription && state.job.transcription.edits) || {};
-  return { deleted: [...(edits.deleted || [])], hands: { ...(edits.hands || {}) } };
-}
-
-function showFixes(doc) {
-  const edits = doc.edits || {};
-  const count = (edits.deleted || []).length + Object.keys(edits.hands || {}).length;
-  const touch = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
-  const counted = `${count} correction${count === 1 ? "" : "s"}`;
-  $("fixes-text").textContent = count ? counted : `${touch ? "Tap" : "Click"} a note to correct it`;
-  $("fixes").classList.toggle("active", count > 0);
-  $("fix-count").textContent = count ? counted : "";
-  for (const id of ["fixes-undo", "fix-undo"]) $(id).hidden = !state.history.length;
-  for (const id of ["fixes-clear", "fix-clear"]) $(id).hidden = !count;
-}
-
-/** Put a note in a hand, in a set of corrections (dropping the entry if the engine agrees). */
-function setHand(edits, note, hand) {
-  const engine = note.auto_hand || note.hand;        // what the engine chose by itself
-  if (hand === engine) delete edits.hands[note.id];
-  else edits.hands[note.id] = hand;
-}
-
-// ---- the name of the note under the pointer ---------------------------
-let notesById = new Map();
-const tip = $("note-tip");
-
-function hideTip() { tip.hidden = true; }
-
-function showTip(note, clientX, clientY, hint = "") {
-  if (!note) { hideTip(); return; }
-  // "F♯4" as the score spells it; the letter is what a reader is looking for.
-  const spelled = /^([A-G][♯♭𝄪𝄫]?)(-?\d+)$/u.exec(note.name || midiName(note.midi));
-  $("note-tip-name").textContent = spelled ? spelled[1] : note.name;
-  const octave = spelled ? `octave ${spelled[2]}` : "";
-  const where = note.removed ? "removed" : `${note.hand === "L" ? "left" : "right"} hand`;
-  $("note-tip-more").textContent = [octave, where].filter(Boolean).join(", ");
-  $("note-tip-hint").textContent = hint;
-  $("note-tip-hint").hidden = !hint;
-  tip.hidden = false;
-  const w = tip.offsetWidth, h = tip.offsetHeight;
-  const top = clientY - h - 12;
-  tip.style.left = `${clamp(clientX - w / 2, 6, Math.max(6, window.innerWidth - w - 6))}px`;
-  tip.style.top = `${top < 6 ? clientY + 20 : top}px`;
-}
-
-function hoverInRoll(note, event) {
-  if (!note || !noteMenu.hidden) { hideTip(); return; }
-  showTip(note, event.clientX, event.clientY);
-}
-
-function hoverInScore(head) {
-  const note = head && notesById.get(head.id);
-  if (!note) { hideTip(); return; }
-  const box = $("paper").getBoundingClientRect();
-  let shown = note, hint = "";
-  if (fixing.on) {
-    const pending = fixing.pending.get(head.id);
-    if (pending) {
-      shown = pending === "removed" ? { ...note, removed: true } : { ...note, hand: pending };
-      hint = "Click again to leave it as it was";
-    } else if (fixing.tool === "remove") {
-      hint = "Click to remove it";
-    } else {
-      hint = `Click to move it to the ${note.hand === "L" ? "right" : "left"} hand`;
-    }
-  }
-  showTip(shown, box.left + head.x + head.w / 2, box.top + head.y, hint);
-}
-$("paper-wrap").addEventListener("scroll", hideTip, { passive: true });
-
-// ---- correcting notes in the score ------------------------------------
-// With "Correct notes" on, a click on a notehead moves that note to the other
-// staff (or removes it). The head changes colour at once; the score itself
-// is engraved again a moment later, so several notes can be fixed in a row
-// and the page is redrawn once for all of them.
-const fixing = { on: false, tool: "hand", pending: new Map(), timer: 0, busy: false };
-const SETTLE_MS = 900;
-
-function markScore() {
-  const marks = new Map();
-  if (fixing.on) {
-    // Notes already moved by hand keep their colour while correcting.
-    for (const [id, hand] of Object.entries(currentEdits().hands)) marks.set(Number(id), hand);
-  }
-  for (const [id, to] of fixing.pending) marks.set(id, to);
-  sheet.setMarks(marks);
-}
-
-function setFixing(on) {
-  if (fixing.on === on) return;
-  fixing.on = on;
-  $("fix-mode").setAttribute("aria-pressed", String(on));
-  $("fix-bar").hidden = !on;
-  $("paper").classList.toggle("fixing", on);
-  if (!on) settleFixes();
-  markScore();
-  hideTip();
-}
-
-function setFixTool(tool) {
-  fixing.tool = tool;
-  $("fix-hand").setAttribute("aria-pressed", String(tool === "hand"));
-  $("fix-remove").setAttribute("aria-pressed", String(tool === "remove"));
-}
-
-function pickInScore(head) {
-  if (!fixing.on) return false;                    // not correcting: the click jumps there
-  const note = notesById.get(head.id);
-  if (!note || fixing.busy) return true;
-  if (fixing.pending.has(head.id)) fixing.pending.delete(head.id);
-  else fixing.pending.set(head.id, fixing.tool === "remove" ? "removed" : note.hand === "L" ? "R" : "L");
-  markScore();
-  hoverInScore(head);
-  clearTimeout(fixing.timer);
-  fixing.timer = setTimeout(settleFixes, SETTLE_MS);
-  return true;
-}
-
-/** Send the clicks made so far and engrave the score again. */
-async function settleFixes() {
-  clearTimeout(fixing.timer);
-  if (!fixing.pending.size || fixing.busy) return;
-  const edits = currentEdits();
-  for (const [id, to] of fixing.pending) {
-    const note = notesById.get(id);
-    if (!note) continue;
-    if (to === "removed") {
-      if (!edits.deleted.includes(id)) edits.deleted.push(id);
-      delete edits.hands[id];
-    } else {
-      setHand(edits, note, to);
-    }
-  }
-  fixing.busy = true;
-  try {
-    await applyEdits(edits);
-  } finally {
-    fixing.pending.clear();
-    fixing.busy = false;
-    markScore();
-  }
-}
-
-$("fix-mode").addEventListener("click", () => setFixing(!fixing.on));
-$("fix-done").addEventListener("click", () => setFixing(false));
-$("fix-hand").addEventListener("click", () => setFixTool("hand"));
-$("fix-remove").addEventListener("click", () => setFixTool("remove"));
-
-function pickNote(note, point) {
-  if (!note || note.id == null || !point) { closeNoteMenu(); return; }
-  hideTip();
-  picked = note;
-  roll.select(note.id);
-  $("note-menu-title").textContent = note.removed
-    ? `${midiName(note.midi)}, removed`
-    : `${midiName(note.midi)}, ${note.hand === "L" ? "left" : "right"} hand`;
-  $("note-hand").hidden = Boolean(note.removed);
-  $("note-hand").textContent = note.hand === "L" ? "Move to the right hand" : "Move to the left hand";
-  $("note-remove").textContent = note.removed ? "Put this note back" : "Remove this note";
-  noteMenu.hidden = false;
-
-  // Under the pointer if there is room, above it otherwise.
-  const pane = $("roll-pane");
-  const w = noteMenu.offsetWidth, h = noteMenu.offsetHeight;
-  let top = point.y + 14;
-  if (top + h > pane.clientHeight - 8) top = Math.max(8, point.y - h - 14);
-  noteMenu.style.left = `${clamp(point.x - w / 2, 8, Math.max(8, pane.clientWidth - w - 8))}px`;
-  noteMenu.style.top = `${top}px`;
-  (note.removed ? $("note-remove") : $("note-hand")).focus({ preventScroll: true });
-}
-
-function closeNoteMenu() {
-  if (noteMenu.hidden) return;
-  noteMenu.hidden = true;
-  picked = null;
-  roll.select(null);
-}
-
-async function applyEdits(edits, remember = true) {
-  const job = state.job;
-  if (!job || !job.transcription) return;
-  const before = currentEdits();
-  noteMenu.classList.add("busy");
-  try {
-    const updated = await api.updateJob(job.job_id, { edits });
-    if (state.job !== job) return;
-    if (remember) state.history.push(before);
-    state.job = updated;
-    await showSong(updated.transcription, { keepPosition: true });
-  } catch (err) {
-    alert(explain(err)[0]);
-  } finally {
-    noteMenu.classList.remove("busy");
-    closeNoteMenu();
-  }
-}
-
-$("note-hand").addEventListener("click", () => {
-  if (!picked) return;
-  const edits = currentEdits();
-  setHand(edits, picked, picked.hand === "L" ? "R" : "L");
-  applyEdits(edits);
-});
-$("note-remove").addEventListener("click", () => {
-  if (!picked) return;
-  const edits = currentEdits();
-  if (picked.removed) {
-    edits.deleted = edits.deleted.filter((id) => id !== picked.id);
-  } else {
-    edits.deleted.push(picked.id);
-    delete edits.hands[picked.id];
-  }
-  applyEdits(edits);
-});
-function undoFix() {
-  if (state.history.length) applyEdits(state.history.pop(), false);
-}
-for (const id of ["fixes-undo", "fix-undo"]) $(id).addEventListener("click", undoFix);
-for (const id of ["fixes-clear", "fix-clear"]) {
-  $(id).addEventListener("click", () => applyEdits({ deleted: [], hands: {} }));
-}
-document.addEventListener("pointerdown", (e) => {
-  if (!noteMenu.hidden && !noteMenu.contains(e.target) && e.target !== $("roll")) closeNoteMenu();
-});
-
-// ---- loop and metronome ---------------------------------------------
-function barTimes() {
-  const doc = state.job && state.job.transcription;
-  return (doc && doc.music.measure_times) || [];
-}
-
-/** Make the player repeat the chosen bars (or stop repeating). */
-function applyLoop() {
-  const times = barTimes();
-  const { loop } = state;
-  const on = loop.on && times.length > 0;
-  $("loop").setAttribute("aria-pressed", String(on));
-  $("loop-range").hidden = !on;
-  if (!on) { player.setLoop(null); return; }
-  loop.from = clamp(Math.round(loop.from) || 1, 1, times.length);
-  loop.to = clamp(Math.round(loop.to) || loop.from, loop.from, times.length);
-  for (const [id, value] of [["loop-from", loop.from], ["loop-to", loop.to]]) {
-    $(id).max = String(times.length);
-    $(id).value = String(value);
-  }
-  const start = Math.max(times[loop.from - 1], player.start);
-  const end = loop.to < times.length ? times[loop.to] : player.end;
-  player.setLoop([start, end]);
-}
-
-function toggleLoop() {
-  const { loop } = state;
-  loop.on = !loop.on;
-  if (loop.on) {
-    // Four bars, starting with the one being played.
-    const times = barTimes();
-    let bar = 1;
-    for (let i = 0; i < times.length; i++) if (times[i] <= player.time + 0.01) bar = i + 1;
-    loop.from = bar;
-    loop.to = bar + 3;
-  }
-  applyLoop();
-}
-$("loop").addEventListener("click", toggleLoop);
-$("loop-from").addEventListener("change", () => {
-  state.loop.from = Number($("loop-from").value);
-  state.loop.to = Math.max(state.loop.to, state.loop.from);
-  applyLoop();
-});
-$("loop-to").addEventListener("change", () => {
-  state.loop.to = Number($("loop-to").value);
-  state.loop.from = Math.min(state.loop.from, state.loop.to) || 1;
-  applyLoop();
-});
-
-function toggleMetronome() {
-  const on = !player.metronome;
-  player.setMetronome(on);
-  $("metronome").setAttribute("aria-pressed", String(on));
-}
-$("metronome").addEventListener("click", toggleMetronome);
-
-// ---- notation settings ----------------------------------------------
-async function applySettings(patch, reset = false) {
-  const job = state.job;
-  if (!job || !job.transcription) return;
-  const settings = reset ? {} : { ...job.transcription.settings, ...patch };
-  const formEl = $("notation");
-  formEl.classList.add("busy");
-  try {
-    const updated = await api.updateJob(job.job_id, { settings });
-    if (state.job !== job) return;
-    state.job = updated;
-    await showSong(updated.transcription, { keepPosition: true });
-  } catch (err) {
-    alert(explain(err)[0]);
-    showSong(job.transcription, { keepPosition: true });
-  } finally {
-    formEl.classList.remove("busy");
-  }
-}
-
-$("notation").addEventListener("submit", (e) => e.preventDefault());
-$("notation-more").addEventListener("click", () => {
-  const open = $("notation").classList.toggle("open");
-  $("notation-more").setAttribute("aria-expanded", String(open));
-});
-$("set-bpm").addEventListener("change", () => {
-  const bpm = Number($("set-bpm").value);
-  if (bpm >= 20 && bpm <= 400) applySettings({ bpm });
-});
-$("set-time").addEventListener("change", () => applySettings({ time_signature: $("set-time").value }));
-$("set-key").addEventListener("change", () => applySettings({ key_fifths: Number($("set-key").value) }));
-$("set-split").addEventListener("change", () => {
-  applySettings({ split_point: $("set-split").value ? Number($("set-split").value) : null });
-});
-$("reset-notation").addEventListener("click", () => applySettings({}, true));
-$("notation").addEventListener("click", (e) => {
-  const button = e.target.closest("button");
-  if (!button || !state.job) return;
-  const settings = state.job.transcription.settings || {};
-  const music = state.job.transcription.music;
-  if (button.dataset.tempo) {
-    const bpm = Math.round(music.bpm * Number(button.dataset.tempo) * 10) / 10;
-    if (bpm >= 20 && bpm <= 400) applySettings({ bpm });
-  } else if (button.dataset.shift) {
-    applySettings({ downbeat_shift: (settings.downbeat_shift || 0) + Number(button.dataset.shift) });
-  } else if (button.dataset.octave) {
-    const transpose = (settings.transpose || 0) + 12 * Number(button.dataset.octave);
-    if (Math.abs(transpose) <= 48) applySettings({ transpose });
-  }
-});
-
-// ---- title ----------------------------------------------------------
-let titleBefore = "";
-titleEl.addEventListener("focus", () => { titleBefore = titleEl.textContent; });
-titleEl.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { e.preventDefault(); titleEl.blur(); }
-  if (e.key === "Escape") { titleEl.textContent = titleBefore; titleEl.blur(); }
-});
-titleEl.addEventListener("paste", (e) => {
-  e.preventDefault();
-  const text = (e.clipboardData || window.clipboardData).getData("text").replace(/\s+/g, " ").trim();
-  document.execCommand("insertText", false, text);
-});
-titleEl.addEventListener("blur", async () => {
-  const next = titleEl.textContent.replace(/\s+/g, " ").trim().slice(0, 200);
-  titleEl.textContent = next || titleBefore;
-  titleEl.scrollLeft = 0;
-  if (!next || next === titleBefore || !state.job) return;
-  const job = state.job;
-  try {
-    const updated = await api.updateJob(job.job_id, { title: next });
-    if (state.job !== job) return;
-    state.job = updated;
-    document.title = `${next} — video2notes`;
-    titleEl.classList.add("saved");
-    setTimeout(() => titleEl.classList.remove("saved"), 900);
-    // The title is printed on the score too.
-    if (updated.transcription) {
-      const xml = await (await api.getFile(updated.job_id, "sheet.musicxml")).text();
-      if (state.job === updated) sheet.show(xml, updated.transcription.music);
-    }
-    refreshLibrary();
-  } catch (err) {
-    titleEl.textContent = titleBefore;
-    alert(explain(err)[0]);
-  }
-});
-
-// ---- transport ------------------------------------------------------
-const playIcon = $("play-icon");
-function syncPlayButton() {
-  playIcon.setAttribute("d", player.playing ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M7 4l14 8-14 8z");
-  $("play").setAttribute("aria-label", player.playing ? "Pause" : "Play");
-}
-$("play").addEventListener("click", () => player.toggle());
-for (const type of ["state", "seek", "ended", "hands", "loop"]) {
-  player.addEventListener(type, () => { state.dirty = true; syncPlayButton(); });
-}
-player.addEventListener("state", hideTip);            // the notes move on under the pointer
-$("speed").addEventListener("change", () => player.setRate(Number($("speed").value)));
-$("volume").addEventListener("input", () => player.setVolume(Number($("volume").value)));
-for (const hand of ["L", "R"]) {
-  $(`hand-${hand}`).addEventListener("click", (e) => {
-    const on = e.currentTarget.getAttribute("aria-pressed") !== "true";
-    e.currentTarget.setAttribute("aria-pressed", String(on));
-    player.setHand(hand, on);
-  });
-}
-$("xray").addEventListener("change", () => roll.setXray($("xray").checked));
-
-document.addEventListener("keydown", (e) => {
-  if (app.dataset.scene !== "studio") return;
-  if (e.key === "Escape" && !noteMenu.hidden) { closeNoteMenu(); $("roll").focus(); return; }
-  if (e.key === "Escape" && fixing.on) { setFixing(false); return; }
-  const el = e.target;
-  if (el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName)) return;
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoFix(); return; }
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === " ") { e.preventDefault(); player.toggle(); }
-  else if (e.key.toLowerCase() === "l") toggleLoop();
-  else if (e.key.toLowerCase() === "m") toggleMetronome();
-  else if (e.key === "ArrowLeft") { e.preventDefault(); player.seek(player.time - 2); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); player.seek(player.time + 2); }
-  else if (e.key === "Home") { e.preventDefault(); player.seek(player.start); }
-});
-
-function frame() {
-  if (app.dataset.scene === "studio" && (player.playing || state.dirty)) {
-    state.dirty = false;
-    roll.draw();
-    overview.draw();
-    sheet.setTime(player.time, player.playing);
-    $("t-now").textContent = clock(player.time - player.start);
-  }
-  requestAnimationFrame(frame);
-}
-requestAnimationFrame(frame);
-
-// Handy in the browser console when something looks off.
-window.video2notes = { state, player, roll, sheet };
-
-// ---- small-screen view switch ---------------------------------------
-for (const tab of document.querySelectorAll(".view-switch button")) {
-  tab.addEventListener("click", () => {
-    $("benches").dataset.view = tab.dataset.view;
-    for (const other of document.querySelectorAll(".view-switch button")) {
-      other.setAttribute("aria-selected", String(other === tab));
-    }
-    roll.resize();
-    state.dirty = true;
-  });
-}
-
-// ---- how it was read ------------------------------------------------
-$("how-read").addEventListener("click", async () => {
-  const job = state.job;
-  if (!job || !job.transcription) return;
-  const doc = job.transcription, kb = doc.keyboard || {}, engine = doc.engine || {};
-  const ignored = engine.not_scrolling
-    ? ` ${engine.not_scrolling} things on screen that looked like notes but didn't scroll — titles, logos, sparkles — were left out.`
-    : "";
-  $("keyboard-text").textContent =
-    `Found ${kb.n_keys} keys, ${kb.range}. Notes are read as they cross the lower green line and `
-    + `confirmed on the upper one; anything that doesn't travel between the two isn't a note.${ignored}`;
-  try {
-    const blob = await api.getFile(job.job_id, "keyboard.jpg");
-    $("keyboard-img").src = URL.createObjectURL(blob);
-  } catch { $("keyboard-img").removeAttribute("src"); }
-  $("keyboard-dialog").showModal();
-});
-
 $("new-video").addEventListener("click", () => {
-  state.job = null;
-  history.replaceState(null, "", location.pathname);
-  document.title = "video2notes — piano videos to sheet music";
+  closeJob();
   setScene("idle");
-  refreshLibrary();
+  library.refresh();
 });
 
-// ============================================================
-// Boot
-// ============================================================
-function route() {
-  const hash = location.hash.slice(1);
-  if (UUID.test(hash) && !(state.job && state.job.job_id === hash)) openJobById(hash);
+/** Open the song that the address names. */
+async function route() {
+  const id = location.hash.slice(1);
+  if (!UUID.test(id) || (studio.job && studio.job.job_id === id)) return;
+  const title = library.titleOf(id);
+  $("opening-title").textContent = title ? `Opening “${title}”` : "Opening your song";
+  setScene("opening");
+  if (state.auth) {
+    await state.auth.catch(() => {});
+    if (scene() !== "opening") return;
+    if (!state.user) {
+      setScene("idle");
+      showMessage("Sign in to open this song.");
+      return;
+    }
+  }
+  openJobById(id);
 }
 window.addEventListener("hashchange", route);
 
-async function boot() {
-  stage.start();
-  try { state.config = await api.getConfig(); } catch { /* defaults */ }
-  $("fineprint").textContent =
-    `Works with any video that shows notes falling onto a piano keyboard, up to ${state.config.max_minutes} minutes `
-    + `and ${bytes(state.config.max_upload_bytes)}.`;
+$("opening-back").addEventListener("click", () => {
+  closeJob();
+  setScene("idle");
+});
 
-  if (!state.config.auth) {
-    refreshLibrary();
-    route();
-    return;
+/** Somebody has signed in or out, or it has turned out who is signed in (null: nobody). */
+function changeUser(user) {
+  if (state.user && state.user.uid !== user?.uid) { clearAway(user); return; }
+  state.user = user;
+  $("account").classList.add("known");
+  $("sign-in").hidden = Boolean(user);
+  $("user").hidden = !user;
+  library.belongsTo(user ? user.uid : null);
+  if (user) {
+    $("user-name").textContent = user.displayName || user.email || "";
+    $("user-photo").hidden = !user.photoURL;
+    if (user.photoURL) $("user-photo").src = user.photoURL;
+    hideMessage();
+    if (scene() === "idle") route();
   }
-  $("account").hidden = false;
-  try {
-    const { startAuth } = await import("./auth.js");
-    state.auth = await startAuth((user) => {
-      state.user = user;
-      $("sign-in").hidden = !!user;
-      $("user").hidden = !user;
-      if (user) {
-        $("user-name").textContent = user.displayName || user.email || "";
-        if (user.photoURL) $("user-photo").src = user.photoURL; else $("user-photo").hidden = true;
-        refreshLibrary();
-        route();
-      } else {
-        $("library").hidden = true;
-        if (app.dataset.scene === "studio") setScene("idle");
-      }
-    });
-    api.setTokenProvider(state.auth.getToken);
-    $("sign-in").addEventListener("click", () => state.auth.signIn().catch((err) => showMessage("Sign-in didn't work.", err.message)));
-    $("sign-out").addEventListener("click", () => state.auth.signOut());
-  } catch (err) {
-    showMessage("Sign-in couldn't be loaded.", "Check your connection and reload the page.");
+}
+
+/** Somebody else may be sitting here now: nothing of the last person stays, on the screen or behind it. */
+function clearAway(user) {
+  // From here on nothing gets out of this page, least of all in the next person's name. (Corrections
+  // that aren't saved yet stay on this device until their owner is back.)
+  api.setTokenProvider(() => new Promise(() => {}));
+  state.upload = null;                              // what the server is doing for them goes on
+  library.belongsTo(user ? user.uid : null);
+  closeJob();
+  leaveVideo();
+  clearFile();
+  location.replace("/");
+}
+
+/** The button that somebody has pressed before all of this was there (index.html), if any. */
+function pressedEarly() {
+  const { early } = window;
+  $("scene-idle").removeEventListener("click", early);
+  if (!early.pressed) return null;
+  early.pressed.textContent = early.label;
+  early.pressed.removeAttribute("aria-busy");
+  return early.pressed;
+}
+
+/** Google's part of the page. Without a connection it can't be loaded: then again when there is one, and a little later. */
+async function loadAuth() {
+  for (const wait of [0, 1500]) {
+    try { return await startAuth(changeUser); } catch { /* perhaps in a moment */ }
+    await server.ready();
+    await new Promise((r) => setTimeout(r, wait));
   }
+  return startAuth(changeUser);
+}
+
+function boot() {
+  const press = pressedEarly();
+  chooseFile(fileInput.files[0]);
+  stage.start();
+  const returning = library.showRemembered();
+  const shared = takeShared();
+  if (shared) urlInput.value = shared;
+
+  const work = rememberedWork();
+  if (settings.auth) {
+    $("account").hidden = false;
+    state.auth = loadAuth();
+    state.auth.catch(() => showMessage("Sign-in couldn't be loaded.", "Check your connection and reload the page."));
+    api.setTokenProvider(async () => (await state.auth).getToken());
+    $("sign-in").addEventListener("click", () => ensureSignedIn($("sign-in")));
+    $("sign-out").addEventListener("click", async () => (await state.auth).signOut());
+    if (returning) server.wake();
+  } else {
+    library.refresh();
+  }
+  route();
+  if (work && scene() === "idle") resume(work);
+  if (scene() === "idle") press?.click();
 }
 boot();

@@ -11,31 +11,30 @@ WORKDIR /app
 # Ensure Python output is sent straight to logs (no buffering)
 ENV PYTHONUNBUFFERED=1
 
-# Install Python dependencies first (Docker layer caching)
+# Install Python dependencies first (Docker layer caching), and make the bytecode
+# of everything, Python's own library included: the base image comes without, and
+# every start would compile it anew. "unchecked-hash" has Python use it whatever
+# the image did to the files' times. (Python may grumble about a few files that
+# nobody loads; the last step below would notice if somebody did.)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --no-compile -r requirements.txt \
+    && (python -m compileall -qq --invalidation-mode unchecked-hash /usr/local/lib/python3.11 || true)
 
 # Copy application code
-COPY app.py .
+COPY app.py start.sh ./
 COPY src/ src/
 COPY templates/ templates/
 COPY static/ static/
 
+# Do now what a start would otherwise do: compile our own code, work out the
+# version of the page, and find out which files are needed (see start.sh). The
+# last one loads everything there is, so with a library missing or broken the
+# build stops here.
+RUN python -m compileall -q --invalidation-mode unchecked-hash app.py src \
+    && python -m src.page \
+    && python -m src.headstart > files.txt
+
 EXPOSE 8080
 
-# Gunicorn configuration:
-# - workers=1: one process, so uploads, progress streams and the in-memory
-#   rate limiter all live in the same place
-# - threads=8: a transcription holds one request open while it streams
-#   progress; the rest keep the library, downloads and uploads responsive
-# - timeout=900: 15 minutes, matching Cloud Run's request timeout
-# - exec: run as PID 1 for proper signal handling on Cloud Run
-#
 # DEBUG must NOT be set here: it switches sign-in off.
-CMD exec gunicorn \
-    --bind 0.0.0.0:${PORT:-8080} \
-    --worker-class gthread \
-    --workers 1 \
-    --threads 8 \
-    --timeout 900 \
-    app:app
+CMD ["sh", "start.sh"]

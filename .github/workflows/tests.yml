@@ -6,8 +6,17 @@ on:
 
 jobs:
   test:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:                                   # side by side, so that it doesn't take twice as long
+        include:
+          - part: Engine and server
+            tests: --ignore=tests/test_browser.py
+          - part: Page
+            tests: tests/test_browser.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,11 +24,14 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: requirements*.txt
+      - uses: actions/setup-node@v4            # drives Chrome in tests/test_browser.py
+        with:
+          node-version: "24"
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
       - name: Run the tests
-        run: pytest -q
+        run: pytest -q ${{ matrix.tests }}
       - name: Check the frontend parses
-        run: for f in static/js/*.js; do node --check "$f"; done
+        run: for f in static/js/*.js static/*.js; do node --check "$f"; done

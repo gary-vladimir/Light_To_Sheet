@@ -17,15 +17,16 @@ white key, so the rest of the engine never deals with frame pixels again.
 from __future__ import annotations
 
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 import cv2
 import numpy as np
 
 from .survey import Survey
-from .video import VideoError, VideoInfo, _base_cmd, grab_burst
+from .video import VideoError, VideoInfo, Watch, _base_cmd, grab_burst
 
+MAX_INTRO_SECONDS = 45.0  # how far to look for the keyboard when a video opens without it
 COLS_PER_WHITE = 8
 MAX_PROCESS_FPS = 30.0
 MAX_ROLL_ROWS = 160_000
@@ -59,6 +60,12 @@ class Roll:
     def row_time(self, row: float) -> float:
         """Video time at which the content of ``row`` hits the keys."""
         return self.time_origin + row / self.rows_per_second
+
+    def part(self, first: int, last: int) -> "Roll":
+        """The rows from ``first`` up to ``last``, as a roll of their own."""
+        rows = slice(first, last)
+        return replace(self, rgb=self.rgb[rows], activity=self.activity[rows], time_origin=self.row_time(first),
+                       confirm=None if self.confirm is None else self.confirm[rows])
 
 
 class _ColumnResampler:
@@ -161,14 +168,23 @@ def build_roll(
 
     plates = [plate_band(top) for top, _ in crops]
 
-    total_rows = int(np.ceil(span * rows_per_second)) + band_rows + shift + 8
+    # The first rows are for the lead-in (see below). Put in front afterwards,
+    # they would need all of the roll a second time: hundreds of megabytes.
+    y_scan, y_keys = int(np.ceil(scan)), layout.y_top
+    lead_rows = max(1, int(round((y_keys - y_scan) * squash))) if y_keys - y_scan >= 2 else 0
+    total_rows = lead_rows + int(np.ceil(span * rows_per_second)) + band_rows + shift + 8
     rgb = np.zeros((total_rows, cols, 3), dtype=np.uint8)
     activity = np.zeros((total_rows, cols), dtype=np.uint8)
     confirm = np.zeros((total_rows, cols), dtype=np.uint8) if shift else None
 
+    # A picture that fades in is brightened to how it looks afterwards.
+    dark, fade = _fade_in(info, survey, start, fps)
+
+    def light(frame: int) -> float:
+        return fade[frame - dark] if dark <= frame < dark + len(fade) else 1.0
+
     # Crop inside FFmpeg so only the bands travel through the pipe.
-    frames = _read_bands(info.path, fps, info.width, crops, an_width, band_rows, start, duration,
-                         survey.seek_run_up)
+    frames = _read_bands(info, fps, crops, an_width, band_rows, start, duration, survey.seek_run_up)
 
     expected = max(int(span * fps), 1)
     filled = 0
@@ -178,39 +194,48 @@ def build_roll(
         n = min(row1 - row0, band_rows)
         if n <= 0:
             continue
-        if row0 + n + shift > total_rows:
+        at = lead_rows + row0
+        if at + n + shift > total_rows:
             break
         # Bottom of a band is its scan line (= "now"); rows above are later.
         take = slice(band_rows - n, band_rows)
+        if light(index) < 1.0:
+            stacked = np.clip(stacked / light(index), 0, 255).astype(np.float32)
         colours = resample(stacked[:band_rows][take])[::-1]     # (n, cols, 3), time increasing
-        rgb[row0:row0 + n] = np.clip(colours + 0.5, 0, 255).astype(np.uint8)
-        activity[row0:row0 + n] = _distance(colours, plates[0][take][::-1]).astype(np.uint8)
+        rgb[at:at + n] = np.clip(colours + 0.5, 0, 255).astype(np.uint8)
+        activity[at:at + n] = _distance(colours, plates[0][take][::-1]).astype(np.uint8)
         if confirm is not None:
             upper = resample(stacked[band_rows:][take])[::-1]
-            confirm[row0 + shift:row0 + shift + n] = _distance(upper, plates[1][take][::-1]).astype(np.uint8)
+            confirm[at + shift:at + shift + n] = _distance(upper, plates[1][take][::-1]).astype(np.uint8)
         filled = row0 + n
         if progress is not None and index % 30 == 0:
             progress(min(index / expected, 1.0))
 
     if filled == 0:
         raise RuntimeError("No frames were decoded from the video.")
-    rgb = rgb[:filled]
-    activity = activity[:filled]
-    if confirm is not None:
-        confirm = confirm[:filled]
 
     # ------------------------------------------------------------------
     # Lead-in. Notes that had already passed the scan line when the video (or
     # the trim window) starts never cross it. They are still on screen in the
-    # first frame, between the scan line and the keys, so read them there.
+    # opening frame, between the scan line and the keys, so read them there.
+    #
+    # Many videos fade in from black or open with a title card, and then the
+    # very first frame shows nothing: the opening frame is the first one with
+    # the keyboard clearly in view, and nothing before it is music.
     # ------------------------------------------------------------------
     lead = (layout.y_top - scan) / speed                  # scan line -> keyboard, seconds
-    lead_rows = 0
     px_per_frame = speed / fps
+    dark_rows = int(round(dark * rows_per_frame))
     later = int(np.clip(np.ceil(10.0 / px_per_frame), 2, fps))     # frames until content moved ~10 px
-    opening = grab_burst(info.path, start, later + 1, survey.size, fps, survey.seek_run_up)
-    y_scan = int(np.ceil(scan))
-    y_keys = layout.y_top
+    opening = grab_burst(info.path, start + dark / fps, later + 1, survey.size, fps,
+                         survey.seek_run_up, info.straighten)
+    opening = [frame if light(dark + i) >= 1.0 else np.clip(frame / light(dark + i), 0, 255).astype(np.uint8)
+               for i, frame in enumerate(opening)]
+    used = slice(0 if opening else lead_rows, lead_rows + filled)
+    lead_rows -= used.start
+    rgb, activity = rgb[used], activity[used]
+    if confirm is not None:
+        confirm = confirm[used]
 
     # The plate near the keys carries a ghost of the impact sparkles (they are
     # there more often than not). A frame without sparkles is then *darker*
@@ -226,29 +251,34 @@ def build_roll(
         return (cv2.resize(np.clip(colours + 0.5, 0, 255).astype(np.uint8), size, interpolation=cv2.INTER_AREA),
                 cv2.resize(dist.astype(np.uint8), size, interpolation=cv2.INTER_AREA))
 
-    if len(opening) and y_keys - y_scan >= 2:
-        lead_rows = max(1, int(round((y_keys - y_scan) * squash)))
+    def put(target: np.ndarray, row: int, block: np.ndarray) -> None:
+        """Write rows into the roll, as far as it reaches."""
+        n = min(len(block), len(target) - row)
+        if n > 0:
+            target[row:row + n] = block[:n]
+
+    if lead_rows:
         pre_rgb, pre_act = lane_activity(opening[0], y_scan, y_keys, lead_rows)
         # Rows nearest the keys were played first.
-        rgb = np.concatenate([pre_rgb[::-1], rgb], axis=0)
-        activity = np.concatenate([pre_act[::-1], activity], axis=0)
+        activity[:dark_rows] = 0                          # played before anything could be seen
+        put(rgb, dark_rows, pre_rgb[::-1])
+        put(activity, dark_rows, pre_act[::-1])
 
         if confirm is not None:
             # The same content, seen again a few frames later after it has
             # moved down. Whatever is closest to the keys has gone by then.
-            pre_confirm = np.zeros((lead_rows, cols), dtype=np.uint8)
+            confirm[:dark_rows] = 0
             moved = int(round((len(opening) - 1) * px_per_frame))
             if len(opening) > 1 and y_keys - (y_scan + moved) >= 2:
                 rows = max(1, int(round((y_keys - y_scan - moved) * squash)))
                 rows = min(rows, lead_rows)
                 _, again = lane_activity(opening[-1], y_scan + moved, y_keys, rows)
-                pre_confirm[lead_rows - rows:] = again[::-1]
-            # Rows 0..shift of the main roll: between the two scan lines in frame 0.
+                put(confirm, dark_rows + lead_rows - rows, again[::-1])
+            # And what was between the two scan lines in the opening frame.
             y_upper = max(0, y_scan - int(round(shift / squash)))
             if y_scan - y_upper >= 1:
                 _, between = lane_activity(opening[0], y_upper, y_scan, shift)
-                confirm[:shift] = between[::-1][:len(confirm[:shift])]
-            confirm = np.concatenate([pre_confirm, confirm], axis=0)
+                put(confirm, dark_rows + lead_rows, between[::-1])
 
     if progress is not None:
         progress(1.0)
@@ -264,7 +294,65 @@ def build_roll(
     )
 
 
-def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0.0):
+_DIMMEST = 0.35         # share of the full brightness below which a fading picture is not worth reading
+
+
+def _fade_in(info: VideoInfo, survey: Survey, start: float, fps: float) -> tuple[int, list[float]]:
+    """The first frame that shows the performance, and how bright it and the next ones are.
+
+    Videos fade in from black, or open with a title card. The keyboard's
+    stripes are the one thing known to be in every frame of the performance,
+    so they serve as a light meter: compared with the background plate they
+    tell how far a fade has come. Frames from ``_DIMMEST`` on are usable once
+    brightened. That only holds for a fade from black; under a title card
+    that dissolves there is something else in the picture, and the music is
+    read from where the keyboard is (nearly) in full view.
+    """
+    layout = survey.layout
+    scale = info.height / survey.size[1]
+    y0, y1 = layout.y_top, min(max(layout.y_bottom, layout.y_top + 4), survey.size[1])
+    if y1 - y0 < 4:
+        return 0, []                        # the keys are below the picture; nothing to go by
+    top, height = int(round(y0 * scale)), max(2, int(round((y1 - y0) * scale)))
+    height = min(height, info.height - top)
+    width, rows = survey.size[0], 4
+    reference = cv2.resize(survey.plate[y0:y1], (width, rows), interpolation=cv2.INTER_AREA).astype(np.float32)
+    usual = max(float(reference.mean()), 1.0)
+    reference -= reference.mean()
+    power = max(float((reference * reference).sum()), 1.0)
+
+    bands = _read_bands(info, fps, [(top, height)], width, rows, start, MAX_INTRO_SECONDS, survey.seek_run_up)
+    seen: list[float] = []
+    level: list[float] = []
+    streak = 0
+    try:
+        for index, band in enumerate(bands):
+            band = band.astype(np.float32)
+            # How strongly the plate's own pattern is in there: 1 = fully lit.
+            seen.append(float((band * reference).sum()) / power)
+            level.append(float(band.mean()) / usual)
+            if index == 0 and seen[0] >= 0.88:
+                return 0, []
+            streak = streak + 1 if seen[-1] >= 0.88 else 0
+            if streak == 3:
+                break
+        else:
+            return 0, []
+    finally:
+        bands.close()
+    lit = first = len(seen) - 3
+    # Walk back down the fade for as long as it is the same picture, only darker.
+    while first > 0 and seen[first - 1] >= _DIMMEST and abs(level[first - 1] - seen[first - 1]) < 0.12 \
+            and seen[first - 1] <= seen[first] + 0.03:
+        first -= 1
+    if first and seen[0] >= 0.75:
+        return 0, []                        # in view from the start; it only got a little clearer
+    if first and seen[first - 1] >= _DIMMEST:
+        return lit, []                      # it didn't come out of the dark: a title was in the way
+    return first, [min(s, 1.0) for s in seen[first:lit]]
+
+
+def _read_bands(info: VideoInfo, fps, crops, out_w, out_h, start, duration, run_up=0.0):
     """Stream the scan bands of every frame, cropped and scaled by FFmpeg.
 
     Yields ``(len(crops) * out_h, out_w, 3)`` arrays: the bands stacked in the
@@ -273,9 +361,9 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
     parts = []
     labels = []
     split = "".join(f"[s{i}]" for i in range(len(crops)))
-    graph = f"[0:v]fps={fps:.6f},split={len(crops)}{split};"
+    graph = f"[0:v]fps={fps:.6f},{info.straighten}split={len(crops)}{split};"
     for i, (top, height) in enumerate(crops):
-        parts.append(f"[s{i}]crop={src_w}:{height}:0:{max(top, 0)},scale={out_w}:{out_h}:flags=area[b{i}]")
+        parts.append(f"[s{i}]crop={info.width}:{height}:0:{max(top, 0)},scale={out_w}:{out_h}:flags=area[b{i}]")
         labels.append(f"[b{i}]")
     graph += ";".join(parts)
     if len(crops) > 1:
@@ -283,7 +371,7 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
         out_label = "[out]"
     else:
         out_label = "[b0]"
-    cmd = _base_cmd(path, start, duration, run_up) + [
+    cmd = _base_cmd(info.path, start, duration, run_up, info.threads) + [
         "-an", "-sn", "-filter_complex", graph, "-map", out_label,
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
@@ -295,6 +383,7 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
     except FileNotFoundError as e:
         raise VideoError("FFmpeg is not installed.") from e
 
+    watch = Watch(proc, 120)
     buffer = bytearray(frame_bytes)
     view = memoryview(buffer)
     frame = np.frombuffer(buffer, dtype=np.uint8).reshape(total_h, out_w, 3)
@@ -312,7 +401,9 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
                 break
             count += 1
             yield frame
+            watch.fed()
     finally:
+        watch.end()
         proc.stdout.close()
         if proc.poll() is None:
             proc.kill()
@@ -320,50 +411,11 @@ def _read_bands(path, fps, src_w, crops, out_w, out_h, start, duration, run_up=0
             err = proc.stderr.read().decode("utf-8", "replace")
             proc.stderr.close()
         proc.wait()
+    if watch.lost:
+        raise VideoError("Reading the video got stuck. Please try again.")
     if count == 0:
         detail = err.strip().splitlines()[-1] if err.strip() else "no frames decoded"
         raise VideoError(f"The video could not be decoded ({detail}).")
-
-
-def measure_look_offset(roll: Roll, threshold: float = 90.0) -> tuple[float, float]:
-    """How many rows the second scan line is out of step with the first.
-
-    Returns ``(offset, strength)``: ``activity[r]`` matches
-    ``confirm[r + offset]`` (sub-row precision); ``strength`` is the normalised
-    correlation there (0 when there is nothing to compare). A non-zero offset
-    means the scroll speed used to build the roll was slightly off.
-    """
-    if roll.confirm is None or roll.confirm_shift <= 0:
-        return 0.0, 0.0
-    s = roll.cols_per_white
-    n_white = roll.activity.shape[1] // s
-
-    def lanes(a: np.ndarray) -> np.ndarray:
-        on = (a >= threshold).astype(np.float32)
-        return on.reshape(a.shape[0], n_white, s).sum(axis=2)
-
-    first = lanes(roll.activity)
-    second = lanes(roll.confirm)
-    norm = float(np.sqrt((first * first).sum() * (second * second).sum()))
-    if norm <= 0:
-        return 0.0, 0.0
-    rows = first.shape[0]
-    reach = roll.confirm_shift
-    offsets = np.arange(-reach, reach - 1)
-    values = np.empty(len(offsets), dtype=np.float64)
-    for i, d in enumerate(offsets):
-        if d >= 0:
-            values[i] = float((first[:rows - d] * second[d:]).sum())
-        else:
-            values[i] = float((first[-d:] * second[:rows + d]).sum())
-    i = int(np.argmax(values))
-    offset = float(offsets[i])
-    if 0 < i < len(values) - 1:
-        a, b, c = values[i - 1], values[i], values[i + 1]
-        curvature = a - 2 * b + c
-        if curvature < 0:
-            offset += 0.5 * (a - c) / curvature
-    return offset, float(values[i] / norm)
 
 
 def realign_second_look(roll: Roll, offset: float) -> None:

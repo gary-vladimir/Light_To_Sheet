@@ -8,7 +8,8 @@ grouping is done on *hue* rather than raw RGB.
 
 When every note is the same colour, the split falls back to what a pianist
 would do: two hands working either side of a gap that moves along the
-keyboard, each limited to roughly a ninth.
+keyboard, each limited to what it can span — including the keys it is still
+holding down.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import numpy as np
 
 from .notes import Note
 
-HAND_SPAN = 14            # semitones one hand can cover at once (a ninth)
+HAND_SPAN = 12            # semitones one hand covers at once without stretching (an octave)
 MIDDLE_C = 60
 
 
@@ -129,12 +130,13 @@ def _split_by_pitch(notes: list[Note]) -> list[str]:
     its reach. It is found exactly, with dynamic programming over every
     possible split at every chord.
 
-    Measured against videos whose colours give the true hands, this puts
-    85–95 % of notes in the right hand; where the hands interlock in the same
-    register, pitch alone cannot tell them apart.
+    Measured against printed music and videos whose colours give the true
+    hands, this puts 90–98 % of notes in the correct hand; where the hands
+    interlock in the same register, pitch alone cannot tell them apart.
     """
     order = sorted(range(len(notes)), key=lambda i: (notes[i].start, notes[i].midi))
     starts = np.array([notes[i].start for i in order])
+    ends = np.array([notes[i].end for i in order])
     pitch = np.array([notes[i].midi for i in order], dtype=np.float64)
 
     chords: list[tuple[int, int]] = []
@@ -152,6 +154,16 @@ def _split_by_pitch(notes: list[Note]) -> list[str]:
     centre = 0.02       # faint preference for middle C when nothing else decides
     splits = np.arange(30.0, 91.0)              # notes below a split go to the left hand
 
+    def overreach(keys: np.ndarray) -> np.ndarray:
+        """Per split: semitones by which either hand would have to stretch too far."""
+        if len(keys) < 2:
+            return np.zeros(len(splits))
+        keys = np.sort(keys)            # rolled chords arrive out of pitch order
+        cut = np.searchsorted(keys, splits)                         # keys below each split
+        low = np.where(cut > 1, keys[np.maximum(cut - 1, 0)] - keys[0], 0.0)
+        high = np.where(len(keys) - cut > 1, keys[-1] - keys[np.minimum(cut, len(keys) - 1)], 0.0)
+        return np.maximum(low - HAND_SPAN, 0) + np.maximum(high - HAND_SPAN, 0)
+
     emit = np.zeros((len(chords), len(splits)))
     for t, (a, b) in enumerate(chords):
         now = starts[a]
@@ -161,12 +173,18 @@ def _split_by_pitch(notes: list[Note]) -> list[str]:
         distance = np.abs(near[None, :] - (splits[:, None] - 0.5))
         emit[t] = (weight[None, :] * np.exp(-distance / reach)).sum(axis=1)
         emit[t] += centre * np.abs(splits - MIDDLE_C)
-        chord = np.sort(pitch[a:b])     # rolled chords arrive out of pitch order
-        if len(chord) > 1:
-            cut = np.searchsorted(chord, splits)                    # notes below each split
-            low = np.where(cut > 1, chord[np.maximum(cut - 1, 0)] - chord[0], 0.0)
-            high = np.where(len(chord) - cut > 1, chord[-1] - chord[np.minimum(cut, len(chord) - 1)], 0.0)
-            emit[t] += 3.0 * (np.maximum(low - HAND_SPAN, 0) + np.maximum(high - HAND_SPAN, 0))
+        emit[t] += 3.0 * overreach(pitch[a:b])
+        # A finger still on a key keeps the hand near it. (Only so much: a
+        # bass note drawn long may be ringing on in the pedal.)
+        recent = [k for k in range(max(0, a - 24), a) if ends[k] > now + 0.05 and now - starts[k] < 0.8]
+        if recent:
+            emit[t] += np.minimum(3.0 * overreach(np.concatenate([pitch[a:b], pitch[recent]])), 4.0)
+        # When the music is spread wide, both hands have something to do.
+        lo, hi = np.searchsorted(starts, now - 1.0), np.searchsorted(starts, now + 1.0)
+        around = np.sort(pitch[lo:hi])
+        if around[-1] - around[0] >= 14:
+            below = np.searchsorted(around, splits)
+            emit[t] += 2.0 * ((below == 0) | (below == len(around)))
 
     step = move * np.abs(splits[:, None] - splits[None, :])
     cost = emit[0].copy()

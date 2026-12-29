@@ -50,8 +50,12 @@ def _meta(kind: int, payload: bytes) -> bytes:
     return bytes([0xFF, kind]) + _vlq(len(payload)) + payload
 
 
-def notes_to_midi(notes: list[Note], meter: Meter, key: Key, title: str = "") -> bytes:
-    """Return the bytes of a format-1 MIDI file."""
+def notes_to_midi(notes: list[Note], meter: Meter, key: Key, title: str = "",
+                  keys: list[tuple[int, Key]] | None = None) -> bytes:
+    """Return the bytes of a format-1 MIDI file.
+
+    ``keys`` lists changes of key signature as ``(first bar, key)``.
+    """
     # One notated beat is a quarter (480 ticks) or, in compound time, a
     # dotted quarter (720 ticks).
     beat_ticks = PPQ * 3 // 2 if meter.compound else PPQ
@@ -65,8 +69,10 @@ def notes_to_midi(notes: list[Note], meter: Meter, key: Key, title: str = "") ->
         (0, 0, _meta(0x03, (title or "Light to Sheet").encode("utf-8")[:120])),
         (0, 1, _meta(0x58, bytes([numerator, int(np.log2(denominator)),
                                   36 if meter.compound else 24, 8]))),
-        (0, 2, _meta(0x59, bytes([meter_key_byte(key), 1 if key.minor else 0]))),
     ]
+    for bar, k in keys or [(0, key)]:
+        conductor.append((bar * meter.beats_per_bar * beat_ticks, 2,
+                          _meta(0x59, bytes([meter_key_byte(k), 1 if k.minor else 0]))))
     # Tempo map: one event per beat whose length differs from the last.
     last = None
     for i in range(origin, len(meter.beats) - 1):

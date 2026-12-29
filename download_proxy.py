@@ -126,11 +126,15 @@ def download():
     tmp_dir = tempfile.mkdtemp(prefix="lts_proxy_")
     output_path = os.path.join(tmp_dir, "video.mp4")
 
-    # The engine only looks at the picture, so skip the audio; 720p is plenty
-    # and H.264 decodes fastest. Falls back step by step to whatever exists.
+    # 720p is plenty and H.264 decodes fastest. The sound comes along at the
+    # smallest size there is: it tells the octave, the pedal and the dynamics.
+    # Joining the two needs FFmpeg; without it, the picture alone will do.
     # (Keep in step with YTDLP_FORMAT in src/video_downloader.py.)
+    picture = "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]/b"
+    with_sound = "bv*[height<=720][vcodec^=avc1]+wa[ext=m4a]/bv*[height<=720]+wa/b[height<=720]/"
     ydl_opts = {
-        "format": "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]/b",
+        "format": (with_sound if shutil.which("ffmpeg") else "") + picture,
+        "merge_output_format": "mp4",
         "outtmpl": output_path,
         "quiet": True,
         "no_warnings": True,
